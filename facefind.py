@@ -1301,6 +1301,11 @@ table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1p
 tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 .faces img{width:72px;height:72px;border-radius:8px;margin:2px;object-fit:cover}.faces img.bad{outline:3px solid var(--warn);opacity:.6}
 .thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
+a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
+.av{width:64px;height:64px;border-radius:50%;object-fit:cover;background:var(--line);flex:none}.big .av{width:96px;height:96px}
+.pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
+.chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}
+.bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
 #player{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
 #player div{max-width:960px;width:100%}#player video{width:100%;max-height:80vh;background:#000}
@@ -1311,8 +1316,8 @@ pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflo
 <main>
 <section id="home"></section>
 <section id="people"></section>
-<section id="videos"><div class="card"><select id="vp"></select> <input id="vq" placeholder="filter by file name"> <span id="vn" class="mut"></span></div><div class="grid" id="vg"></div></section>
-<section id="search"><div class="card"><input id="sq" placeholder="search what was said, e.g. birthday" style="width:60%"> <select id="sp"></select> <span id="sn" class="mut"></span></div><div class="card"><table id="st"></table></div></section>
+<section id="videos"><div class="card bar2"><select id="vp"></select><select id="vs"><option value="time">Most screen time</option><option value="date">Oldest first</option><option value="file">By file name</option></select><input id="vq" placeholder="filter by file name"><span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div></section>
+<section id="search"><div class="card"><input id="sq" placeholder="search what was said, e.g. birthday" style="width:60%"> <select id="sp"></select> <span id="sn" class="mut"></span></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
 </main>
 <div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls></video><p id="pt"></p></div></div>
@@ -1324,7 +1329,49 @@ const T={home:'Home',people:'People',videos:'Videos',search:'Search',reels:'High
 let S={},cache={};
 $('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
 $('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
-function show(t){document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));location.hash=t;({videos:loadVideos,search:loadSearch}[t]||(()=>0))()}
+function show(h){const [t,arg]=h.split('/');if(!T[t])return show('home');
+ document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));
+ if(location.hash.slice(1)!==h)location.hash=h;
+ if(t==='people')arg?loadPerson(decodeURIComponent(arg)):loadPeople();
+ if(t==='videos')loadVideos();if(t==='search')loadSearch();window.scrollTo(0,0)}
+// ---- paging: render(page) draws a page; pager() draws Prev / Page x of y / Next
+function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.innerHTML='';return}
+ el.className='pager';el.innerHTML=`<button ${page<=1?'disabled':''}>‹ Prev</button><span class="mut">Page ${page} of ${n}</span><button ${page>=n?'disabled':''}>Next ›</button>`;
+ const [p,,x]=el.children;p.onclick=()=>{go(page-1);el.scrollIntoView({block:'nearest'})};x.onclick=()=>{go(page+1)}}
+function guessDate(f){const m=f.match(/((?:19|20)\d\d)(?:[-_. ]?(\d\d))?(?:[-_. ]?(\d\d))?/);return m?[m[1],m[2],m[3]].filter(Boolean).join('-'):''}
+const thumbOf=r=>r.thumbnail?'/out/'+enc('thumbs/'+r.thumbnail.split('thumbs/').pop()):'';
+const q1=s=>String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+function vcard(r,segs){const th=thumbOf(r),d=guessDate(r.file);
+ return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(r.person)} @ ${r.best_at}')">`:''}
+ <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen${d?' · '+d:''}<br><span class="mut">${esc(r.file)}</span>
+ ${segs?`<div class="chips">${segs.map(g=>`<span title="play from here" onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
+function sortRows(rows,how){const k={time:(a,b)=>b.seconds_on_screen-a.seconds_on_screen,date:(a,b)=>(guessDate(a.file)||'9').localeCompare(guessDate(b.file)||'9')||a.file.localeCompare(b.file),file:(a,b)=>a.file.localeCompare(b.file)}[how];return rows.slice().sort(k)}
+const SORT='<option value="time">Most screen time</option><option value="date">Oldest first</option><option value="file">By file name</option>';
+function avatar(p){const f=p.faces.find(f=>!f.startsWith('NOT_USED'));return f?`<img class="av" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`:'<div class="av"></div>'}
+async function loadPeople(){const sum=await csv('summary');
+ $('#people').innerHTML='<div class="grid">'+S.people.map(p=>{const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
+  return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b><br>
+  <span class="mut">${mine.length} videos · ${fmt(t)} on screen</span></div></div>`}).join('')+'</div>'}
+const fmt=t=>{t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60);return h?`${h}h ${m}m`:m?`${m}m ${t%60}s`:`${t}s`};
+async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');
+ const [sum,seg,rep]=await Promise.all([csv('summary'),csv('segments'),csv('refs_report')]);
+ const mine=sum.filter(r=>r.person===p.name),bad=rep.filter(r=>r.person===p.name&&!r.verdict.startsWith('ok'));
+ const t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
+ $('#people').innerHTML=`<p><a href="#people">‹ Everyone</a></p>
+ <div class="card pcard big" style="cursor:default">${avatar(p)}<div><b style="font-size:22px">${esc(p.name)}</b><br>
+ <span class="mut">${mine.length} videos · ${fmt(t)} on screen · ${seg.filter(g=>g.person===p.name).length} appearances</span><br>
+ <button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>alert('Making the reel — it will appear under Highlight reels.'))">Make highlight reel</button></div></div>
+ <details class="card"><summary><b>Reference faces</b> <span class="mut">(${p.faces.filter(f=>!f.startsWith('NOT_USED')).length} used${bad.length?`, <span class="warn">${bad.length} set aside</span>`:''})</span></summary>
+ <div class="faces">${p.faces.map(f=>`<img loading="lazy" class="${f.startsWith('NOT_USED')?'bad':''}" title="${esc(f)}" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`).join('')||'<p class="mut">No faces yet — add photos, then Match faces.</p>'}</div>
+ ${bad.length?`<p class="warn">Not used: ${bad.map(r=>esc(r.photo)+' ('+esc(r.verdict)+')').join(', ')}</p>`:''}<p class="mut">Photos go in ${esc(p.refs_dir)}</p></details>
+ <div class="card bar2"><select id="pps">${SORT}</select><input id="ppq" placeholder="filter by file name"><span id="ppn" class="mut"></span></div>
+ <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
+ const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
+ const draw=page=>{const q=$('#ppq').value.toLowerCase(),f=sortRows(mine.filter(r=>r.file.toLowerCase().includes(q)),$('#pps').value),per=24;
+  $('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
+  $('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r,segsBy[r.file])).join('');
+  for(const el of [$('#ppt'),$('#ppb')])pager(el,f.length,per,page,draw)};
+ $('#pps').onchange=$('#ppq').oninput=()=>draw(1);draw(1)}
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
 function play(file,t,label){const v=$('#pv');v.src='/video/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
  v.onloadedmetadata=()=>{v.currentTime=t;v.play()};v.onerror=()=>{$('#pt').textContent=file+' — this browser can\'t play this kind of file (try Plex or VLC at '+label+')'}}
@@ -1345,36 +1392,34 @@ async function refresh(){
  for(const j of Object.keys(S.jobs)){const t=await (await fetch('/api/log/'+j)).text();
   h+=`<div class="card"><b>${JOB[j]||j}</b> ${S.jobs[j]?'<span class="mut">running</span>':'<span class="mut">finished</span>'}<pre>${esc(t.split('\n').slice(-40).join('\n'))}</pre></div>`}
  $('#home').innerHTML=h;
- const rep=await csv('refs_report');
- $('#people').innerHTML=S.people.map(p=>{const bad=rep.filter(r=>r.person===p.name&&!r.verdict.startsWith('ok'));
-  return `<div class="card"><b>${esc(p.name)}</b> <span class="mut">${p.faces.filter(f=>!f.startsWith('NOT_USED')).length} reference faces · photos go in ${esc(p.refs_dir)}</span>
-  <div class="faces">${p.faces.map(f=>`<img loading="lazy" class="${f.startsWith('NOT_USED')?'bad':''}" title="${esc(f)}" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`).join('')||'<p class="mut">No faces yet — add photos, then Match faces.</p>'}</div>
-  ${bad.length?`<p class="warn">Not used: ${bad.map(r=>esc(r.photo)+' ('+esc(r.verdict)+')').join(', ')}</p>`:''}</div>`}).join('');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  for(const s of ['#vp','#sp'])if(!$(s).options.length)$(s).innerHTML=opts;
  $('#reels').innerHTML=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video.</p>`+
   S.people.map(p=>`<button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
   S.reels.map(r=>`<div class="card"><b>${esc(r)}</b><video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}"></video></div>`).join('');
 }
-async function loadVideos(){const rows=await csv('summary'),p=$('#vp').value,q=$('#vq').value.toLowerCase();
- const f=rows.filter(r=>(!p||r.person===p)&&r.file.toLowerCase().includes(q)).sort((a,b)=>b.seconds_on_screen-a.seconds_on_screen);
- $('#vn').textContent=`${f.length} results`+(rows.length?'':' — run Match faces first');
- $('#vg').innerHTML=f.slice(0,300).map(r=>{const th=r.thumbnail?'/out/'+enc('thumbs/'+r.thumbnail.split('thumbs/').pop()):'';
-  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(r.file).replace(/'/g,"\\'")}',${secs(r.best_at)},'${esc(r.person)} @ ${r.best_at}')">`:''}
-  <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen<br><span class="mut">${esc(r.file)}<br>${r.appearances} appearances · first at ${r.first_seen}</span></div>`}).join('')}
-$('#vp').onchange=$('#vq').oninput=loadVideos;
+async function loadVideos(){const rows=await csv('summary');
+ const draw=page=>{const p=$('#vp').value,q=$('#vq').value.toLowerCase(),per=24;
+  const f=sortRows(rows.filter(r=>(!p||r.person===p)&&r.file.toLowerCase().includes(q)),$('#vs').value);
+  $('#vn').textContent=`${f.length} results`+(rows.length?'':' — run Match faces first');
+  $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r)).join('');
+  for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
+ $('#vp').onchange=$('#vq').oninput=$('#vs').onchange=()=>draw(1);draw(1)}
 async function loadSearch(){const rows=await csv('index'),q=$('#sq').value.toLowerCase(),p=$('#sp').value;
  const on=r=>rows.some(x=>x.type!=='speech'&&x.who===p&&x.file===r.file&&secs(x.start)<=secs(r.end)+2&&secs(x.end)+2>=secs(r.start));
  // words only: every line that matches. person only: their appearances.
  // both: lines said while that person was on screen.
  let f=!q&&!p?[]:!q?rows.filter(r=>r.who===p):rows.filter(r=>r.type==='speech'&&r.said.toLowerCase().includes(q)&&(!p||on(r)));
  $('#sn').textContent=rows.length?`${f.length} matches`:'— run Build index first';
- $('#st').innerHTML='<tr><th>File</th><th>When</th><th>Who / what was said</th></tr>'+f.slice(0,500).map(r=>
-  `<tr class="click" onclick="play('${esc(r.file).replace(/'/g,"\\'")}',${Math.max(0,secs(r.start)-2)},'${esc(r.file)} @ ${r.start}')"><td>${esc(r.file)}</td><td>${r.start}</td><td>${r.type==='speech'?'“'+esc(r.said)+'”':'<b>'+esc(r.who)+'</b> on screen until '+r.end}</td></tr>`).join('')}
+ const draw=page=>{const per=100;
+  $('#st').innerHTML='<tr><th>File</th><th>When</th><th>Who / what was said</th></tr>'+f.slice((page-1)*per,page*per).map(r=>
+  `<tr class="click" onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(r.start)-2)},'${esc(r.file)} @ ${r.start}')"><td>${esc(r.file)}</td><td>${r.start}</td><td>${r.type==='speech'?'“'+esc(r.said)+'”':'<b>'+esc(r.who)+'</b> on screen until '+r.end}</td></tr>`).join('');
+  for(const el of [$('#stp'),$('#sbp')])pager(el,f.length,per,page,draw)};
+ draw(1)}
 $('#sq').oninput=$('#sp').onchange=loadSearch;
-refresh();setInterval(()=>{if(location.hash.slice(1)==='home'||!location.hash)refresh()},5000);
-window.onhashchange=()=>{const t=location.hash.slice(1);if(T[t]&&!$('#'+t).classList.contains('on'))show(t)};
-show(location.hash.slice(1)||'home');
+const ready=refresh();setInterval(()=>{if(location.hash.slice(1)==='home'||!location.hash)refresh()},5000);
+window.onhashchange=()=>show(location.hash.slice(1)||'home');
+ready.then(()=>show(location.hash.slice(1)||'home'));
 </script></body></html>"""
 
 # ======================================================================= main

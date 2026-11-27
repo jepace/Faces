@@ -22,8 +22,12 @@ python3 facefind.py ui                    # then open http://localhost:8765
 python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at home
 ```
 - **Home**: progress, plus buttons to start each step. A job started here keeps running after you close the page.
-- **People**: the face it used from each reference photo, with set-aside photos outlined.
-- **Videos**: a thumbnail per video per person, most screen time first. Click one to play from that moment.
+- **People**: everyone, with a face and their total screen time. Click someone to see all their videos,
+  sorted by screen time or oldest first, with a ▶ button for every appearance in each video.
+  It also has their reference faces (set-aside photos outlined) and a button to make their highlight reel.
+  Links like `#people/dad` can be bookmarked.
+- **Videos**: every video and person, filterable and sortable. Click a thumbnail to play from the best moment.
+- Long lists are split into pages: 24 videos or 100 search results per page.
 - **Search**: type words to find what was said, or pick a person to see their appearances.
   Do both to find lines said *while that person was on screen*. Click a row to play from there.
 - **Highlight reels**: make and watch them.
