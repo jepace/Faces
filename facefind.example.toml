@@ -1,0 +1,49 @@
+# facefind config. Relative paths are relative to this file.
+
+videos = "/tank/media/home-videos"        # library root, scanned recursively
+out    = "facefind_out"                   # results; can live on the share too
+models = "models"                         # the two .onnx face models
+# tmp  = "/tank/scratch"                  # scratch space for extracted frames
+
+[scan]
+interval = 2          # seconds between sampled frames (1 = catch quick cameos, 4 = 2x faster)
+# workers = 8         # parallel videos; default = half your cores
+
+[match]
+threshold  = 0.36     # default match cutoff; higher = stricter
+min_face   = 36       # ignore faces smaller than this many pixels
+thumbnails = true
+
+# One block per person. The key ("dad") is used for folder names.
+#   name        - what shows in the spreadsheets
+#   google_name - their label in Google Photos, used by `refs` to pull photos from Takeout
+#   refs        - folder of reference photos (default refs/<key>); you can add your own too
+#   threshold   - optional per-person override
+[people.dad]
+name = "Dad"
+google_name = "First Last"
+
+[people.rory]
+name = "Rory"
+google_name = "Rory"
+
+[people.sloane]
+name = "Sloane"
+google_name = "Sloane"
+
+# [people.someone]
+# name = "Someone"
+# google_name = "Someone Surname"
+# threshold = 0.40
+
+[takeout]
+path = "~/Downloads/Takeout/Google Photos"   # unzipped Google Takeout
+max_refs = 20                                 # photos kept per person, spread across years
+
+[transcribe]
+whisper  = "whisper-cli"                      # whisper.cpp binary (full path if not on PATH)
+model    = "models/ggml-small.en.bin"         # small.en is the sweet spot; medium.en if you have a GPU
+language = "en"
+# threads = 8
+plex_sidecar = true                           # also write "<video>.en.srt" next to each video for Plex
+# extra_args = ["--no-speech-thold", "0.6"]  # extra whisper-cli flags if you want them

@@ -1,0 +1,39 @@
+# facefind
+
+Finds which family members appear in a few hundred hours of home videos and
+transcribes them, so the library (served by Plex) is searchable. It started
+as a way to find footage of Rory's late father.
+
+## Environment
+- Videos live on **Tigger** (FreeBSD, ZFS), shared over SMB/NFS to a Mac and a Windows box.
+- The tool must run on all three: Python 3.11+ (uses `tomllib`), OpenCV (`FaceDetectorYN` /
+  `FaceRecognizerSF`), numpy, ffmpeg on PATH, whisper.cpp CLI for transcripts.
+- On FreeBSD, OpenCV comes from `pkg` (`py311-opencv`), not pip. Don't add pip-only deps.
+- Use the `spawn` multiprocessing context. `fork` deadlocks once OpenCV has started threads.
+
+## Architecture (facefind.py, a single file on purpose)
+- `scan`: the slow pass. ffmpeg samples frames, and every face's embedding is saved to
+  `out/faces/<relpath>.npz`. It doesn't depend on who anyone is, so it only runs once.
+  It's resumable, and writes are atomic (`.part` then rename).
+- `match`: the fast pass. Compares the saved embeddings to `refs/<person>/` photos, then
+  rewrites the CSVs (summary, segments, matrix, hits) and the thumbnails.
+- `transcribe`: whisper.cpp writes `.srt` files to `out/transcripts/`, plus an optional
+  `<video>.en.srt` Plex sidecar.
+- `index`: merges segments and transcript lines into `index.csv`.
+- `refs`: harvests reference photos from Google Takeout. The user won't do a full Takeout, so
+  the main path is reference photos downloaded by hand (Shift+D from Google Photos).
+- Paths in outputs are relative to `videos`, so different machines can share one `out/`.
+
+## Conventions
+- The outputs are spreadsheets (CSV). The user loves a spreadsheet.
+- Never commit personal data: refs, outputs, the real config. See .gitignore.
+
+## Untested
+- Real whisper.cpp (only tested with a stub), the FreeBSD OpenCV build, and real footage.
+
+## Next up
+1. Smarter reference selection for hand-picked photos: within each person's folder, choose the
+   face that agrees with the person's other photos (not just the largest), and flag photos
+   that don't fit. That way group shots are safe to include.
+2. Plex integration: create a collection per person from summary.csv (Plex API).
+3. A highlight reel: cut one person's segments into a single date-ordered compilation.

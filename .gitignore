@@ -1,0 +1,14 @@
+# personal data: never commit
+facefind.toml
+refs/
+facefind_out/
+out/
+*.srt
+# large downloads
+models/
+*.onnx
+*.bin
+# junk
+__pycache__/
+*.pyc
+.DS_Store
