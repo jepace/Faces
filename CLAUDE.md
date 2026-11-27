@@ -23,6 +23,14 @@ as a way to find footage of Rory's late father.
 - `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV.
 - Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
   with fixes), `status` (progress + next step). Config defaults to `./facefind.toml`.
+- `ui`: stdlib `http.server` web page (HTML/JS inlined as `UI_HTML`). It reads the CSVs, streams
+  videos with Range support, and starts jobs as detached subprocesses. Paths are confined to `out/` and `videos`.
+- `run [--watch H]`: supervisor that runs each step with work left; a step's exception is logged and it moves on.
+- `plex`: sets Plex collections (stdlib urllib). Items are matched to our relpaths on the file-path tail, and
+  the full tag list is sent (existing collections + ours).
+- Fault tolerance: `claim()`/`release()` `.lock` files (host-stamped, heartbeat, 12h stale) let
+  machines share work; per-video timeouts; retries; scan rebuilds the pool on `BrokenProcessPool`;
+  log tee to `out/facefind.log`.
 - Reference selection (`choose_ref_faces`): in each photo, it picks the face whose median similarity to
   the person's other photos is highest. Photos below `ref_agree` are set aside (`refs_report.csv`).
 - `refs`: harvests reference photos from Google Takeout. The user won't do a full Takeout, so
@@ -36,7 +44,8 @@ as a way to find footage of Rory's late father.
 ## Untested
 - Real whisper.cpp (only tested with a stub), the FreeBSD OpenCV build, and real footage.
 
-- `reel` and reference selection were tested on synthetic clips only.
+- `reel`, reference selection and the UI were tested on synthetic clips only. `plex` was tested against a
+  stub server, not real Plex.
 
 ## Next up
-1. Plex integration: create a collection per person from summary.csv (Plex API).
+1. Google Sheets export (needs a decision: Google API libs are pip-only).

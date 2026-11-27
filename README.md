@@ -9,11 +9,64 @@ is driven by `facefind.toml`
 python3 facefind.py init      # makes facefind.toml + refs/<person>/ folders. Edit the config.
 python3 facefind.py models    # downloads the face models (add --whisper for transcripts)
 python3 facefind.py doctor    # checks everything and tells you how to fix what's missing
+python3 facefind.py ui        # the web page: progress, people, search, play clips
 python3 facefind.py status    # any time: how far along is each step, and what's next
 ```
 Every command reads `facefind.toml` in the current folder unless you give
 another config path, e.g. `python3 facefind.py scan tigger.toml`.
 `python3 facefind.py <command> -h` lists each command's options.
+
+## The web page
+```sh
+python3 facefind.py ui                    # then open http://localhost:8765
+python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at home
+```
+- **Home**: progress, plus buttons to start each step. A job started here keeps running after you close the page.
+- **People**: the face it used from each reference photo, with set-aside photos outlined.
+- **Videos**: a thumbnail per video per person, most screen time first. Click one to play from that moment.
+- **Search**: type words to find what was said, or pick a person to see their appearances.
+  Do both to find lines said *while that person was on screen*. Click a row to play from there.
+- **Highlight reels**: make and watch them.
+
+Clips play in the browser when it can decode the format (mp4/mov/m4v with H.264).
+Older DV/AVI/MPEG-2 files won't play there. Use Plex for those.
+
+It only reads files from `videos` and `out/`, and nothing leaves your network.
+There's no password, so only use `--host 0.0.0.0` on your home network.
+
+## Leave it running for days
+```sh
+python3 facefind.py run                 # every step that still has work, in order
+python3 facefind.py run --watch 24      # ...then check for new videos once a day, forever
+```
+Run it in `tmux` so it survives closing the terminal. It's built to be stopped and restarted:
+- **Nothing is lost on a crash or Ctrl-C.** Each video's result is written to a temp file, then
+  renamed. A half-finished video is simply redone next time.
+- **One bad file never stops the run.** It retries a failed video (`[scan] retries`, default 2),
+  then records it as `*.err` and moves on. `--retry-errors` tries those again later.
+- **Hung files time out** after `[scan] timeout_hours` (default 6).
+- **A crashed worker** (out of memory, codec crash) is replaced, and the run carries on.
+- **Several machines can share the work.** Each video gets a `.lock` file while it's being worked on, so
+  Tigger and the Mac can both run `scan` or `transcribe` against the same share without doubling up.
+  Locks left by a crash expire after 12 hours.
+- Everything printed is also appended to `out/facefind.log`.
+- If `run` hits an unexpected error in one step, it logs it and moves on to the next.
+
+## Plex
+`facefind.py plex` adds a Plex **collection** per person to each video they're in, e.g.
+"Dad" and "Rory". In Plex you then pick the Dad collection and see all his videos. It keeps
+collections you made yourself. Add to the config:
+```toml
+[plex]
+url = "http://tigger:32400"
+token = "..."          # https://support.plex.tv/articles/204059436
+library = "Home Videos"
+min_seconds = 4        # only tag someone on screen at least this long
+```
+`plex --dry-run` shows what it would change first. Videos are matched on the end of the file path,
+so it doesn't matter that Plex sees `/data/videos/...` while you mounted `Z:/...`.
+The Plex subtitles (`.en.srt` next to each video) come from `transcribe`, so the dialogue becomes
+searchable in Plex too.
 
 ## The workflow
 ```

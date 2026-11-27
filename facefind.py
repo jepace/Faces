@@ -33,12 +33,14 @@ import multiprocessing as mp
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import tomllib
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 try:
@@ -88,6 +90,8 @@ class Cfg:
         s = c.get("scan", {})
         self.interval = float(s.get("interval", 2.0))
         self.workers = int(s.get("workers", max(1, (os.cpu_count() or 2) // 2)))
+        self.timeout = float(s.get("timeout_hours", 6)) * 3600   # per video; a hung ffmpeg dies
+        self.retries = int(s.get("retries", 2))                  # re-tries per video, per run
         self.max_width = int(s.get("max_width", 1280))
         self.det_score = float(s.get("det_score", 0.7))
         self.min_face_scan = int(s.get("min_face", 24))
@@ -106,6 +110,8 @@ class Cfg:
         self.takeout = c.get("takeout", {})
         if self.takeout.get("path"):
             self.takeout["path"] = P(self.takeout["path"])
+        self.plex = c.get("plex", {})
+        self.ui = c.get("ui", {})
         self.tr = c.get("transcribe", {})
         if self.tr.get("model"):
             self.tr["model"] = str(P(self.tr["model"]))
@@ -120,6 +126,57 @@ def list_videos(cfg):
 
 def rel(cfg, p):
     return p.relative_to(cfg.videos).as_posix()   # stable across Tigger / SMB / NFS mounts
+
+
+HOST = socket.gethostname()
+LOCK_STALE = 12 * 3600   # a lock older than this was left by a crash or a dead machine
+
+
+def claim(dest):
+    """Mark `dest` as being worked on, so other machines on the share skip it.
+    Returns False if someone else is on it right now."""
+    lock = Path(str(dest) + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if time.time() - lock.stat().st_mtime < LOCK_STALE:
+            who = lock.read_text(errors="replace").split()[0]
+            if who != HOST:
+                return False
+    except (OSError, IndexError):
+        pass
+    try:
+        lock.write_text(f"{HOST} {os.getpid()} {time.ctime()}\n")
+    except OSError:
+        return False
+    return True
+
+
+def release(dest):
+    Path(str(dest) + ".lock").unlink(missing_ok=True)
+
+
+def touch_locks(dests):   # heartbeat for long videos, so locks don't look stale
+    for d in dests:
+        try:
+            os.utime(str(d) + ".lock")
+        except OSError:
+            pass
+
+
+class Tee:
+    """Copy everything printed into out/facefind.log, so a days-long run leaves a record."""
+    def __init__(self, stream, path):
+        self.stream, self.fh = stream, open(path, "a", encoding="utf-8", buffering=1)
+
+    def write(self, s):
+        self.stream.write(s)
+        try:
+            self.fh.write(s)
+        except (OSError, ValueError):
+            pass
+
+    def flush(self):
+        self.stream.flush()
 
 
 def fmt_t(sec):
@@ -292,7 +349,10 @@ def scan_video(path, dest, cfg):
         cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
                "-i", str(path), "-vf", video_filter(cfg), "-q:v", "3",
                os.path.join(tmp, "%07d.jpg")]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=cfg.timeout)
+        except subprocess.TimeoutExpired:
+            return {"error": f"ffmpeg took over {cfg.timeout / 3600:.0f}h, gave up (damaged file?)"}
         frames = sorted(os.listdir(tmp))
         if not frames:
             return {"error": (r.stderr.strip() or "no frames decoded")[-300:]}
@@ -328,7 +388,7 @@ def scan_video(path, dest, cfg):
 
 def cmd_scan(cfg, a):
     vids = list_videos(cfg)
-    todo = []
+    todo, busy = [], 0
     for v in vids:
         d = cfg.faces_dir / (rel(cfg, v) + ".npz")
         err = d.with_name(d.name + ".err")
@@ -337,36 +397,81 @@ def cmd_scan(cfg, a):
         todo.append((v, d))
     if a.limit:
         todo = todo[:a.limit]
-    print(f"{len(vids)} videos, {len(vids) - len(todo)} done/skipped, "
+    print(f"{time.ctime()}  scan on {HOST}: {len(vids)} videos, {len(vids) - len(todo)} done/skipped, "
           f"{len(todo)} to scan, {cfg.workers} workers.\n")
     if not todo:
         return
     t_start, n, media = time.time(), 0, 0.0
-    # spawn, not fork: forking after OpenCV has started threads can deadlock
-    with ProcessPoolExecutor(cfg.workers, mp_context=mp.get_context("spawn"),
-                             initializer=scan_init, initargs=(cfg.models, cfg.det_score)) as ex:
-        futs = {ex.submit(scan_video, v, d, cfg): (v, d) for v, d in todo}
+    tries = {}
+    queue = list(todo)
+    while queue:
+        # spawn, not fork: forking after OpenCV has started threads can deadlock
+        ex = ProcessPoolExecutor(cfg.workers, mp_context=mp.get_context("spawn"),
+                                 initializer=scan_init, initargs=(cfg.models, cfg.det_score))
+        futs = {}
+        for v, d in queue:
+            if not claim(d):
+                busy += 1
+                continue
+            futs[ex.submit(scan_video, v, d, cfg)] = (v, d)
+        queue, handled = [], set()
         try:
-            for fut in as_completed(futs):
-                v, d = futs[fut]
-                n += 1
-                try:
-                    r = fut.result()
-                except Exception as e:
-                    r = {"error": repr(e)}
-                if "error" in r:
-                    d.parent.mkdir(parents=True, exist_ok=True)
-                    d.with_name(d.name + ".err").write_text(r["error"])
-                    print(f"[{n}/{len(todo)}] ERROR {rel(cfg, v)}: {r['error'].splitlines()[-1]}")
-                    continue
-                media += r["duration"]
-                el = time.time() - t_start
-                print(f"[{n}/{len(todo)}] {rel(cfg, v)} ({fmt_t(r['duration'])}, {r['faces']} faces)"
-                      f"  | {media / max(el, 1):.0f}x realtime, ETA {fmt_t(el / n * (len(todo) - n))}")
+            pending = set(futs)
+            while pending:
+                done, pending = wait(pending, timeout=600, return_when=FIRST_COMPLETED)
+                touch_locks(futs[f][1] for f in pending)
+                for fut in done:
+                    v, d = futs[fut]
+                    handled.add(fut)
+                    try:
+                        r = fut.result()
+                    except BrokenProcessPool:
+                        handled.discard(fut)
+                        raise
+                    except Exception as e:
+                        r = {"error": repr(e)}
+                    if "error" in r:
+                        tries[v] = tries.get(v, 0) + 1
+                        if tries[v] <= cfg.retries and "gave up" not in r["error"]:
+                            print(f"   retrying {rel(cfg, v)} ({r['error'].splitlines()[-1][:80]})")
+                            queue.append((v, d))
+                            continue
+                        n += 1
+                        d.parent.mkdir(parents=True, exist_ok=True)
+                        d.with_name(d.name + ".err").write_text(r["error"])
+                        release(d)
+                        print(f"[{n}/{len(todo)}] ERROR {rel(cfg, v)}: {r['error'].splitlines()[-1]}")
+                        continue
+                    n += 1
+                    release(d)
+                    media += r["duration"]
+                    el = time.time() - t_start
+                    print(f"[{n}/{len(todo)}] {rel(cfg, v)} ({fmt_t(r['duration'])}, {r['faces']} faces)"
+                          f"  | {media / max(el, 1):.0f}x realtime, ETA {fmt_t(el / n * (len(todo) - n))}")
+        except BrokenProcessPool:
+            # a worker died (out of memory, a codec crash...). Start a fresh pool, keep going.
+            left = [futs[f] for f in futs if f not in handled
+                    and not (f.done() and not f.exception())]
+            print(f"   a worker crashed; restarting with {len(left)} videos left")
+            for v, d in left:
+                tries[v] = tries.get(v, 0) + 1
+                if tries[v] <= cfg.retries + 1:
+                    queue.append((v, d))
+                else:
+                    d.with_name(d.name + ".err").write_text("worker crashed repeatedly on this video")
+                    release(d)
+            ex.shutdown(wait=False, cancel_futures=True)
+            continue
         except KeyboardInterrupt:
             print("\nStopping. Finished videos are saved; run scan again to resume.")
             ex.shutdown(wait=False, cancel_futures=True)
+            for v, d in futs.values():
+                release(d)
             sys.exit(1)
+        ex.shutdown()
+    if busy:
+        print(f"\n{busy} videos were being scanned by another machine, so they were skipped.")
+    print(f"{time.ctime()}  scan finished.")
 
 # ======================================================================= match
 
@@ -531,9 +636,11 @@ def cmd_match(cfg, a):
                 thumb = ""
                 if cfg.thumbs and r in vids:
                     tp = cfg.out / "thumbs" / key / (r.replace("/", "__") + ".jpg")
-                    thumb = tp.as_posix() if tp.exists() and not a.redo_thumbs else thumbnail(
-                        cfg, vids[r], bt, bb, d["frame_wh"],
-                        f"{names[j]} {bs:.2f} @ {fmt_t(bt)}", tp)
+                    if not tp.exists() or a.redo_thumbs:
+                        thumbnail(cfg, vids[r], bt, bb, d["frame_wh"],
+                                  f"{names[j]} {bs:.2f} @ {fmt_t(bt)}", tp)
+                    # relative to out/, so every machine sharing out/ can open it
+                    thumb = tp.relative_to(cfg.out).as_posix() if tp.exists() else ""
                 on = round(len(ts) * interval)
                 row[2 + j] = on
                 sum_rows.append([r, names[j], fmt_t(dur), on, len(segs), fmt_t(segs[0][0]),
@@ -572,49 +679,76 @@ def cmd_transcribe(cfg, a):
     extra = [str(x) for x in tr.get("extra_args", [])]
     vids = list_videos(cfg)
     todo = [v for v in vids if not (cfg.subs_dir / (rel(cfg, v) + ".srt")).exists()
-            and not (cfg.subs_dir / (rel(cfg, v) + ".err")).exists()]
+            and (a.retry_errors or not (cfg.subs_dir / (rel(cfg, v) + ".err")).exists())]
     if a.limit:
         todo = todo[:a.limit]
-    print(f"{len(vids)} videos, {len(todo)} to transcribe.\n")
-    t_start, media = time.time(), 0.0
+    print(f"{time.ctime()}  transcribe on {HOST}: {len(vids)} videos, {len(todo)} to transcribe.\n")
+    t_start, media, done, busy = time.time(), 0.0, 0, 0
     for n, v in enumerate(todo, 1):
         r = rel(cfg, v)
         dest = cfg.subs_dir / (r + ".srt")
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        err = dest.with_name(dest.name[:-4] + ".err")
+        if dest.exists() or not claim(dest):   # another machine got to it first
+            busy += 1
+            continue
         try:
-            with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
-                wav = os.path.join(td, "a.wav")
-                p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(v),
-                                    "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav],
-                                   capture_output=True, text=True)
-                if not os.path.exists(wav) or os.path.getsize(wav) < 1000:
-                    dest.with_name(dest.name[:-4] + ".err").write_text(p.stderr or "no audio")
-                    print(f"[{n}/{len(todo)}] no audio: {r}")
-                    continue
-                dur = (os.path.getsize(wav) - 44) / 32000
-                base = os.path.join(td, "out")
-                p = subprocess.run([exe, "-m", tr["model"], "-f", wav, "-l", lang, "-t", threads,
-                                    "-osrt", "-of", base, "-np"] + extra,
-                                   capture_output=True, text=True)
-                if not os.path.exists(base + ".srt"):
-                    dest.with_name(dest.name[:-4] + ".err").write_text(p.stderr[-2000:])
-                    print(f"[{n}/{len(todo)}] ERROR {r}: {p.stderr.strip()[-200:]}")
-                    continue
-                shutil.copyfile(base + ".srt", dest)
-            if sidecar:   # Plex picks up "<video name>.en.srt" next to the video
-                sc = v.with_name(v.stem + f".{lang}.srt")
-                if not sc.exists():
-                    try:
-                        shutil.copyfile(dest, sc)
-                    except OSError as e:
-                        print(f"   (couldn't write Plex sidecar: {e})")
-            media += dur
-            el = time.time() - t_start
-            print(f"[{n}/{len(todo)}] {r} ({fmt_t(dur)})  | {media / max(el, 1):.1f}x realtime,"
-                  f" ETA {fmt_t(el / n * (len(todo) - n))}")
+            dur = transcribe_one(cfg, v, dest, exe, threads, lang, extra)
         except KeyboardInterrupt:
+            release(dest)
             print("\nStopping. Run transcribe again to resume.")
             sys.exit(1)
+        except Exception as e:     # one bad file must never stop a days-long run
+            dur = f"{type(e).__name__}: {e}"
+        release(dest)
+        if isinstance(dur, str):
+            err.write_text(dur)
+            print(f"[{n}/{len(todo)}] skipped {r}: {dur.strip().splitlines()[-1][:150] if dur.strip() else '?'}")
+            continue
+        err.unlink(missing_ok=True)
+        if sidecar:   # Plex picks up "<video name>.en.srt" next to the video
+            sc = v.with_name(v.stem + f".{lang}.srt")
+            if not sc.exists():
+                try:
+                    shutil.copyfile(dest, sc)
+                except OSError as e:
+                    print(f"   (couldn't write Plex sidecar: {e})")
+        done += 1
+        media += dur
+        el = time.time() - t_start
+        print(f"[{n}/{len(todo)}] {r} ({fmt_t(dur)})  | {media / max(el, 1):.1f}x realtime,"
+              f" ETA {fmt_t(el / done * (len(todo) - n))}")
+    if busy:
+        print(f"\n{busy} videos were done or in progress on another machine.")
+    print(f"{time.ctime()}  transcribe finished.")
+
+
+def transcribe_one(cfg, v, dest, exe, threads, lang, extra):
+    """Returns the audio length in seconds, or an error message (str)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
+        wav = os.path.join(td, "a.wav")
+        try:
+            p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(v),
+                                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav],
+                               capture_output=True, text=True, timeout=cfg.timeout)
+        except subprocess.TimeoutExpired:
+            return "no audio: ffmpeg timed out"
+        if not os.path.exists(wav) or os.path.getsize(wav) < 1000:
+            return "no audio: " + (p.stderr or "no audio track")
+        dur = (os.path.getsize(wav) - 44) / 32000
+        base = os.path.join(td, "out")
+        try:
+            p = subprocess.run([exe, "-m", cfg.tr["model"], "-f", wav, "-l", lang, "-t", threads,
+                                "-osrt", "-of", base, "-np"] + extra,
+                               capture_output=True, text=True, timeout=cfg.timeout)
+        except subprocess.TimeoutExpired:
+            return f"whisper took over {cfg.timeout / 3600:.0f}h"
+        if not os.path.exists(base + ".srt"):
+            return "whisper failed: " + p.stderr[-2000:]
+        part = dest.with_name(dest.name + ".part")
+        shutil.copyfile(base + ".srt", part)
+        os.replace(part, dest)    # only complete transcripts count as done
+    return dur
 
 # ======================================================================= index
 
@@ -781,6 +915,77 @@ def cmd_status(cfg, a):
            else "transcribe" if tc + te < len(vids) and cfg.tr.get("model") else "index")
     print(f"\nSuggested next step:  python3 facefind.py {nxt}")
 
+# ======================================================================= plex
+
+
+def plex_call(cfg, path, method="GET", **params):
+    import urllib.parse
+    import urllib.request
+    url = cfg.plex["url"].rstrip("/") + path
+    q = urllib.parse.urlencode({**params, "X-Plex-Token": cfg.plex["token"]})
+    req = urllib.request.Request(url + ("&" if "?" in url else "?") + q, method=method,
+                                 headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        body = r.read()
+    return json.loads(body)["MediaContainer"] if body.strip() else {}
+
+
+def cmd_plex(cfg, a):
+    """Tag each video in Plex with a collection per person who's in it."""
+    if not cfg.plex.get("url") or not cfg.plex.get("token"):
+        sys.exit("Add a [plex] section to the config with url, token and library.\n"
+                 "Find your token: https://support.plex.tv/articles/204059436")
+    summ = cfg.out / "summary.csv"
+    if not summ.exists():
+        sys.exit("No summary.csv yet. Run `python3 facefind.py match` first.")
+    min_s = float(cfg.plex.get("min_seconds", 4))
+    who = {}   # relpath -> set of names
+    with open(summ, encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            if float(r["seconds_on_screen"]) >= min_s:
+                who.setdefault(r["file"], set()).add(r["person"])
+    try:
+        secs = plex_call(cfg, "/library/sections").get("Directory", [])
+    except Exception as e:
+        sys.exit(f"Couldn't reach Plex at {cfg.plex['url']}: {e}")
+    lib = cfg.plex.get("library", "")
+    sec = next((d for d in secs if d["title"].lower() == lib.lower()), None)
+    if not sec:
+        sys.exit(f"No Plex library called '{lib}'. You have: " + ", ".join(d["title"] for d in secs))
+    items = plex_call(cfg, f"/library/sections/{sec['key']}/all").get("Metadata", [])
+    by_name = {}
+    for r in who:
+        by_name.setdefault(Path(r).name.lower(), []).append(r)
+    tagged = unmatched = 0
+    print(f"Plex library '{sec['title']}': {len(items)} items, {len(who)} videos with people\n")
+    for it in items:
+        files = [pt.get("file", "") for m in it.get("Media", []) for pt in m.get("Part", [])]
+        r = None
+        for f in files:   # Plex's path differs per machine; match on the path's tail
+            f = f.replace("\\", "/")
+            r = next((c for c in by_name.get(Path(f).name.lower(), [])
+                      if f.lower().endswith("/" + c.lower()) or f.lower() == c.lower()), None)
+            if r:
+                break
+        if not r:
+            unmatched += 1
+            continue
+        have = {c["tag"] for c in plex_call(cfg, f"/library/metadata/{it['ratingKey']}")
+                .get("Metadata", [{}])[0].get("Collection", [])}
+        want = have | who[r]
+        if want == have:
+            continue
+        print(f"  {r}: + {', '.join(sorted(want - have))}")
+        if not a.dry_run:
+            params = {"type": {"movie": 1, "episode": 4, "clip": 12}.get(it.get("type"), 1),
+                      "id": it["ratingKey"], "collection.locked": 1}
+            for i, c in enumerate(sorted(want)):   # Plex wants the full list, not a delta
+                params[f"collection[{i}].tag.tag"] = c
+            plex_call(cfg, f"/library/sections/{sec['key']}/all", method="PUT", **params)
+        tagged += 1
+    print(f"\n{'Would tag' if a.dry_run else 'Tagged'} {tagged} videos. "
+          f"({unmatched} Plex items had nobody in them, or aren't under `videos`.)")
+
 # ======================================================================= reel
 
 
@@ -888,6 +1093,290 @@ def cmd_reel(cfg, a):
             sys.exit(f"Joining the clips failed: {p.stderr.strip()[-300:]}")
     print(f"\nDone: {out}  (clip list with timestamps: {key}.csv)")
 
+# ======================================================================= run (all of it, for days)
+
+
+def cmd_run(cfg, a):
+    """Every step that still has work, in order. With --watch it never stops:
+    a crash in one step is logged, and the loop carries on after a pause."""
+    a.redo_thumbs = a.dry_run = a.force = False
+    while True:
+        steps = [("scan", cmd_scan), ("match", cmd_match)]
+        if cfg.tr.get("model"):
+            steps.append(("transcribe", cmd_transcribe))
+        steps.append(("index", cmd_index))
+        if cfg.plex.get("token"):
+            steps.append(("plex", cmd_plex))
+        for name, fn in steps:
+            print(f"\n===== {name} =====")
+            try:
+                fn(cfg, a)
+            except KeyboardInterrupt:
+                print("\nStopped. Run again to pick up where it left off.")
+                return
+            except SystemExit as e:   # a step said "nothing to do" or "fix X first"
+                if e.code not in (None, 0):
+                    print(f"({name}: {e.code})")
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                print(f"{name} hit an error ({e}); carrying on with the next step.")
+        if not a.watch:
+            print(f"\n{time.ctime()}  all done.")
+            return
+        print(f"\n{time.ctime()}  sleeping {a.watch:g}h, then checking for new videos...")
+        try:
+            time.sleep(a.watch * 3600)
+        except KeyboardInterrupt:
+            return
+
+# ======================================================================= ui
+
+UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run"]
+UI_CSVS = ["summary", "segments", "matrix", "index", "refs_report"]
+
+
+def cmd_ui(cfg, a):
+    import http.server
+    import urllib.parse
+    jobs = {}   # name -> Popen
+    logs = cfg.out / "ui_logs"
+    logs.mkdir(exist_ok=True)
+    me = Path(__file__).resolve()
+
+    def inside(base, sub):
+        f = (base / sub).resolve()
+        f.relative_to(base.resolve())   # raises if someone tries ../../
+        return f
+
+    def status():
+        vids = list_videos(cfg) if cfg.videos.is_dir() else []
+        rs = [rel(cfg, v) for v in vids]
+        people = []
+        for k, p in cfg.people.items():
+            chk = cfg.out / "refs_check" / k
+            people.append(dict(key=k, name=p["name"], refs_dir=str(p["refs"]),
+                               faces=sorted(f.name for f in chk.glob("*.jpg")) if chk.is_dir() else []))
+        return dict(
+            videos=len(vids), videos_dir=str(cfg.videos), host=HOST,
+            scanned=sum((cfg.faces_dir / (r + ".npz")).exists() for r in rs),
+            scan_err=sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs),
+            transcribed=sum((cfg.subs_dir / (r + ".srt")).exists() for r in rs),
+            tr_err=sum((cfg.subs_dir / (r + ".err")).exists() for r in rs),
+            people=people, plex=bool(cfg.plex.get("token")),
+            reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
+            jobs={n: (p.poll() is None) for n, p in jobs.items()})
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *x):
+            pass
+
+        def send(self, body, ctype="application/json", code=200):
+            if not isinstance(body, bytes):
+                body = (json.dumps(body) if ctype == "application/json" else body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_file(self, f):
+            ctype = {".jpg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4",
+                     ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
+                     ".csv": "text/csv"}.get(f.suffix.lower(), "application/octet-stream")
+            size = f.stat().st_size
+            start, end = 0, size - 1
+            rng = self.headers.get("Range")
+            m = re.match(r"bytes=(\d*)-(\d*)", rng or "")
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else end
+                else:
+                    start = size - int(m.group(2))
+                end = min(end, size - 1)
+            self.send_response(206 if m else 200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(end - start + 1))
+            if m:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            with open(f, "rb") as fh:
+                fh.seek(start)
+                left = end - start + 1
+                try:
+                    while left > 0:
+                        chunk = fh.read(min(left, 1 << 20))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass   # the browser seeked elsewhere
+
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            path = urllib.parse.unquote(u.path)
+            try:
+                if path == "/":
+                    return self.send(UI_HTML, "text/html; charset=utf-8")
+                if path == "/api/status":
+                    return self.send(status())
+                if path.startswith("/api/csv/"):
+                    name = path[9:]
+                    f = cfg.out / f"{name}.csv"
+                    if name not in UI_CSVS or not f.exists():
+                        return self.send([])
+                    with open(f, encoding="utf-8") as fh:
+                        return self.send(list(csv.DictReader(fh)))
+                if path.startswith("/api/log/"):
+                    f = logs / (path[9:] + ".log")
+                    txt = f.read_text(errors="replace")[-20000:] if f.exists() else ""
+                    return self.send(txt, "text/plain; charset=utf-8")
+                if path.startswith("/out/"):
+                    return self.send_file(inside(cfg.out, path[5:]))
+                if path.startswith("/video/"):
+                    return self.send_file(inside(cfg.videos, path[7:]))
+            except (ValueError, OSError):
+                pass
+            self.send("not found", "text/plain", 404)
+
+        def do_POST(self):
+            path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            if path.startswith("/api/run/"):
+                name = path[9:]
+                if name not in UI_RUNNABLE:
+                    return self.send({"error": "unknown"}, code=400)
+                if name in jobs and jobs[name].poll() is None:
+                    return self.send({"ok": False, "msg": f"{name} is already running"})
+                fh = open(logs / f"{name}.log", "w", encoding="utf-8")
+                # its own session: closing the UI doesn't kill a days-long scan
+                jobs[name] = subprocess.Popen(
+                    [sys.executable, "-u", str(me), name, str(cfg.path)], stdout=fh,
+                    stderr=subprocess.STDOUT, start_new_session=True,
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                return self.send({"ok": True})
+            if path.startswith("/api/reel/"):
+                key = path[10:]
+                if key not in cfg.people:
+                    return self.send({"error": "unknown"}, code=400)
+                fh = open(logs / "reel.log", "w", encoding="utf-8")
+                jobs["reel"] = subprocess.Popen(
+                    [sys.executable, "-u", str(me), "reel", key, str(cfg.path), "--captions"],
+                    stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+                return self.send({"ok": True})
+            self.send("not found", "text/plain", 404)
+
+    srv = http.server.ThreadingHTTPServer((a.host, a.port), H)
+    shown = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
+    print(f"facefind is open at  http://{shown}:{a.port}   (Ctrl-C to close it)")
+    if a.host == "0.0.0.0":
+        print(f"Other machines at home: http://{HOST}:{a.port}")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nClosed. (Anything you started from the page keeps running.)")
+
+
+UI_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>facefind</title>
+<style>
+:root{--bg:#faf8f5;--card:#fff;--ink:#222;--mut:#777;--acc:#2a6f62;--line:#e6e1da;--warn:#b5532b}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1a19;--card:#262523;--ink:#eee;--mut:#999;--acc:#6cc1ae;--line:#3a3835;--warn:#e98a5f}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{padding:16px 20px 0}h1{margin:0;font-size:22px}h1 small{color:var(--mut);font-weight:400;font-size:14px}
+nav{display:flex;gap:4px;padding:12px 16px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+nav button{border:0;background:none;padding:8px 14px;border-radius:8px;cursor:pointer;color:var(--ink);font-size:15px}
+nav button.on{background:var(--acc);color:#fff}
+main{padding:16px 20px;max-width:1200px}section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+.bar{height:10px;background:var(--line);border-radius:5px;overflow:hidden;margin:6px 0 2px}.bar i{display:block;height:100%;background:var(--acc)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.mut{color:var(--mut)}.warn{color:var(--warn)}
+button.go{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;margin:3px}
+button.go:disabled{opacity:.5}
+input,select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
+.faces img{width:72px;height:72px;border-radius:8px;margin:2px;object-fit:cover}.faces img.bad{outline:3px solid var(--warn);opacity:.6}
+.thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
+pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
+#player{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
+#player div{max-width:960px;width:100%}#player video{width:100%;max-height:80vh;background:#000}
+#player p{color:#fff}
+</style></head><body>
+<header><h1>facefind <small id="sub"></small></h1></header>
+<nav id="tabs"></nav>
+<main>
+<section id="home"></section>
+<section id="people"></section>
+<section id="videos"><div class="card"><select id="vp"></select> <input id="vq" placeholder="filter by file name"> <span id="vn" class="mut"></span></div><div class="grid" id="vg"></div></section>
+<section id="search"><div class="card"><input id="sq" placeholder="search what was said, e.g. birthday" style="width:60%"> <select id="sp"></select> <span id="sn" class="mut"></span></div><div class="card"><table id="st"></table></div></section>
+<section id="reels"></section>
+</main>
+<div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls></video><p id="pt"></p></div></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const secs=t=>{const p=(t||'0:0:0').split(':').map(Number);return p[0]*3600+p[1]*60+p[2]};
+const enc=p=>p.split('/').map(encodeURIComponent).join('/');
+const T={home:'Home',people:'People',videos:'Videos',search:'Search',reels:'Highlight reels'};
+let S={},cache={};
+$('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
+$('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
+function show(t){document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));location.hash=t;({videos:loadVideos,search:loadSearch}[t]||(()=>0))()}
+async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
+function play(file,t,label){const v=$('#pv');v.src='/video/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
+ v.onloadedmetadata=()=>{v.currentTime=t;v.play()};v.onerror=()=>{$('#pt').textContent=file+' — this browser can\'t play this kind of file (try Plex or VLC at '+label+')'}}
+function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none'}
+document.onkeydown=e=>{if(e.key==='Escape')closeP()};
+async function run(n){const r=await (await fetch('/api/run/'+n,{method:'POST'})).json();if(!r.ok&&r.msg)alert(r.msg);cache={};setTimeout(refresh,500)}
+function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
+const JOB={scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',plex:'Update Plex',run:'Do everything'};
+async function refresh(){
+ S=await (await fetch('/api/status')).json();
+ $('#sub').textContent=`${S.videos} videos · ${S.host}`;
+ const running=Object.entries(S.jobs).filter(([k,v])=>v).map(([k])=>k);
+ let h=`<div class="card"><b>Faces scanned</b>${bar(S.scanned,S.videos)}${S.scan_err?` <span class="warn">· ${S.scan_err} couldn't be read</span>`:''}
+  <br><br><b>Transcribed</b>${bar(S.transcribed,S.videos)}${S.tr_err?` <span class="mut">· ${S.tr_err} with no audio</span>`:''}</div>
+  <div class="card"><b>Start something</b><br>`+Object.entries(JOB).filter(([k])=>k!=='plex'||S.plex).map(([k,v])=>
+  `<button class="go" ${running.includes(k)?'disabled':''} onclick="run('${k}')">${running.includes(k)?v+' (running…)':v}</button>`).join('')+
+  `<p class="mut">These keep going even if you close this page. Safe to stop and restart any time — finished videos are kept.</p></div>`;
+ for(const j of Object.keys(S.jobs)){const t=await (await fetch('/api/log/'+j)).text();
+  h+=`<div class="card"><b>${JOB[j]||j}</b> ${S.jobs[j]?'<span class="mut">running</span>':'<span class="mut">finished</span>'}<pre>${esc(t.split('\n').slice(-40).join('\n'))}</pre></div>`}
+ $('#home').innerHTML=h;
+ const rep=await csv('refs_report');
+ $('#people').innerHTML=S.people.map(p=>{const bad=rep.filter(r=>r.person===p.name&&!r.verdict.startsWith('ok'));
+  return `<div class="card"><b>${esc(p.name)}</b> <span class="mut">${p.faces.filter(f=>!f.startsWith('NOT_USED')).length} reference faces · photos go in ${esc(p.refs_dir)}</span>
+  <div class="faces">${p.faces.map(f=>`<img loading="lazy" class="${f.startsWith('NOT_USED')?'bad':''}" title="${esc(f)}" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`).join('')||'<p class="mut">No faces yet — add photos, then Match faces.</p>'}</div>
+  ${bad.length?`<p class="warn">Not used: ${bad.map(r=>esc(r.photo)+' ('+esc(r.verdict)+')').join(', ')}</p>`:''}</div>`}).join('');
+ const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
+ for(const s of ['#vp','#sp'])if(!$(s).options.length)$(s).innerHTML=opts;
+ $('#reels').innerHTML=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video.</p>`+
+  S.people.map(p=>`<button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
+  S.reels.map(r=>`<div class="card"><b>${esc(r)}</b><video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}"></video></div>`).join('');
+}
+async function loadVideos(){const rows=await csv('summary'),p=$('#vp').value,q=$('#vq').value.toLowerCase();
+ const f=rows.filter(r=>(!p||r.person===p)&&r.file.toLowerCase().includes(q)).sort((a,b)=>b.seconds_on_screen-a.seconds_on_screen);
+ $('#vn').textContent=`${f.length} results`+(rows.length?'':' — run Match faces first');
+ $('#vg').innerHTML=f.slice(0,300).map(r=>{const th=r.thumbnail?'/out/'+enc('thumbs/'+r.thumbnail.split('thumbs/').pop()):'';
+  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(r.file).replace(/'/g,"\\'")}',${secs(r.best_at)},'${esc(r.person)} @ ${r.best_at}')">`:''}
+  <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen<br><span class="mut">${esc(r.file)}<br>${r.appearances} appearances · first at ${r.first_seen}</span></div>`}).join('')}
+$('#vp').onchange=$('#vq').oninput=loadVideos;
+async function loadSearch(){const rows=await csv('index'),q=$('#sq').value.toLowerCase(),p=$('#sp').value;
+ const on=r=>rows.some(x=>x.type!=='speech'&&x.who===p&&x.file===r.file&&secs(x.start)<=secs(r.end)+2&&secs(x.end)+2>=secs(r.start));
+ // words only: every line that matches. person only: their appearances.
+ // both: lines said while that person was on screen.
+ let f=!q&&!p?[]:!q?rows.filter(r=>r.who===p):rows.filter(r=>r.type==='speech'&&r.said.toLowerCase().includes(q)&&(!p||on(r)));
+ $('#sn').textContent=rows.length?`${f.length} matches`:'— run Build index first';
+ $('#st').innerHTML='<tr><th>File</th><th>When</th><th>Who / what was said</th></tr>'+f.slice(0,500).map(r=>
+  `<tr class="click" onclick="play('${esc(r.file).replace(/'/g,"\\'")}',${Math.max(0,secs(r.start)-2)},'${esc(r.file)} @ ${r.start}')"><td>${esc(r.file)}</td><td>${r.start}</td><td>${r.type==='speech'?'“'+esc(r.said)+'”':'<b>'+esc(r.who)+'</b> on screen until '+r.end}</td></tr>`).join('')}
+$('#sq').oninput=$('#sp').onchange=loadSearch;
+refresh();setInterval(()=>{if(location.hash.slice(1)==='home'||!location.hash)refresh()},5000);
+window.onhashchange=()=>{const t=location.hash.slice(1);if(T[t]&&!$('#'+t).classList.contains('on'))show(t)};
+show(location.hash.slice(1)||'home');
+</script></body></html>"""
+
 # ======================================================================= main
 
 
@@ -912,9 +1401,21 @@ def main():
     p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
     cmd("match", "FAST: who is in which video -> spreadsheets").add_argument(
         "--redo-thumbs", action="store_true", help="regenerate thumbnails")
-    cmd("transcribe", "SLOW: whisper.cpp subtitles for every video").add_argument(
-        "--limit", type=int, default=0, help="only do N videos (test run)")
+    p = cmd("transcribe", "SLOW: whisper.cpp subtitles for every video")
+    p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
+    p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
     cmd("index", "one master spreadsheet: who's on screen + what was said")
+    cmd("plex", "add a Plex collection per person (Dad, Rory...) to each video").add_argument(
+        "--dry-run", action="store_true", help="show what would change, change nothing")
+    p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
+    p.add_argument("--watch", type=float, default=0, metavar="HOURS",
+                   help="keep going: check for new videos every HOURS")
+    p.add_argument("--retry-errors", action="store_true")
+    p.add_argument("--limit", type=int, default=0)
+    p = cmd("ui", "open the web page (status, people, search, play clips)")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--host", default="127.0.0.1",
+                   help="0.0.0.0 to reach it from other machines at home")
     p = sub.add_parser("reel", help="cut one person's appearances into a single video",
                        description="Cut one person's appearances into one date-ordered video.")
     p.add_argument("person", help="the person's key or name, e.g. dad")
@@ -933,9 +1434,11 @@ def main():
         return cmd_init(a)
     cfg = Cfg(a.config)
     cfg.out.mkdir(parents=True, exist_ok=True)
+    if a.command in ("scan", "transcribe", "match", "run", "plex", "refs"):
+        sys.stdout = Tee(sys.stdout, cfg.out / "facefind.log")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel}[a.command](cfg, a)
+     "reel": cmd_reel, "plex": cmd_plex, "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 
 
 if __name__ == "__main__":

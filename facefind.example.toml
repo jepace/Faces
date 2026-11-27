@@ -8,6 +8,8 @@ models = "models"                         # the two .onnx face models
 [scan]
 interval = 2          # seconds between sampled frames (1 = catch quick cameos, 4 = 2x faster)
 # workers = 8         # parallel videos; default = half your cores
+# timeout_hours = 6   # give up on a single video after this long (a damaged file can hang ffmpeg)
+# retries = 2         # tries per failed video before it's marked .err
 
 [match]
 threshold  = 0.36     # default match cutoff; higher = stricter
@@ -48,3 +50,10 @@ language = "en"
 # threads = 8
 plex_sidecar = true                           # also write "<video>.en.srt" next to each video for Plex
 # extra_args = ["--no-speech-thold", "0.6"]  # extra whisper-cli flags if you want them
+
+# Optional: tag videos in Plex with a collection per person (`facefind.py plex`).
+# [plex]
+# url = "http://tigger:32400"
+# token = "..."               # https://support.plex.tv/articles/204059436
+# library = "Home Videos"
+# min_seconds = 4
