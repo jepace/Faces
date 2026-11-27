@@ -13,6 +13,7 @@ interval = 2          # seconds between sampled frames (1 = catch quick cameos, 
 threshold  = 0.36     # default match cutoff; higher = stricter
 min_face   = 36       # ignore faces smaller than this many pixels
 thumbnails = true
+ref_agree  = 0.30     # a reference photo that agrees with the others less than this is set aside
 
 # One block per person. The key ("dad") is used for folder names.
 #   name        - what shows in the spreadsheets

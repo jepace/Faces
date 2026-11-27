@@ -2,13 +2,20 @@
 """
 facefind - find who's in your home videos, and what they said.
 
-Commands (all driven by one config file, see facefind.toml):
+Getting started:
 
-  python3 facefind.py refs       facefind.toml   # pull reference photos from a Google Takeout
-  python3 facefind.py scan       facefind.toml   # SLOW: decode every video, save every face
-  python3 facefind.py match      facefind.toml   # FAST: who is in which video -> spreadsheets
-  python3 facefind.py transcribe facefind.toml   # SLOW: whisper.cpp subtitles for every video
-  python3 facefind.py index      facefind.toml   # one master spreadsheet: who + what was said
+  python3 facefind.py init         # make facefind.toml + a photo folder per person
+  python3 facefind.py models       # download the face models
+  python3 facefind.py doctor       # check everything, with fixes for anything missing
+
+The work (each reads facefind.toml unless you name another config):
+
+  python3 facefind.py scan         # SLOW: decode every video, save every face
+  python3 facefind.py match        # FAST: who is in which video -> spreadsheets
+  python3 facefind.py transcribe   # SLOW: whisper.cpp subtitles for every video
+  python3 facefind.py index        # one master spreadsheet: who + what was said
+  python3 facefind.py reel dad     # every clip of one person, as one video
+  python3 facefind.py status       # how far along is everything?
 
 The design point: `scan` saves a fingerprint of every face it sees, for every
 video, without caring who anyone is. That's the expensive pass and it's done
@@ -22,7 +29,6 @@ at the same time, even on different machines, against the same share.
 import argparse
 import csv
 import json
-import math
 import multiprocessing as mp
 import os
 import re
@@ -35,22 +41,45 @@ import tomllib
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-import cv2
-import numpy as np
+try:
+    import numpy as np
+    import cv2
+except ImportError as _e:
+    sys.exit(f"facefind needs OpenCV and numpy ({_e}).\n"
+             "  FreeBSD:     pkg install py311-opencv py311-numpy\n"
+             "  Mac/Windows: pip install opencv-python-headless numpy\n"
+             "Then run:     python3 facefind.py doctor")
 
 VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".mkv", ".avi", ".mpg", ".mpeg", ".mts", ".m2ts",
               ".ts", ".dv", ".wmv", ".3gp", ".flv", ".webm", ".vob", ".mod", ".tod"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 DET_MODEL = "face_detection_yunet_2023mar.onnx"
 REC_MODEL = "face_recognition_sface_2021dec.onnx"
+_ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+MODEL_URLS = {DET_MODEL: _ZOO + "face_detection_yunet/" + DET_MODEL,
+              REC_MODEL: _ZOO + "face_recognition_sface/" + REC_MODEL}
+MODEL_MIN_BYTES = {DET_MODEL: 100_000, REC_MODEL: 30_000_000}   # smaller = failed download
+WHISPER_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
+DEFAULT_CONFIG = "facefind.toml"
 
 # ======================================================================= config
 
 
 class Cfg:
     def __init__(self, path):
-        base = Path(path).resolve().parent
-        c = tomllib.loads(Path(path).read_text())
+        path = Path(path)
+        if not path.exists():
+            sys.exit(f"Can't find the config file '{path}'.\n"
+                     f"Make one with:  python3 facefind.py init")
+        base = path.resolve().parent
+        self.path = path
+        try:
+            c = tomllib.loads(path.read_text(encoding="utf-8"))
+        except tomllib.TOMLDecodeError as e:
+            sys.exit(f"There's a typo in {path}: {e}\n"
+                     "(Tip: text values need quotes, like  name = \"Dad\")")
+        if "videos" not in c:
+            sys.exit(f"{path} needs a line like:  videos = \"/path/to/home-videos\"")
         P = lambda v: (base / Path(v).expanduser()).resolve()
         self.videos = P(c["videos"])
         self.out = P(c.get("out", "facefind_out"))
@@ -66,6 +95,7 @@ class Cfg:
         self.threshold = float(m.get("threshold", 0.36))
         self.min_face = int(m.get("min_face", 36))
         self.thumbs = bool(m.get("thumbnails", True))
+        self.ref_agree = float(m.get("ref_agree", 0.30))
         self.people = {}
         for key, p in c.get("people", {}).items():
             self.people[key] = dict(
@@ -106,7 +136,19 @@ def write_csv(path, header, rows):
 # ======================================================================= faces
 
 
+def missing_models(models_dir):
+    bad = []
+    for name, size in MODEL_MIN_BYTES.items():
+        f = Path(models_dir) / name
+        if not f.exists() or f.stat().st_size < size:
+            bad.append(name)
+    return bad
+
+
 def load_models(models_dir, det_score):
+    if missing_models(models_dir):
+        sys.exit(f"The face models aren't in {models_dir} yet (or the download was cut short).\n"
+                 "Get them with:  python3 facefind.py models")
     det = cv2.FaceDetectorYN.create(str(Path(models_dir) / DET_MODEL), "",
                                     (320, 320), det_score, 0.3, 5000)
     rec = cv2.FaceRecognizerSF.create(str(Path(models_dir) / REC_MODEL), "")
@@ -329,32 +371,86 @@ def cmd_scan(cfg, a):
 # ======================================================================= match
 
 
-def load_refs(cfg):
+def choose_ref_faces(cands, agree):
+    """cands: one list of (embedding, crop, area) per photo, every face in it.
+
+    Pick the face in each photo that looks most like the person's *other*
+    photos, so group shots are safe: in a photo of Dad holding a baby, the
+    baby's face won't agree with the rest of Dad's folder, but his will.
+    Returns [(chosen_index, agreement or None, ok)] per photo.
+    """
+    n = len(cands)
+    pick = [max(range(len(c)), key=lambda k: c[k][2]) for c in cands]   # start: largest face
+    if n < 3:   # too few photos to vote; trust the largest face
+        return [(k, None, True) for k in pick]
+    for _ in range(4):
+        chosen = np.stack([cands[i][pick[i]][0] for i in range(n)])
+        new = []
+        for i, c in enumerate(cands):
+            others = np.delete(chosen, i, axis=0)
+            new.append(int(np.argmax([np.median(others @ e) for e, _, _ in c])))
+        if new == pick:
+            break
+        pick = new
+    chosen = np.stack([cands[i][pick[i]][0] for i in range(n)])
+    out = []
+    for i in range(n):
+        s = float(np.median(np.delete(chosen, i, axis=0) @ chosen[i]))
+        out.append((pick[i], s, s >= agree))
+    if sum(o[2] for o in out) < 2:   # nothing agrees: don't throw the whole folder away
+        out = [(k, s, True) for k, s, _ in out]
+    return out
+
+
+def load_refs(cfg, quiet=False):
     det, rec = load_models(cfg.models, 0.8)
-    refs = {}
+    refs, report = {}, []
     for key, p in cfg.people.items():
         chk = cfg.out / "refs_check" / key
         shutil.rmtree(chk, ignore_errors=True)
         chk.mkdir(parents=True, exist_ok=True)
-        feats = []
+        files, cands = [], []
         for f in sorted(p["refs"].glob("*")) if p["refs"].is_dir() else []:
-            if f.suffix.lower() not in IMAGE_EXTS:
+            if f.suffix.lower() not in IMAGE_EXTS or f.name.startswith("._"):
                 continue
             img = read_image(f)
-            faces = detect(det, img) if img is not None else []
-            if len(faces) == 0:
-                print(f"  ! {key}: no face in {f.name}")
+            faces = list(detect(det, img)) if img is not None else []
+            big = [x for x in faces if min(x[2], x[3]) >= 40]   # ignore tiny background faces
+            faces = big or faces
+            if not faces:
+                print(f"  ! {p['name']}: couldn't find a face in {f.name} (skipped)")
+                report.append([p["name"], f.name, 0, "", "", "no face found"])
                 continue
-            e, crop = embed(rec, img, max(faces, key=lambda x: x[2] * x[3]))
-            feats.append(e)
-            cv2.imwrite(str(chk / f"{f.stem}.jpg"), crop)
-        if feats:
-            refs[key] = np.stack(feats)
-            print(f"  {p['name']}: {len(feats)} reference faces")
-        else:
-            print(f"  ! {p['name']}: no usable reference photos in {p['refs']}, skipping")
+            files.append(f)
+            cands.append([(*embed(rec, img, x), float(x[2] * x[3])) for x in faces])
+        if not files:
+            print(f"  ! {p['name']}: no usable photos in {p['refs']} yet, skipping them")
+            continue
+        feats, flagged = [], []
+        for f, c, (k, score, ok) in zip(files, cands, choose_ref_faces(cands, cfg.ref_agree)):
+            e, crop, _ = c[k]
+            sc = "" if score is None else round(score, 3)
+            if ok:
+                feats.append(e)
+                cv2.imwrite(str(chk / f"{f.stem}.jpg"), crop)
+                note = "ok" if len(c) == 1 else f"ok (picked face {k + 1} of {len(c)})"
+            else:
+                flagged.append(f.name)
+                cv2.imwrite(str(chk / f"NOT_USED_{f.stem}.jpg"), crop)
+                note = "doesn't look like the others - not used"
+            report.append([p["name"], f.name, len(c), k + 1, sc, note])
+        refs[key] = np.stack(feats)
+        msg = f"  {p['name']}: {len(feats)} reference faces"
+        if flagged:
+            msg += f", {len(flagged)} set aside: {', '.join(flagged[:4])}"
+            msg += " ..." if len(flagged) > 4 else ""
+        print(msg)
+    write_csv(cfg.out / "refs_report.csv",
+              ["person", "photo", "faces_in_photo", "face_used", "agreement", "verdict"], report)
     if not refs:
-        sys.exit("No people with usable reference photos.")
+        sys.exit("Nobody has usable reference photos yet.\n"
+                 "Put a few photos of each person in their refs/<person>/ folder "
+                 "(run `python3 facefind.py status` to see which folders).")
     return refs
 
 
@@ -563,22 +659,283 @@ def cmd_index(cfg, a):
     print(f"index.csv: {len(rows)} rows ({n_srt} transcripts). "
           f"Filter 'who' for a person or search 'said' for a word.")
 
+# ======================================================================= helpers for humans
+
+
+def cmd_init(a):
+    dest = Path(a.config)
+    ex = Path(__file__).with_name("facefind.example.toml")
+    if dest.exists():
+        print(f"{dest} already exists. Leaving it alone.")
+    else:
+        shutil.copyfile(ex, dest)
+        print(f"Created {dest}. Open it and set:")
+        print('  videos = "..."     where your home videos live')
+        print("  [people.x]         one block per person you want to find")
+    cfg = Cfg(dest)
+    for p in cfg.people.values():
+        p["refs"].mkdir(parents=True, exist_ok=True)
+    print("\nReference photo folders (drop 10-20 photos of each person in theirs):")
+    for p in cfg.people.values():
+        print(f"  {p['name']:12s} {p['refs']}")
+    print("\nNext:  python3 facefind.py models   then   python3 facefind.py doctor")
+
+
+def cmd_models(cfg, a):
+    import urllib.request
+    cfg.models.mkdir(parents=True, exist_ok=True)
+    want = dict(MODEL_URLS)
+    if a.whisper:
+        want[Path(WHISPER_URL).name] = WHISPER_URL
+    for name, url in want.items():
+        f = cfg.models / name
+        if f.exists() and f.stat().st_size >= MODEL_MIN_BYTES.get(name, 1_000_000):
+            print(f"  ok   {name} (already have it)")
+            continue
+        print(f"  get  {name} ...", end="", flush=True)
+        part = f.with_name(name + ".part")
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as fh:
+                shutil.copyfileobj(r, fh, 1 << 20)
+            os.replace(part, f)
+            print(f" {f.stat().st_size / 1e6:.1f} MB")
+        except Exception as e:
+            part.unlink(missing_ok=True)
+            print(f" failed ({e}).\n       Download it by hand from {url}\n       into {cfg.models}")
+    if not a.whisper:
+        print("\n(For transcripts, add --whisper to also fetch the 470 MB whisper model.)")
+
+
+def cmd_doctor(cfg, a):
+    """Check everything a run needs, and say how to fix what's missing."""
+    problems = 0
+
+    def say(ok, what, fix="", optional=False):
+        nonlocal problems
+        problems += not ok and not optional
+        print(f"  {'ok ' if ok else 'NO '} {what}" + ("" if ok or not fix else f"\n        -> {fix}"))
+
+    print(f"Checking {cfg.path}\n")
+    say(sys.version_info >= (3, 11), f"Python {sys.version.split()[0]}", "needs Python 3.11 or newer")
+    say(hasattr(cv2, "FaceDetectorYN"), f"OpenCV {cv2.__version__} with face detection",
+        "OpenCV is too old; it needs 4.8+")
+    say(bool(shutil.which("ffmpeg")), "ffmpeg", "install ffmpeg and make sure it's on PATH")
+    bad = missing_models(cfg.models)
+    say(not bad, f"face models in {cfg.models}", "python3 facefind.py models")
+    vok = cfg.videos.is_dir()
+    say(vok, f"videos folder {cfg.videos}",
+        "check `videos` in the config, and that the share is mounted")
+    if vok:
+        n = len(list_videos(cfg))
+        say(n > 0, f"{n} videos found", "no video files in there (looked recursively)")
+    try:
+        cfg.out.mkdir(parents=True, exist_ok=True)
+        (cfg.out / ".write_test").write_text("x")
+        (cfg.out / ".write_test").unlink()
+        say(True, f"can write results to {cfg.out}")
+    except OSError as e:
+        say(False, f"can write results to {cfg.out}", str(e))
+    for p in cfg.people.values():
+        n = sum(1 for f in p["refs"].glob("*") if f.suffix.lower() in IMAGE_EXTS) \
+            if p["refs"].is_dir() else 0
+        say(n >= 3, f"{p['name']}: {n} reference photos",
+            f"put 10-20 photos of {p['name']} in {p['refs']}")
+    exe = cfg.tr.get("whisper", "whisper-cli")
+    w = bool(shutil.which(exe) or Path(exe).exists())
+    m = bool(cfg.tr.get("model")) and Path(cfg.tr["model"]).exists()
+    print("\n  (transcripts are optional)")
+    say(w, f"whisper.cpp ({exe})", "install whisper.cpp, or set [transcribe] whisper = full path",
+        optional=True)
+    say(m, "whisper model", "python3 facefind.py models --whisper", optional=True)
+    print("\nAll good! Try:  python3 facefind.py scan --limit 5" if not problems
+          else f"\n{problems} thing(s) to fix above.")
+
+
+def cmd_status(cfg, a):
+    """Where am I? How far along is each step?"""
+    vids = list_videos(cfg) if cfg.videos.is_dir() else []
+    if not vids:
+        print(f"No videos found in {cfg.videos}. Is the share mounted?")
+    rs = [rel(cfg, v) for v in vids]
+    sc = sum((cfg.faces_dir / (r + ".npz")).exists() for r in rs)
+    se = sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs)
+    tc = sum((cfg.subs_dir / (r + ".srt")).exists() for r in rs)
+    te = sum((cfg.subs_dir / (r + ".err")).exists() for r in rs)
+
+    def bar(done, total):
+        k = int(20 * done / total) if total else 0
+        return f"[{'#' * k}{'.' * (20 - k)}] {done}/{total}"
+    print(f"Videos:      {len(vids)} in {cfg.videos}")
+    print(f"Scanned:     {bar(sc, len(vids))}" + (f"  ({se} failed, see *.err)" if se else ""))
+    print(f"Transcribed: {bar(tc, len(vids))}" + (f"  ({te} no audio/failed)" if te else ""))
+    print("\nPeople:")
+    for p in cfg.people.values():
+        n = sum(1 for f in p["refs"].glob("*") if f.suffix.lower() in IMAGE_EXTS) \
+            if p["refs"].is_dir() else 0
+        print(f"  {p['name']:12s} {n:3d} reference photos  ({p['refs']})")
+    for f in ["summary.csv", "matrix.csv", "segments.csv", "index.csv", "refs_report.csv"]:
+        q = cfg.out / f
+        if q.exists():
+            print(f"  {f:16s} updated {time.strftime('%Y-%m-%d %H:%M', time.localtime(q.stat().st_mtime))}")
+    nxt = ("scan" if sc + se < len(vids) else "match" if not (cfg.out / "summary.csv").exists()
+           else "transcribe" if tc + te < len(vids) and cfg.tr.get("model") else "index")
+    print(f"\nSuggested next step:  python3 facefind.py {nxt}")
+
+# ======================================================================= reel
+
+
+def video_date(cfg, r):
+    """Best guess at when a video was shot: a date in its path, else its file time."""
+    m = re.search(r"((?:19|20)\d\d)[-_. ]?(\d\d)?[-_. ]?(\d\d)?", r)
+    if m:
+        y, mo, d = m.groups()
+        if mo and d and 1 <= int(mo) <= 12 and 1 <= int(d) <= 31:
+            return f"{y}-{mo}-{d}"
+        if mo and 1 <= int(mo) <= 12:
+            return f"{y}-{mo}"
+        return y
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime((cfg.videos / r).stat().st_mtime))
+    except OSError:
+        return "?"
+
+
+def hms(t):
+    h, m, s = map(int, t.split(":"))
+    return h * 3600 + m * 60 + s
+
+
+def cmd_reel(cfg, a):
+    """Cut every appearance of one person into one date-ordered video."""
+    who = a.person.lower()
+    match = [p for k, p in cfg.people.items() if who in (k.lower(), p["name"].lower())]
+    if not match:
+        sys.exit(f"Don't know '{a.person}'. People in the config: "
+                 + ", ".join(f"{k} ({p['name']})" for k, p in cfg.people.items()))
+    name = match[0]["name"]
+    segf = cfg.out / "segments.csv"
+    if not segf.exists():
+        sys.exit("No segments.csv yet. Run `python3 facefind.py match` first.")
+    with open(segf, encoding="utf-8") as fh:
+        segs = [r for r in csv.DictReader(fh) if r["person"] == name]
+    segs = [r for r in segs if int(r["length_s"]) >= a.min_length]
+    if not segs:
+        sys.exit(f"No appearances of {name} at least {a.min_length}s long.")
+    clips = []
+    for r in segs:
+        s0 = max(0, hms(r["start"]) - a.pad)
+        s1 = hms(r["end"]) + cfg.interval + a.pad
+        clips.append((video_date(cfg, r["file"]), r["file"], s0, min(s1 - s0, a.max_clip)))
+    clips.sort()
+    # merge clips from the same video that overlap once padded
+    merged = []
+    for c in clips:
+        if merged and merged[-1][1] == c[1] and c[2] <= merged[-1][2] + merged[-1][3]:
+            d, f, s, ln = merged[-1]
+            merged[-1] = (d, f, s, max(ln, c[2] + c[3] - s))
+        else:
+            merged.append(c)
+    total = sum(c[3] for c in merged)
+    print(f"{name}: {len(merged)} clips, {fmt_t(total)} total, "
+          f"{merged[0][0]} to {merged[-1][0]}")
+    key = next(k for k, p in cfg.people.items() if p is match[0])
+    rdir = cfg.out / "reels"
+    rdir.mkdir(parents=True, exist_ok=True)
+    out = rdir / f"{key}.mp4"
+    write_csv(rdir / f"{key}.csv", ["#", "date", "file", "from", "length_s", "reel_at"],
+              [[i + 1, d, f, fmt_t(s), round(ln), fmt_t(sum(c[3] for c in merged[:i]))]
+               for i, (d, f, s, ln) in enumerate(merged)])
+    if a.dry_run:
+        print(f"Clip list written to {rdir / (key + '.csv')} (dry run, no video made).")
+        return
+    W, H = 1280, 720
+    vf = (f"scale='trunc(iw*sar/2)*2':ih,setsar=1,scale={W}:{H}:force_original_aspect_ratio=decrease,"
+          f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p")
+    with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
+        parts = []
+        for i, (d, f, s, ln) in enumerate(merged, 1):
+            src = cfg.videos / f
+            if not src.exists():
+                print(f"  [{i}/{len(merged)}] missing {f}, skipping")
+                continue
+            part = os.path.join(td, f"{i:05d}.mp4")
+            label = f"{d}  {Path(f).stem}".replace("\\", "").replace(":", "\\:").replace("'", "")
+            vfi = vf + (f",drawtext=text='{label}':x=20:y=h-50:fontsize=26:fontcolor=white:"
+                        "box=1:boxcolor=black@0.5:boxborderw=8" if a.captions else "")
+            cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{s:.2f}", "-t",
+                   f"{ln:.2f}", "-i", str(src), "-f", "lavfi", "-t", f"{ln:.2f}", "-i",
+                   "anullsrc=r=48000:cl=stereo", "-filter_complex",
+                   f"[0:v]{vfi}[v];[0:a]aresample=48000,aformat=channel_layouts=stereo[a]",
+                   "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast",
+                   "-crf", "20", "-c:a", "aac", "-b:a", "160k", part]
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            if p.returncode != 0:   # no audio track (or drawtext missing): retry with silence
+                cmd[cmd.index("-filter_complex") + 1] = f"[0:v]{vf}[v];[1:a]anull[a]"
+                p = subprocess.run(cmd, capture_output=True, text=True)
+            if p.returncode != 0:
+                print(f"  [{i}/{len(merged)}] couldn't cut {f}: {p.stderr.strip()[-150:]}")
+                continue
+            parts.append(part)
+            print(f"  [{i}/{len(merged)}] {d}  {f} @ {fmt_t(s)} ({ln:.0f}s)")
+        if not parts:
+            sys.exit("No clips could be cut.")
+        lst = os.path.join(td, "list.txt")
+        Path(lst).write_text("".join(f"file '{p}'\n" for p in parts))
+        p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "concat",
+                            "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart",
+                            str(out)], capture_output=True, text=True)
+        if p.returncode != 0:
+            sys.exit(f"Joining the clips failed: {p.stderr.strip()[-300:]}")
+    print(f"\nDone: {out}  (clip list with timestamps: {key}.csv)")
+
 # ======================================================================= main
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["refs", "scan", "match", "transcribe", "index"])
-    ap.add_argument("config")
-    ap.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
-    ap.add_argument("--force", action="store_true", help="refs: redo Takeout refs")
-    ap.add_argument("--retry-errors", action="store_true", help="scan: retry failed videos")
-    ap.add_argument("--redo-thumbs", action="store_true", help="match: regenerate thumbnails")
+    sub = ap.add_subparsers(dest="command", metavar="command")
+
+    def cmd(name, help):
+        p = sub.add_parser(name, help=help, description=help)
+        p.add_argument("config", nargs="?", default=DEFAULT_CONFIG,
+                       help=f"config file (default: {DEFAULT_CONFIG})")
+        return p
+    cmd("init", "create facefind.toml and the reference photo folders")
+    cmd("models", "download the face models").add_argument(
+        "--whisper", action="store_true", help="also get the whisper model for transcripts")
+    cmd("doctor", "check that everything is set up, and say how to fix what isn't")
+    cmd("status", "show how far along everything is")
+    cmd("refs", "pull reference photos from a Google Takeout").add_argument(
+        "--force", action="store_true", help="redo Takeout refs")
+    p = cmd("scan", "SLOW: find every face in every video (run once, resumable)")
+    p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
+    p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
+    cmd("match", "FAST: who is in which video -> spreadsheets").add_argument(
+        "--redo-thumbs", action="store_true", help="regenerate thumbnails")
+    cmd("transcribe", "SLOW: whisper.cpp subtitles for every video").add_argument(
+        "--limit", type=int, default=0, help="only do N videos (test run)")
+    cmd("index", "one master spreadsheet: who's on screen + what was said")
+    p = sub.add_parser("reel", help="cut one person's appearances into a single video",
+                       description="Cut one person's appearances into one date-ordered video.")
+    p.add_argument("person", help="the person's key or name, e.g. dad")
+    p.add_argument("config", nargs="?", default=DEFAULT_CONFIG)
+    p.add_argument("--pad", type=float, default=2, help="seconds added before/after each clip (2)")
+    p.add_argument("--min-length", type=int, default=2, help="skip appearances shorter than this (2s)")
+    p.add_argument("--max-clip", type=float, default=60, help="cap each clip at this many seconds (60)")
+    p.add_argument("--captions", action="store_true", help="burn in the date and file name")
+    p.add_argument("--dry-run", action="store_true", help="just write the clip list CSV")
     a = ap.parse_args()
+    if not a.command:
+        ap.print_help()
+        print("\nNew here? Start with:  python3 facefind.py init")
+        return
+    if a.command == "init":
+        return cmd_init(a)
     cfg = Cfg(a.config)
     cfg.out.mkdir(parents=True, exist_ok=True)
-    {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match,
-     "transcribe": cmd_transcribe, "index": cmd_index}[a.command](cfg, a)
+    {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
+     "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
+     "reel": cmd_reel}[a.command](cfg, a)
 
 
 if __name__ == "__main__":

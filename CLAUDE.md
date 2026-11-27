@@ -20,6 +20,11 @@ as a way to find footage of Rory's late father.
 - `transcribe`: whisper.cpp writes `.srt` files to `out/transcripts/`, plus an optional
   `<video>.en.srt` Plex sidecar.
 - `index`: merges segments and transcript lines into `index.csv`.
+- `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV.
+- Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
+  with fixes), `status` (progress + next step). Config defaults to `./facefind.toml`.
+- Reference selection (`choose_ref_faces`): in each photo, it picks the face whose median similarity to
+  the person's other photos is highest. Photos below `ref_agree` are set aside (`refs_report.csv`).
 - `refs`: harvests reference photos from Google Takeout. The user won't do a full Takeout, so
   the main path is reference photos downloaded by hand (Shift+D from Google Photos).
 - Paths in outputs are relative to `videos`, so different machines can share one `out/`.
@@ -31,9 +36,7 @@ as a way to find footage of Rory's late father.
 ## Untested
 - Real whisper.cpp (only tested with a stub), the FreeBSD OpenCV build, and real footage.
 
+- `reel` and reference selection were tested on synthetic clips only.
+
 ## Next up
-1. Smarter reference selection for hand-picked photos: within each person's folder, choose the
-   face that agrees with the person's other photos (not just the largest), and flag photos
-   that don't fit. That way group shots are safe to include.
-2. Plex integration: create a collection per person from summary.csv (Plex API).
-3. A highlight reel: cut one person's segments into a single date-ordered compilation.
+1. Plex integration: create a collection per person from summary.csv (Plex API).

@@ -4,6 +4,17 @@ Finds who's in your home videos and transcribes what they said. Everything
 is driven by `facefind.toml`
 (copy `facefind.example.toml` to `facefind.toml` to start; your copy is git-ignored).
 
+## Quick start
+```sh
+python3 facefind.py init      # makes facefind.toml + refs/<person>/ folders. Edit the config.
+python3 facefind.py models    # downloads the face models (add --whisper for transcripts)
+python3 facefind.py doctor    # checks everything and tells you how to fix what's missing
+python3 facefind.py status    # any time: how far along is each step, and what's next
+```
+Every command reads `facefind.toml` in the current folder unless you give
+another config path, e.g. `python3 facefind.py scan tigger.toml`.
+`python3 facefind.py <command> -h` lists each command's options.
+
 ## The workflow
 ```
 refs        Google Takeout -> reference photos per person         (minutes)
@@ -11,6 +22,7 @@ scan        decode every video, save every face it sees            (SLOW, once)
 match       saved faces vs reference photos -> spreadsheets         (minutes, re-run any time)
 transcribe  whisper.cpp -> .srt per video (+ Plex subtitles)        (SLOW, once)
 index       one spreadsheet: who's on screen + what was said        (seconds)
+reel        one person's clips, date order, as a single video        (minutes)
 ```
 `scan` doesn't need to know who anyone is, so start it now and sort out the
 reference photos while it runs. Adding a cousin later just means a new
@@ -22,7 +34,8 @@ on Tigger, transcripts on the Mac.
 
 ## Setup
 
-Python 3.11+ and ffmpeg on every machine. Download the face models once into `models/`:
+Python 3.11+ and ffmpeg on every machine. `python3 facefind.py models` downloads
+the face models into `models/`. If that fails, get them by hand:
 ```
 https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
 https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
@@ -75,7 +88,14 @@ mistakes.** Bad references cause most false matches. You can also add your
 own photos to those folders.
 
 Faster manual route: search the person on photos.google.com, select 15–20
-solo shots across the years, download, unzip into `refs/<person>/`.
+shots across the years, download (Shift+D), unzip into `refs/<person>/`.
+
+**Group photos are fine.** `match` checks every face in each photo against
+the person's other photos and uses the one that agrees, so a photo of Dad
+holding a baby uses Dad. A photo where nobody looks like the rest (wrong
+person, too blurry) is set aside, not used. You'll see it in the output,
+in `refs_report.csv`, and as `NOT_USED_*.jpg` in `refs_check/<person>/`. With
+fewer than 3 photos there's nothing to compare against, so the largest face is used.
 
 ## Running
 ```sh
@@ -84,7 +104,22 @@ python3 facefind.py match facefind.toml                # check out/thumbs/, tune
 python3 facefind.py scan  facefind.toml                # the big one; run it in tmux
 python3 facefind.py transcribe facefind.toml           # on the Mac, at the same time
 python3 facefind.py match facefind.toml && python3 facefind.py index facefind.toml
+python3 facefind.py reel dad                           # Dad's highlight reel
 ```
+
+### Highlight reels
+`reel <person>` cuts every appearance of that person into one 720p video at
+`out/reels/<person>.mp4`, in date order (from a date in the file or folder name,
+like `1998/` or `2003-07-04`, else the file's modified time). It also writes
+`out/reels/<person>.csv`, which lists every clip with its source file and where it sits in the reel.
+
+| Option | |
+|---|---|
+| `--pad 2` | seconds of lead-in/out around each appearance |
+| `--min-length 2` | skip appearances shorter than this |
+| `--max-clip 60` | cap any one clip |
+| `--captions` | burn in the date and file name |
+| `--dry-run` | just write the clip list, to check it first |
 
 ## Output (`out/`)
 | File | What |
@@ -94,12 +129,15 @@ python3 facefind.py match facefind.toml && python3 facefind.py index facefind.to
 | `segments.csv` | every appearance: start, end, who |
 | `index.csv` | segments + every transcript line, in time order. Search "said" for "Grandpa" |
 | `thumbs/<person>/` | best frame per video, face boxed. Check these for false matches |
-| `refs_check/<person>/` | the face it used from each reference photo |
+| `refs_check/<person>/` | the face it used from each reference photo (`NOT_USED_*` = set aside) |
+| `refs_report.csv` | every reference photo: faces in it, which one was used, how well it agrees |
+| `reels/` | highlight reels + their clip lists |
 | `transcripts/` | .srt per video (also copied next to videos as `.en.srt` for Plex) |
 
 ## Tuning
 | Problem | Fix |
 |---|---|
+| A good reference photo got set aside | lower `[match] ref_agree` (default 0.30), or add more photos from that era |
 | Wrong people matched as someone | raise that person's `threshold` (0.40–0.45), fix their refs |
 | Missing someone in old footage | add refs from that era, lower `threshold` to ~0.30 |
 | Two relatives get confused | give both good refs. Each face goes to whoever it matches best |
