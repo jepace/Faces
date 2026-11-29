@@ -23,7 +23,7 @@ as a way to find footage of Rory's late father.
 - `index`: merges segments and transcript lines into `index.csv`.
 - `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV.
 - Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
-  with fixes), `status` (progress + next step). Config defaults to `./facefind.toml`.
+  with fixes; loads the face models and does a 5 s whisper test run), `status` (progress + next step). Config defaults to `./facefind.toml`.
 - `ui`: stdlib `http.server` web page (HTML/JS inlined as `UI_HTML`). It reads the CSVs, streams
   videos with Range support, and starts jobs as detached subprocesses. Paths are confined to `out/` and `videos`.
 - `run [--watch H]`: supervisor that runs each step with work left; a step's exception is logged and it moves on.
@@ -54,8 +54,9 @@ as a way to find footage of Rory's late father.
   reloads it when its mtime changes. Uploads go into refs/<key>/; "set aside" moves files, never deletes.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
   SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
-- Reference selection (`choose_ref_faces`): in each photo, it picks the face whose median similarity to
-  the person's other photos is highest. Photos below `ref_agree` are set aside (`refs_report.csv`).
+- Reference selection (`choose_ref_faces`): in each photo, it picks the face that agrees best with the person's
+  other photos, where agreement = mean of its top-3 similarities (not the median, so baby photos of a
+  0–26-year-old survive). Photos below `ref_agree` are set aside (`refs_report.csv`).
 - `refs`: harvests reference photos from Google Takeout. The user won't do a full Takeout, so
   the main path is reference photos downloaded by hand (Shift+D from Google Photos).
 - `process --only X`: the UI's one button: scan (retrying) → match → others → transcribe if set up → index.

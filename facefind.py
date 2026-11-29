@@ -1458,12 +1458,45 @@ def cmd_doctor(cfg, a):
             optional=True)
     exe = cfg.tr.get("whisper", "whisper-cli")
     w = bool(shutil.which(exe) or Path(exe).exists())
-    m = bool(cfg.tr.get("model")) and Path(cfg.tr["model"]).exists()
-    say(w, f"whisper.cpp ({exe})", "install whisper.cpp, or set [transcribe] whisper = full path",
-        optional=True)
-    say(m, "whisper model", "python3 facefind.py models --whisper", optional=True)
+    if not w:   # packaged under other names on some systems
+        alt = next((x for x in ("whisper-cli", "whisper-cpp", "whisper", "whisper.cpp", "main")
+                    if shutil.which(x) and x != "main"), None)
+        say(False, f"whisper.cpp ({exe})", f"found it as '{alt}': set it in Settings → Transcripts"
+            if alt else "install whisper.cpp (FreeBSD: pkg install whisper.cpp), or set its full path "
+                        "in Settings → Transcripts", optional=True)
+    else:
+        say(True, f"whisper.cpp ({exe})")
+    mp = Path(cfg.tr["model"]) if cfg.tr.get("model") else None
+    m = bool(mp) and mp.exists() and mp.stat().st_size > 30_000_000   # smallest real model is ~75 MB
+    say(m, "whisper model" + (f" ({mp.stat().st_size / 1e6:.0f} MB)" if m else ""),
+        "the file is too small: the download was cut short. Delete it and download again"
+        if mp and mp.exists() else "Settings → Download transcript model", optional=True)
+    if w and m:   # the real test: transcribe 5 seconds
+        err = whisper_selftest(cfg, exe)
+        say(not err, "transcripts actually work (test run)", err, optional=True)
     print("\nAll good! Try:  python3 facefind.py scan --limit 5" if not problems
           else f"\n{problems} thing(s) to fix above.")
+
+
+def whisper_selftest(cfg, exe):
+    """Run whisper.cpp on 5 seconds of sound. '' if it worked, else what went wrong."""
+    with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
+        wav, base = os.path.join(td, "t.wav"), os.path.join(td, "t")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "sine=frequency=220:duration=5", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav],
+                       capture_output=True)
+        t0 = time.time()
+        try:
+            p = subprocess.run([exe, "-m", cfg.tr["model"], "-f", wav, "-l", cfg.tr.get("language", "en"),
+                                "-osrt", "-of", base, "-np"], capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            return "whisper.cpp took over 5 minutes for 5 seconds of sound"
+        except OSError as e:
+            return f"couldn't run whisper.cpp: {e}"
+        if p.returncode != 0 or not os.path.exists(base + ".srt"):
+            return "whisper.cpp failed: " + (p.stderr.strip().splitlines() or ["no output"])[-1][-250:]
+        print(f"        (5 s of sound took {time.time() - t0:.1f} s, including loading the model)")
+        return ""
 
 
 def cmd_status(cfg, a):
