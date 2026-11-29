@@ -78,8 +78,10 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   - Each click is saved to `out/corrections.csv`, a spreadsheet you can review or edit.
     Corrections take effect on the next **Re-match**.
 
-Clips play in the browser when it can decode the format (mp4/mov/m4v with H.264).
-Older DV/AVI/MPEG-2 files won't play there. Use Plex for those.
+Any video plays in the page. Browsers only handle a few formats (H.264 in mp4/mov, or WebM), so anything
+else is converted once on Tigger into `out/playable/`: DV tapes, MPEG-2, old digital-camera clips with mu-law
+sound, AVI and so on. The first play shows "Converting… N%"; after that it starts straight away. The originals are never
+touched. The space used is capped by **Space for browser copies** in Settings (20 GB by default).
 
 It only reads files from `videos` and `out/`, and nothing leaves your network.
 There's no password, so only use `--host 0.0.0.0` on your home network.

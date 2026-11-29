@@ -43,6 +43,9 @@ as a way to find footage of Rory's late father.
 - UI tabs: Home (jobs + Stop via killpg; pid files in out/ui_logs survive a UI restart), People, Library
   (/api/library tree, actions run jobs with --only), Videos, Search, Reels, Settings (`config_set` on a
   whitelist of keys). `ui` with no config creates one from the example, minus the people.
+- Playback: /api/playable/<rel> → `browser_can_play` (ffprobe codecs) ? direct : convert once with
+  `make_playable` (thread, ffmpeg H.264/AAC faststart, progress) into out/playable/, LRU-capped by
+  [ui] play_cache_gb.
 - UI edits the config text in place (`config_add_person`, `config_set_person`, validated with tomllib) and
   reloads it when its mtime changes. Uploads go into refs/<key>/; "set aside" moves files, never deletes.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.

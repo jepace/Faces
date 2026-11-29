@@ -112,6 +112,7 @@ class Cfg:
             self.takeout["path"] = P(self.takeout["path"])
         self.plex = c.get("plex", {})
         self.ui = c.get("ui", {})
+        self.play_cache_gb = float(self.ui.get("play_cache_gb", 20))
         self.notify = c.get("notify", {})
         self.tr = c.get("transcribe", {})
         if self.tr.get("model"):
@@ -1571,6 +1572,84 @@ def cmd_run(cfg, a):
 
 # ======================================================================= ui
 
+def make_playable(cfg, src, dest, status):
+    """Convert a video the browser can't play (old camera MPEG-4, DV, mu-law audio...) into a
+    plain H.264/AAC mp4, once. `status` is a dict the page polls for progress."""
+    import threading
+    dur = 0.0
+    try:
+        dur = float(json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(src)],
+            capture_output=True, text=True, timeout=60).stdout)["format"]["duration"])
+    except Exception:
+        pass
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part.mp4")
+    cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(src),
+           "-vf", "yadif=deint=interlaced,scale='trunc(iw*sar/2)*2':ih,setsar=1,"
+                  "scale='min(1280,iw)':-2,format=yuv420p",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-c:a", "aac", "-ac", "2",
+           "-b:a", "128k", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(part)]
+
+    def work():
+        try:
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            for line in p.stdout:
+                if line.startswith("out_time_us=") and dur:
+                    try:
+                        status["pct"] = min(99, int(int(line.split("=")[1]) / 1e6 / dur * 100))
+                    except ValueError:
+                        pass
+            err = p.stderr.read()
+            if p.wait() == 0 and part.exists():
+                os.replace(part, dest)
+                status["state"] = "ready"
+            else:
+                status.update(state="failed", msg=err.strip()[-300:])
+                with open(cfg.out / "errors.log", "a", encoding="utf-8") as fh:
+                    fh.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} convert for browser {src}\n"
+                             f"{err[-2000:]}\n-- file: {probe(src)}\n")
+        except Exception as e:
+            status.update(state="failed", msg=str(e))
+            log_error(cfg, "convert for browser", str(src))
+        finally:
+            part.unlink(missing_ok=True)
+        trim_play_cache(cfg)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def browser_can_play(src):
+    """True if every common browser plays this file as it is: H.264 (or VP8/VP9/AV1 in WebM)
+    with AAC/MP3/Opus/Vorbis sound. Everything else (DV, MPEG-2, old camera MPEG-4,
+    mu-law/PCM sound, AVI...) gets converted."""
+    try:
+        j = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=format_name:stream=codec_type,codec_name",
+             "-of", "json", str(src)], capture_output=True, text=True, timeout=60).stdout or "{}")
+    except Exception:
+        return False
+    fmt = j.get("format", {}).get("format_name", "")
+    v = {x.get("codec_name") for x in j.get("streams", []) if x.get("codec_type") == "video"}
+    a = {x.get("codec_name") for x in j.get("streams", []) if x.get("codec_type") == "audio"}
+    if "mp4" in fmt or "mov" in fmt:
+        return v <= {"h264"} and bool(v) and a <= {"aac", "mp3"}
+    if "webm" in fmt or "matroska" in fmt and Path(src).suffix.lower() == ".webm":
+        return v <= {"vp8", "vp9", "av1"} and bool(v) and a <= {"opus", "vorbis"}
+    return False
+
+
+def trim_play_cache(cfg):
+    """Keep out/playable under [ui] play_cache_gb, dropping the least recently played."""
+    d = cfg.out / "playable"
+    files = sorted((f for f in d.rglob("*.mp4") if not f.name.endswith(".part.mp4")),
+                   key=lambda f: f.stat().st_mtime) if d.exists() else []
+    total = sum(f.stat().st_size for f in files)
+    while files and total > cfg.play_cache_gb * 1e9:
+        f = files.pop(0)
+        total -= f.stat().st_size
+        f.unlink(missing_ok=True)
+
+
 UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run", "others"]
 UI_CSVS = ["summary", "segments", "matrix", "index", "refs_report", "scores", "others",
            "corrections", "dates"]
@@ -1675,6 +1754,8 @@ def cmd_ui(cfg, a):
     import signal
     import urllib.parse
     jobs = {}   # name -> Popen
+    converting = {}   # video -> progress of making a browser-playable copy
+    direct = {}       # video -> can the browser play the original?
     logs = cfg.out / "ui_logs"
     logs.mkdir(exist_ok=True)
     me = Path(__file__).resolve()
@@ -1832,6 +1913,7 @@ def cmd_ui(cfg, a):
         def do_GET(self):
             u = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(u.path)
+            qs = dict(urllib.parse.parse_qsl(u.query))
             try:
                 if path == "/":
                     return self.send(UI_HTML, "text/html; charset=utf-8")
@@ -1856,6 +1938,23 @@ def cmd_ui(cfg, a):
                     return self.send_file(inside(cfg.out, path[5:]))
                 if path.startswith("/video/"):
                     return self.send_file(inside(cfg.videos, path[7:]))
+                if path.startswith("/api/playable/"):
+                    r = path[14:]
+                    src = inside(cfg.videos, r)
+                    dest = inside(cfg.out / "playable", r + ".mp4")
+                    if dest.exists():
+                        os.utime(dest)   # recently played: keep it in the cache
+                        return self.send({"state": "ready", "url": "/out/" + urllib.parse.quote(
+                            dest.relative_to(cfg.out).as_posix())})
+                    if r not in direct:
+                        direct[r] = browser_can_play(src)
+                    if direct[r] and not qs.get("force"):
+                        return self.send({"state": "direct", "url": "/video/" + urllib.parse.quote(r)})
+                    st = converting.get(r)
+                    if not st or st["state"] == "failed" and qs.get("retry"):
+                        st = converting[r] = {"state": "converting", "pct": 0}
+                        make_playable(cfg, src, dest, st)
+                    return self.send(st)
                 if path.startswith("/api/probe/"):
                     return self.send({"info": probe(inside(cfg.videos, path[11:]))})
                 if path.startswith("/api/vtt/"):
@@ -1980,6 +2079,7 @@ def cmd_ui(cfg, a):
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree"},
                            "transcribe": {"whisper", "model", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
+                           "ui": {"play_cache_gb"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
                                       "smtp_user", "smtp_password"}}
                 if key not in allowed.get(sec, ()):
@@ -2275,7 +2375,8 @@ async function editDate(r){const d=LIB.dates[r],v=prompt(`When was ${r} filmed?\
 // ---------------------------------------------------------------- Settings: the config file, as a form
 const SET=[
  ['Your videos',[[null,'videos','Videos folder','text','Where the home videos are (read only; nothing is written there). E.g. /tank/media/home-videos or Z:/'],
-   [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.']]],
+   [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.'],
+   ['ui','play_cache_gb','Space for browser copies (GB)','number','Videos a browser can\'t play (DV, old camera clips) are converted once and kept in out/playable. 20 GB by default; the least recently watched go first.']]],
  ['Scanning',[['scan','interval','Seconds between frames','number','2 = default. 1 catches quick cameos (needs a re-scan); 4 is twice as fast.'],
    ['scan','workers','Videos at once','number','Default: half your CPU cores.'],['scan','timeout_hours','Give up on one video after (hours)','number',''],['scan','retries','Retries per failed video','number','']]],
  ['Matching',[['match','threshold','Default strictness','number','0.36. Each person can have their own (slider on their page).'],
@@ -2316,17 +2417,26 @@ async function jobHere(name,opts){const r=await run(name,opts);if(!r.ok)return;c
 // ---------------------------------------------------------------- player
 let PL={file:'',apps:[],here:''};
 async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};
- v.src='/video/'+enc(file);$('#pk').src='/api/vtt/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
- v.onloadedmetadata=()=>{v.currentTime=t;v.play()};
+ $('#pk').src='/api/vtt/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
+ v.removeAttribute('src');v.load();
+ // Tigger checks the format first; anything a browser can't play is converted once and cached
+ const go=(url)=>{if(PL.file!==file)return;$('#pt').textContent=label||file;v.src=url;v.onloadedmetadata=()=>{v.currentTime=t;v.play()}};
+ const poll=async(force)=>{if(PL.file!==file)return;
+  const st=await (await fetch('/api/playable/'+enc(file)+(force?'?force=1':''))).json();
+  if(st.state==='direct'||st.state==='ready')go(st.url);
+  else if(st.state==='failed'){$('#pt').textContent=`${file} — couldn't convert it for the browser: ${st.msg||''}`;clog({convert_failed:file,msg:st.msg})}
+  else{$('#pt').textContent=`Converting ${file} so the browser can play it… ${st.pct||0}% (only the first time)`;setTimeout(()=>poll(force),1000)}};
  v.onerror=async()=>{const me=v.error,code=me?['','aborted','network','decode','format not supported'][me.code]:'?';
-  $('#pt').textContent=file+' — this browser can\'t play it ('+code+'). Checking the file…';
-  const info=(await (await fetch('/api/probe/'+enc(file))).json()).info;
-  $('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
-  clog({video_error:code,file,info,msg:me&&me.message})};
+  if(v.src.includes('/video/'))return poll(true);    // looked playable but wasn't: convert after all
+  showFail(file,code,label,me)};
+ poll(false);
  const I=S.interval||2,seg=await csv('segments');
  PL.apps=seg.filter(g=>g.file===file).map(g=>({who:g.person,s:secs(g.start),e:secs(g.end)+I})).sort((a,b)=>a.s-b.s);
  $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');
  v.ontimeupdate=fixbar;fixbar()}
+async function showFail(file,code,label,me){const info=(await (await fetch('/api/probe/'+enc(file))).json()).info;
+ $('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
+ clog({video_error:code,file,info,msg:me&&me.message})}
 function seek(t){const v=$('#pv');v.currentTime=Math.max(0,t-1);v.play()}
 function step(d){const c=$('#pv').currentTime,a=d>0?PL.apps.find(a=>a.s>c+1.5):[...PL.apps].reverse().find(a=>a.s<c-1.5);if(a)seek(a.s)}
 function fixbar(){const c=$('#pv').currentTime||0;
