@@ -8,7 +8,8 @@ as a way to find footage of Rory's late father.
 - Videos live on **Tigger** (FreeBSD, ZFS), shared over SMB/NFS to a Mac and a Windows box.
 - The tool must run on all three: Python 3.11+ (uses `tomllib`), OpenCV (`FaceDetectorYN` /
   `FaceRecognizerSF`), numpy, ffmpeg on PATH, whisper.cpp CLI for transcripts.
-- On FreeBSD, OpenCV comes from `pkg` (`py311-opencv`), not pip. Don't add pip-only deps.
+- On FreeBSD (Python 3.12 there), OpenCV comes from `pkg`/ports, not pip; `py3xx-opencv` may be
+  missing from the quarterly repo (see README). Don't add pip-only deps.
 - Use the `spawn` multiprocessing context. `fork` deadlocks once OpenCV has started threads.
 
 ## Architecture (facefind.py, a single file on purpose)
@@ -38,6 +39,7 @@ as a way to find footage of Rory's late father.
 - Paths in outputs are relative to `videos`, so different machines can share one `out/`.
 
 ## Conventions
+- Always commit and push to `main` (the user's standing instruction). No feature branches.
 - The outputs are spreadsheets (CSV). The user loves a spreadsheet.
 - Never commit personal data: refs, outputs, the real config. See .gitignore.
 

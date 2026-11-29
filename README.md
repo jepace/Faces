@@ -104,8 +104,11 @@ Whisper model for transcripts (about 470 MB):
 
 **FreeBSD (Tigger)**
 ```sh
-pkg install ffmpeg py311-opencv py311-numpy
-python3.11 -c "import cv2; cv2.FaceDetectorYN; print(cv2.__version__)"   # must not error
+pkg install ffmpeg tmux py312-numpy
+pkg search opencv          # want a py312-opencv; else `pkg install opencv` and check
+                           # `pkg info -l opencv | grep cv2`, else use the "latest" pkg repo,
+                           # else build graphics/py-opencv from ports
+python3.12 -c "import cv2; cv2.FaceDetectorYN; print(cv2.__version__)"   # must not error
 pkg install whisper.cpp || (cd /usr/ports/audio/whisper.cpp && make install clean)
 ```
 
