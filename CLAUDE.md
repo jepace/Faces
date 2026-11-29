@@ -40,6 +40,9 @@ as a way to find footage of Rory's late father.
 - `scores.csv`: per person per video best score even below the threshold; drives the UI threshold slider.
 - `dates.csv` (`update_dates`): source order is you > name > metadata > file time. File-time dates are
   kept off the timeline.
+- UI tabs: Home (jobs + Stop via killpg; pid files in out/ui_logs survive a UI restart), People, Library
+  (/api/library tree, actions run jobs with --only), Videos, Search, Reels, Settings (`config_set` on a
+  whitelist of keys). `ui` with no config creates one from the example, minus the people.
 - UI edits the config text in place (`config_add_person`, `config_set_person`, validated with tomllib) and
   reloads it when its mtime changes. Uploads go into refs/<key>/; "set aside" moves files, never deletes.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.

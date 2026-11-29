@@ -31,6 +31,21 @@ or given relative to it, and you can repeat it. `match` always covers everything
 With `--only`, `others` shows faces seen in even one video. Without it, it only shows faces in 3 or more
 (`--min-videos` changes that).
 
+## Do it all from the web page
+You can skip the command line after installing:
+```sh
+python3 facefind.py ui --host 0.0.0.0     # makes facefind.toml if there isn't one
+```
+- **Settings**: point it at your videos folder, download the models, run the setup check, and fill in Plex
+  and notifications (with test buttons). Everything is saved into `facefind.toml`.
+- **Library**: browse the videos folder (nested folders are fine), with ✓/✗ for faces and words on every video
+  and the reason for any failure. Tick videos or folders, then **Find the faces in these**, **Scan**,
+  **Transcribe** or **Retry if failed**. Click a date to fix it.
+- **People**: name the faces it found, add people and photos, rename or remove people, set strictness, and undo corrections.
+- **Home**: progress, with a **Stop** button on anything running. A stop is as tidy as Ctrl-C.
+
+The command line still does everything too, and the two mix freely.
+
 ## The web page
 ```sh
 python3 facefind.py ui                    # then open http://localhost:8765

@@ -894,6 +894,9 @@ def grab_face(cfg, video, t, box, frame_wh, dest):
 
 def cmd_others(cfg, a):
     """Group the faces that don't match anyone, and show the ones that turn up most."""
+    if cfg.only:   # "find the faces in this video": scan it first if that hasn't happened
+        a.limit, a.retry_errors, a.quiet_notify = 0, False, True
+        cmd_scan(cfg, a)
     refs = load_refs(cfg) if cfg.people else {}
     corr = read_corrections(cfg)
     if corr and refs:
@@ -1552,6 +1555,59 @@ def config_set_person(path, key, field, value):
     Path(path).write_text(txt, encoding="utf-8")
 
 
+def config_set(path, section, key, value):
+    """Set `key = value` (value is a Python value) in [section] (None = top level), editing the
+    text in place so comments survive. Adds the section if needed. Never writes a broken file."""
+    lit = json.dumps(value) if isinstance(value, str) else str(value).lower() \
+        if isinstance(value, bool) else str(value)
+    lines = Path(path).read_text(encoding="utf-8").split("\n")
+    hdr = [i for i, l in enumerate(lines) if re.match(r"\s*\[[^\]]+\]\s*(#.*)?$", l)]
+    if section is None:
+        lo, hi = 0, (hdr[0] if hdr else len(lines))
+    else:
+        h = next((i for i in hdr if re.match(rf"\s*\[{re.escape(section)}\]\s*(#.*)?$", lines[i])), None)
+        if h is None:
+            lines += ["", f"[{section}]"]
+            h = len(lines) - 1
+        lo, hi = h + 1, next((i for i in hdr if i > h), len(lines))
+    new = f"{key} = {lit}"
+    for i in range(lo, hi):
+        if re.match(rf"\s*{re.escape(key)}\s*=", lines[i]):
+            lines[i] = new
+            break
+    else:
+        at = lo if section else hi
+        while section is None and at > 0 and not lines[at - 1].strip():
+            at -= 1
+        lines.insert(at, new)
+    txt = "\n".join(lines)
+    tomllib.loads(txt)
+    Path(path).write_text(txt, encoding="utf-8")
+
+
+def config_remove_person(path, key):
+    lines = Path(path).read_text(encoding="utf-8").split("\n")
+    h = next(i for i, l in enumerate(lines) if re.match(rf"\s*\[people\.{re.escape(key)}\]", l))
+    e = next((i for i in range(h + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
+    while e > h + 1 and not lines[e - 1].strip():
+        e -= 1
+    txt = "\n".join(lines[:h] + lines[e:])
+    tomllib.loads(txt)
+    Path(path).write_text(txt, encoding="utf-8")
+
+
+def setup_problems(cfg):
+    """What stands between this config and a first run, in plain words (for the web page)."""
+    out = []
+    if not cfg.videos.is_dir():
+        out.append(("videos", f"Can't see the videos folder ({cfg.videos}). Set it in Settings."))
+    if missing_models(cfg.models):
+        out.append(("models", "The face models aren't downloaded yet."))
+    if not shutil.which("ffmpeg"):
+        out.append(("ffmpeg", "ffmpeg isn't installed (or isn't on PATH)."))
+    return out
+
+
 def srt_to_vtt(path):
     out = ["WEBVTT", ""]
     for s0, e0, text in parse_srt(path):
@@ -1562,6 +1618,7 @@ def srt_to_vtt(path):
 
 def cmd_ui(cfg, a):
     import http.server
+    import signal
     import urllib.parse
     jobs = {}   # name -> Popen
     logs = cfg.out / "ui_logs"
@@ -1574,6 +1631,58 @@ def cmd_ui(cfg, a):
         return f
 
     cfg_mtime = [cfg.path.stat().st_mtime]
+
+    def job_names():
+        return sorted(f.stem for f in logs.glob("*.log"))
+
+    def job_pid(name):
+        try:
+            return int((logs / f"{name}.pid").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def alive(name):
+        if name in jobs:
+            return jobs[name].poll() is None
+        pid = job_pid(name)
+        if not pid:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def start(name, args):
+        if alive(name):
+            raise ValueError(f"{name} is already running")
+        fh = open(logs / f"{name}.log", "w", encoding="utf-8")
+        # its own session: closing the page (or restarting `ui`) doesn't kill a days-long scan
+        jobs[name] = subprocess.Popen([sys.executable, "-u", str(me)] + args, stdout=fh,
+                                      stderr=subprocess.STDOUT, start_new_session=True,
+                                      env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        (logs / f"{name}.pid").write_text(str(jobs[name].pid))
+
+    def stop(name):
+        pid = jobs[name].pid if name in jobs else job_pid(name)
+        if pid and alive(name):
+            try:
+                os.killpg(pid, signal.SIGTERM)   # the job and its worker processes; tidy, like Ctrl-C
+            except (OSError, AttributeError):
+                os.kill(pid, signal.SIGTERM)
+
+    def library():
+        st = {}
+        for v in list_videos(cfg, everything=True) if cfg.videos.is_dir() else []:
+            r = rel(cfg, v)
+            fz, tz = cfg.faces_dir / (r + ".npz"), cfg.subs_dir / (r + ".srt")
+            e1, e2 = Path(str(fz) + ".err"), cfg.subs_dir / (r + ".err")
+            st[r] = dict(
+                s=1 if fz.exists() else -1 if e1.exists() else 2 if Path(str(fz) + ".lock").exists() else 0,
+                t=1 if tz.exists() else -1 if e2.exists() else 2 if Path(str(tz) + ".lock").exists() else 0,
+                se=e1.read_text(errors="replace")[-200:] if e1.exists() else "",
+                te=e2.read_text(errors="replace")[-200:] if e2.exists() else "")
+        return st
 
     def reload():   # the page can edit the config; pick up changes (ours or by hand)
         nonlocal cfg
@@ -1604,9 +1713,10 @@ def cmd_ui(cfg, a):
             scan_err=sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs),
             transcribed=sum((cfg.subs_dir / (r + ".srt")).exists() for r in rs),
             tr_err=sum((cfg.subs_dir / (r + ".err")).exists() for r in rs),
-            interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(), plex=bool(cfg.plex.get("token")),
+            interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(),
+            setup=setup_problems(cfg), config=str(cfg.path), plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
-            jobs={n: (p.poll() is None) for n, p in jobs.items()})
+            jobs={n: alive(n) for n in job_names()})
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x):
@@ -1664,6 +1774,10 @@ def cmd_ui(cfg, a):
                     return self.send(UI_HTML, "text/html; charset=utf-8")
                 if path == "/api/status":
                     return self.send(status())
+                if path == "/api/library":
+                    return self.send(library())
+                if path == "/api/config":
+                    return self.send(tomllib.loads(cfg.path.read_text(encoding="utf-8")))
                 if path.startswith("/api/csv/"):
                     name = path[9:]
                     f = cfg.out / f"{name}.csv"
@@ -1755,25 +1869,74 @@ def cmd_ui(cfg, a):
                 return self.send({"ok": True, "key": key, "copied": n})
             if path.startswith("/api/run/"):
                 name = path[9:]
-                if name not in UI_RUNNABLE:
-                    return self.send({"error": "unknown"}, code=400)
-                if name in jobs and jobs[name].poll() is None:
-                    return self.send({"ok": False, "msg": f"{name} is already running"})
-                fh = open(logs / f"{name}.log", "w", encoding="utf-8")
-                # its own session: closing the UI doesn't kill a days-long scan
-                jobs[name] = subprocess.Popen(
-                    [sys.executable, "-u", str(me), name, str(cfg.path)], stdout=fh,
-                    stderr=subprocess.STDOUT, start_new_session=True,
-                    env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                if name not in UI_RUNNABLE + ["doctor", "models", "notify", "reel"]:
+                    raise ValueError("unknown job")
+                j = json.loads(self.body() or b"{}")
+                args = [name] + ([j["person"]] if name == "reel" else []) + [str(cfg.path)]
+                if name == "reel":
+                    if j["person"] not in cfg.people:
+                        raise ValueError("unknown person")
+                    args.append("--captions")
+                for o in j.get("only") or []:
+                    inside(cfg.videos, o)                     # only paths inside the library
+                    args += ["--only", o]
+                if j.get("retry_errors") and name in ("scan", "transcribe", "run"):
+                    args.append("--retry-errors")
+                if j.get("dry_run") and name == "plex":
+                    args.append("--dry-run")
+                if j.get("whisper") and name == "models":
+                    args.append("--whisper")
+                start(name, args)
                 return self.send({"ok": True})
-            if path.startswith("/api/reel/"):
-                key = path[10:]
+            if path.startswith("/api/reel/"):   # older page versions
+                start("reel", ["reel", path[10:], str(cfg.path), "--captions"])
+                return self.send({"ok": True})
+            if path.startswith("/api/stop/"):
+                stop(path[10:])
+                return self.send({"ok": True})
+            if path == "/api/setting":
+                j = json.loads(self.body())
+                sec, key, val = j.get("section"), j["key"], j["value"]
+                allowed = {None: {"videos", "out", "models", "tmp"},
+                           "scan": {"interval", "workers", "timeout_hours", "retries", "max_width"},
+                           "match": {"threshold", "min_face", "thumbnails", "ref_agree"},
+                           "transcribe": {"whisper", "model", "language", "threads", "plex_sidecar"},
+                           "plex": {"url", "token", "library", "min_seconds"},
+                           "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
+                                      "smtp_user", "smtp_password"}}
+                if key not in allowed.get(sec, ()):
+                    raise ValueError("that setting can't be changed here")
+                config_set(cfg.path, sec, key, val)
+                reload()
+                return self.send({"ok": True})
+            if path.startswith("/api/person/"):
+                key, what = path[12:].split("/")
                 if key not in cfg.people:
-                    return self.send({"error": "unknown"}, code=400)
-                fh = open(logs / "reel.log", "w", encoding="utf-8")
-                jobs["reel"] = subprocess.Popen(
-                    [sys.executable, "-u", str(me), "reel", key, str(cfg.path), "--captions"],
-                    stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+                    raise ValueError("unknown person")
+                if what == "rename":
+                    config_set_person(cfg.path, key, "name", json.dumps(json.loads(self.body())["name"].strip()[:60]))
+                elif what == "remove":
+                    config_remove_person(cfg.path, key)   # their photos stay in refs/<key>/
+                reload()
+                return self.send({"ok": True})
+            if path == "/api/date":
+                j = json.loads(self.body())
+                if not re.fullmatch(r"(19|20)\d\d(-\d\d(-\d\d)?)?", j["date"]):
+                    raise ValueError("dates look like 1998, 1998-07 or 1998-07-04")
+                f = cfg.out / "dates.csv"
+                rows = list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
+                rows = [r for r in rows if r["file"] != j["file"]] + [
+                    dict(file=j["file"], date=j["date"], source="you")]
+                write_csv(f, ["file", "date", "source"],
+                          sorted([r["file"], r["date"], r["source"]] for r in rows))
+                return self.send({"ok": True})
+            if path == "/api/uncorrect":
+                j = json.loads(self.body())
+                f = cfg.out / "corrections.csv"
+                rows = list(csv.DictReader(open(f, encoding="utf-8")))
+                keep = [r for r in rows if not (r["file"] == j["file"] and r["seconds"] == str(j["seconds"])
+                                                 and r["person"] == j["person"])]
+                write_csv(f, CORR_HEADER, [[r[k] for k in CORR_HEADER] for r in keep])
                 return self.send({"ok": True})
             self.send("not found", "text/plain", 404)
 
@@ -1815,6 +1978,11 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
 .chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}.chips span.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.lrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line)}.lrow .click{cursor:pointer}.small{font-size:12px;width:100%}
+.pill{font-size:12px;border-radius:10px;padding:0 7px;border:1px solid var(--line)}.pill.ok{color:var(--acc);border-color:var(--acc)}.pill.bad{color:var(--warn);border-color:var(--warn)}.pill.busy{color:var(--ink)}.pill.no{color:var(--mut)}
+.actions{position:sticky;bottom:8px;box-shadow:0 2px 12px #0002}
+.form{display:grid;grid-template-columns:minmax(180px,1fr) 2fr;gap:10px 16px;margin-top:10px;align-items:start}.form label{display:flex;flex-direction:column}.saved{color:var(--acc);font-size:13px}
+@media (max-width:640px){.form{grid-template-columns:1fr}}
 pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
 #player{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
 #player div{max-width:960px;width:100%}#player video{width:100%;max-height:80vh;background:#000}
@@ -1840,6 +2008,8 @@ pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflo
 <select id="sm"><option value="together">on screen together</option><option value="video">in the same video</option><option value="any">any of them</option></select>
 <span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
+<section id="library"></section>
+<section id="settings"></section>
 </main>
 <div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls crossorigin="anonymous"><track id="pk" kind="subtitles" srclang="en" label="What was said" default></video>
 <p id="pt"></p>
@@ -1849,7 +2019,7 @@ pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflo
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const secs=t=>{const p=(t||'0:0:0').split(':').map(Number);return p[0]*3600+p[1]*60+p[2]};
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
-const T={home:'Home',people:'People',videos:'Videos',search:'Search',reels:'Highlight reels'};
+const T={home:'Home',people:'People',library:'Library',videos:'Videos',search:'Search',reels:'Highlight reels',settings:'Settings'};
 let S={},cache={};
 $('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
 $('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
@@ -1857,7 +2027,7 @@ function show(h){const [t,arg]=h.split('/');if(!T[t])return show('home');
  document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));
  if(location.hash.slice(1)!==h)location.hash=h;
  if(t==='people')arg?loadPerson(decodeURIComponent(arg)):loadPeople();
- if(t==='videos')loadVideos();if(t==='search')loadSearch();window.scrollTo(0,0)}
+ if(t==='videos')loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='settings')loadSettings();window.scrollTo(0,0)}
 // ---- paging: render(page) draws a page; pager() draws Prev / Page x of y / Next
 function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.innerHTML='';return}
  el.className='pager';el.innerHTML=`<button ${page<=1?'disabled':''}>‹ Prev</button><span class="mut">Page ${page} of ${n}</span><button ${page>=n?'disabled':''}>Next ›</button>`;
@@ -1915,7 +2085,9 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  $('#people').innerHTML=`<p><a href="#people">‹ Everyone</a></p>
  <div class="card pcard big" style="cursor:default">${avatar(p)}<div><b style="font-size:22px">${esc(p.name)}</b><br>
  <span class="mut">${mine.length} videos · ${fmt(t)} on screen · ${seg.filter(g=>g.person===p.name).length} appearances${ys.length?` · ${y0}–${y1}`:''}</span><br>
- <button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>alert('Making the reel — it will appear under Highlight reels.'))">Make highlight reel</button></div></div>
+ <button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>alert('Making the reel — it will appear under Highlight reels.'))">Make highlight reel</button>
+ <button class="go" style="background:var(--mut)" onclick="renameP('${p.key}')">Rename</button>
+ <button class="go" style="background:var(--mut)" onclick="removeP('${p.key}')">Remove</button></div></div>
  ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
    `<div data-y="${y}" title="${y}: ${fmt(years[y]||0)}"><i style="height:${years[y]?Math.max(4,100*years[y]/ymax):0}%"></i><span>${(y1-y0>12&&y%5)?'':y}</span></div>`).join('')}</div>
    ${undated?`<p class="mut">${undated} more video${undated>1?'s have':' has'} no date in the file name or the video itself, so ${undated>1?'they\'re':'it\'s'} not shown here. Add dates in dates.csv (set source to “you”).</p>`:''}</div>`:''}
@@ -1923,7 +2095,9 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
   <div class="drop" id="drop">Drop photos of ${esc(p.name)} here, or <label><u>choose files</u><input type="file" multiple accept="image/*" hidden id="upf"></label>. Group photos are fine.</div><div id="upm"></div>
   <div class="photos">${p.photos.map(x=>`<div class="${x.used?'':'bad'}">${x.crop?`<img loading="lazy" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="noimg">not checked yet</div>'}
    <span title="${esc(x.photo)}">${esc(x.photo)}</span>${x.crop&&!x.used?'<em class="warn">not used</em>':''}<button onclick="setAside('${p.key}','${esc(q1(x.photo))}',this)">set aside</button></div>`).join('')}</div>
-  <p class="mut">Photos live in ${esc(p.refs_dir)}. “Set aside” moves a photo into its set_aside folder; nothing is deleted.</p></details>
+  <p class="mut">Photos live in ${esc(p.refs_dir)}. “Set aside” moves a photo into its set_aside folder; nothing is deleted.</p>
+  ${myc.length?`<p><b>Your corrections</b></p><table>${myc.map(c=>`<tr><td>${c.verdict==='yes'?'✓':'✗'}</td><td class="click" onclick="play('${esc(q1(c.file))}',${c.seconds},'${esc(c.file)} @ ${c.time}')">▶ ${esc(c.file)} @ ${c.time}</td><td class="mut">${esc(c.added)}</td>
+   <td><button class="go" style="background:var(--mut)" onclick="undoC('${esc(q1(c.file))}','${c.seconds}','${esc(q1(c.person))}',this)">Undo</button></td></tr>`).join('')}</table>`:''}</details>
  <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
   <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
@@ -1956,9 +2130,109 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  $('#th').oninput=th;th();
  $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
 }
+async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
+ if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await (await fetch('/api/status')).json();cache={};loadPerson(key);run('match')}}
+async function removeP(key){const p=S.people.find(x=>x.key===key);
+ if(confirm(`Remove ${p.name}? Their photos stay in ${p.refs_dir}, so you can add them back later.`)&&(await post(`/api/person/${key}/remove`)).ok){S=await (await fetch('/api/status')).json();cache={};run('match');show('people')}}
+async function undoC(file,seconds,person,btn){if((await post('/api/uncorrect',{file,seconds,person})).ok){btn.closest('tr').remove();cache.corrections=undefined}}
 async function setAside(key,photo,btn){if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){btn.parentElement.remove()}}
 
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
+
+// ---------------------------------------------------------------- Library: browse the videos folder, act on any part
+let LIB={st:{},dates:{},open:new Set(['']),sel:new Set(),q:'',show:'all'};
+async function loadLibrary(){
+ const [st,dates]=await Promise.all([(await fetch('/api/library')).json(),csv('dates')]);
+ LIB.st=st;LIB.dates=Object.fromEntries(dates.map(d=>[d.file,d]));
+ $('#library').innerHTML=`<div class="card"><p style="margin-top:0">Everything under <b>${esc(S.videos_dir)}</b>. Tick videos or folders, then pick what to do.
+  Nothing here changes your videos; it only reads them.</p>
+  <div class="bar2"><input id="lq" placeholder="filter by name" value="${esc(LIB.q)}"><select id="ls">
+  <option value="all">All videos</option><option value="todo">Not scanned yet</option><option value="fail">Couldn't be read</option><option value="done">Scanned</option><option value="notr">Not transcribed</option></select>
+  <span id="lc" class="mut"></span></div></div>
+  <div class="card" id="ltree"></div>
+  <div class="card actions" id="lact"></div>`;
+ $('#ls').value=LIB.show;$('#lq').oninput=e=>{LIB.q=e.target.value.toLowerCase();drawLib()};$('#ls').onchange=e=>{LIB.show=e.target.value;drawLib()};
+ drawLib()}
+const libOk=(r,x)=>(!LIB.q||r.toLowerCase().includes(LIB.q))&&({all:1,todo:x.s===0,fail:x.s===-1||x.t===-1,done:x.s===1,notr:x.t!==1}[LIB.show]);
+const PILL={1:['✓','ok'],0:['–','no'],'-1':['✗','bad'],2:['…','busy']};
+function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r])).sort();
+ // build a folder tree
+ const tree={d:{},f:[]};for(const r of files){const parts=r.split('/');let n=tree;for(const d of parts.slice(0,-1))n=(n.d[d]??={d:{},f:[]});n.f.push(r)}
+ const count=n=>{let a=n.f.length,b=n.f.filter(r=>LIB.st[r].s===1).length,c=n.f.filter(r=>LIB.st[r].s===-1).length;for(const k in n.d){const [x,y,z]=count(n.d[k]);a+=x;b+=y;c+=z}return [a,b,c]};
+ const rows=[];
+ const walk=(n,path,depth)=>{for(const k of Object.keys(n.d).sort()){const p=path?path+'/'+k:k,[a,b,c]=count(n.d[k]),open=LIB.open.has(p)||LIB.q;
+   rows.push(`<div class="lrow" style="padding-left:${depth*18}px"><input type="checkbox" data-p="${esc(p)}/" ${LIB.sel.has(p+'/')?'checked':''}>
+    <span class="click" onclick="tog('${esc(q1(p))}')">${open?'▾':'▸'} 📁 <b>${esc(k)}</b></span><span class="mut">${b} of ${a} scanned${c?` · <span class="warn">${c} failed</span>`:''}</span></div>`);
+   if(open)walk(n.d[k],p,depth+1)}
+  const shown=n.f.slice(0,LIB.more?.[path]||200);
+  for(const r of shown){const x=LIB.st[r],d=LIB.dates[r],nm=r.split('/').pop();
+   rows.push(`<div class="lrow" style="padding-left:${depth*18}px"><input type="checkbox" data-p="${esc(r)}" ${LIB.sel.has(r)?'checked':''}>
+    <span class="click" title="play" onclick="play('${esc(q1(r))}',0,'${esc(q1(r))}')">▶ ${esc(nm)}</span>
+    <span class="pill ${PILL[x.s][1]}" title="faces: ${x.s===1?'scanned':x.s===-1?'couldn\'t be read':x.s===2?'being scanned':'not scanned yet'}">faces ${PILL[x.s][0]}</span>
+    <span class="pill ${PILL[x.t][1]}" title="transcript">words ${PILL[x.t][0]}</span>
+    <span class="click mut" title="click to fix the date" onclick="editDate('${esc(q1(r))}')">${d&&d.source!=='file time'?esc(d.date):'date?'}${d&&d.source==='you'?' ✎':''}</span>
+    ${x.se?`<div class="warn small" style="padding-left:24px">${esc(x.se.trim().split('\n').pop())}</div>`:''}</div>`)}
+  if(n.f.length>shown.length)rows.push(`<div class="lrow" style="padding-left:${depth*18}px"><a href="javascript:void 0" onclick="(LIB.more??={})['${esc(q1(path))}']=${shown.length+500};drawLib()">show ${Math.min(500,n.f.length-shown.length)} more…</a></div>`)};
+ walk(tree,'',0);
+ $('#lc').textContent=`${files.length} videos`;
+ $('#ltree').innerHTML=rows.join('')||'<p class="mut">No videos here. Check the videos folder in Settings.</p>';
+ $('#ltree').querySelectorAll('input[type=checkbox]').forEach(c=>c.onchange=()=>{c.checked?LIB.sel.add(c.dataset.p):LIB.sel.delete(c.dataset.p);drawAct()});
+ drawAct()}
+function tog(p){LIB.open.has(p)?LIB.open.delete(p):LIB.open.add(p);drawLib()}
+function drawAct(){const n=LIB.sel.size,a=$('#lact');
+ if(!n){a.innerHTML=`<span class="mut">Tick videos or folders above to work on just those, or:</span>
+  <button class="go" onclick="libRun('scan',[])">Scan everything new</button><button class="go" onclick="libRun('scan',[],{retry_errors:true})">Retry videos that failed</button>`;return}
+ a.innerHTML=`<b>${n} picked</b> <button class="go" onclick="libRun('others')">Find the faces in these</button>
+  <button class="go" onclick="libRun('scan')">Scan</button><button class="go" onclick="libRun('transcribe')">Transcribe</button>
+  <button class="go" onclick="libRun('scan',undefined,{retry_errors:true})">Retry if failed</button>
+  <button class="go" style="background:var(--mut)" onclick="LIB.sel.clear();drawLib()">Clear</button>`}
+async function libRun(job,only,extra){only=only??[...LIB.sel].map(p=>p.replace(/\/$/,''));
+ const r=await run(job,{only,...(extra||{})});if(!r.ok)return;
+ $('#lact').innerHTML=`<b>Started.</b> ${job==='others'?'When it finishes, the faces it found are on the People tab under “Who else is in here?”.':''} <a href="#home">See progress on Home</a>`;
+ LIB.sel.clear()}
+async function editDate(r){const d=LIB.dates[r],v=prompt(`When was ${r} filmed?\n(1998, 1998-07 or 1998-07-04)`,d&&d.source!=='file time'?d.date:'');
+ if(v===null||!v.trim())return;if((await post('/api/date',{file:r,date:v.trim()})).ok){cache.dates=undefined;
+  for(const k of ['summary'])(cache[k]||[]).forEach(x=>{if(x.file===r){x.date=v.trim();x.date_from='you'}});loadLibrary()}}
+
+// ---------------------------------------------------------------- Settings: the config file, as a form
+const SET=[
+ ['Your videos',[[null,'videos','Videos folder','text','Where the home videos are (read only; nothing is written there). E.g. /tank/media/home-videos or Z:/'],
+   [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.']]],
+ ['Scanning',[['scan','interval','Seconds between frames','number','2 = default. 1 catches quick cameos (needs a re-scan); 4 is twice as fast.'],
+   ['scan','workers','Videos at once','number','Default: half your CPU cores.'],['scan','timeout_hours','Give up on one video after (hours)','number',''],['scan','retries','Retries per failed video','number','']]],
+ ['Matching',[['match','threshold','Default strictness','number','0.36. Each person can have their own (slider on their page).'],
+   ['match','min_face','Smallest face (pixels)','number','Smaller faces are ignored when matching.'],['match','ref_agree','Reference photo agreement','number','Photos that agree less than this with the rest are not used. 0.30.'],
+   ['match','thumbnails','Make thumbnails','checkbox','']]],
+ ['Transcripts',[['transcribe','whisper','whisper.cpp program','text','whisper-cli, or its full path.'],['transcribe','model','Whisper model file','text','Download it below.'],
+   ['transcribe','language','Language','text','en'],['transcribe','plex_sidecar','Also put subtitles next to each video for Plex','checkbox','Leave off if the videos folder is read-only.']]],
+ ['Plex',[['plex','url','Plex address','text','e.g. http://tigger:32400'],['plex','token','Plex token','password','support.plex.tv/articles/204059436'],
+   ['plex','library','Library name','text','e.g. Home Videos'],['plex','min_seconds','Only tag people on screen at least (s)','number','']]],
+ ['Notifications',[['notify','ntfy','ntfy address','text','Install the ntfy phone app and subscribe to something unguessable, e.g. https://ntfy.sh/facefind-x7q2'],
+   ['notify','email_to','Email to','text',''],['notify','smtp_host','Mail server','text','smtp.gmail.com'],['notify','smtp_port','Port','number','587'],
+   ['notify','smtp_user','Mail login','text',''],['notify','smtp_password','Mail password','password','For Gmail, an app password.']]]];
+async function loadSettings(){const c=await (await fetch('/api/config')).json();
+ const val=(sec,k)=>sec?(c[sec]||{})[k]:c[k];
+ let h=`<div class="card"><b>Setup check</b>${S.setup.length?`<ul>${S.setup.map(x=>`<li class="warn">${esc(x[1])}</li>`).join('')}</ul>`:'<p>Everything needed for scanning is in place. ✓</p>'}
+  <button class="go" onclick="jobHere('models',{})">Download face models</button>
+  <button class="go" onclick="jobHere('models',{whisper:true})">Download transcript model (470 MB)</button>
+  <button class="go" onclick="jobHere('doctor',{})">Run full check</button><pre id="jobout" hidden></pre></div>`;
+ for(const [title,fields] of SET){h+=`<div class="card"><b>${title}</b><div class="form">`+fields.map(([sec,k,label,type,help])=>{const v=val(sec,k);
+   return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${v?'checked':''}>`:
+    `<input type="${type}" step="any" data-s="${sec||''}" data-k="${k}" value="${esc(v??'')}" style="width:100%">`}<span class="saved"></span></div>`}).join('')+'</div>'+
+   (title==='Plex'?`<p><button class="go" onclick="jobHere('plex',{dry_run:true})">Test (shows what it would change)</button><button class="go" onclick="jobHere('plex',{})">Update Plex now</button></p>`:'')+
+   (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
+ h+=`<p class="mut">These are saved straight into ${esc(S.config)}. You can also edit that file by hand; the page picks up changes.</p>`;
+ $('#settings').innerHTML=h;
+ $('#settings').querySelectorAll('input[data-k]').forEach(i=>i.onchange=async()=>{let v=i.type==='checkbox'?i.checked:i.value.trim();
+  if(i.type==='number'){if(v==='')return;v=+v;if(isNaN(v))return}
+  const j=await post('/api/setting',{section:i.dataset.s||null,key:i.dataset.k,value:v});
+  const m=i.parentElement.querySelector('.saved');m.textContent=j.ok?' saved ✓':'';
+  if(j.ok){S=await (await fetch('/api/status')).json();if(i.dataset.k==='videos'){await loadSettings();const m2=$('#settings input[data-k=videos]').parentElement.querySelector('.saved');m2.textContent=' saved ✓ — '+(S.videos?S.videos+' videos found':'no videos found there')}}})}
+async function jobHere(name,opts){const r=await run(name,opts);if(!r.ok)return;const o=$('#jobout');o.hidden=false;o.textContent='…';
+ o.scrollIntoView({block:'nearest'});
+ const tick=async()=>{o.textContent=await (await fetch('/api/log/'+name)).text()||'…';o.scrollTop=1e9;
+  const st=await (await fetch('/api/status')).json();if(st.jobs[name])setTimeout(tick,1000);else{S=st;o.textContent+='\n(done)'}};
+ setTimeout(tick,700)}
 
 // ---------------------------------------------------------------- player
 let PL={file:'',apps:[],here:''};
@@ -1985,20 +2259,22 @@ function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player
 document.addEventListener('keydown',e=>{if($('#player').style.display!=='flex'||e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;
  if(e.key==='n'||e.key==='ArrowDown'){step(1);e.preventDefault()}if(e.key==='p'||e.key==='ArrowUp'){step(-1);e.preventDefault()}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeP()});
-async function run(n){const r=await (await fetch('/api/run/'+n,{method:'POST'})).json();if(!r.ok&&r.msg)alert(r.msg);cache={};setTimeout(refresh,500)}
+async function run(n,opts){const r=await post('/api/run/'+n,opts||{});cache={};setTimeout(refresh,500);return r}
+async function stopJob(n){if(confirm('Stop '+(JOB[n]||n)+'? Finished videos are kept; you can start it again later.')){await post('/api/stop/'+n);setTimeout(refresh,1500)}}
 function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
-const JOB={scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
+const JOB={doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
 async function refresh(){
  S=await (await fetch('/api/status')).json();
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
  const running=Object.entries(S.jobs).filter(([k,v])=>v).map(([k])=>k);
- let h=`<div class="card"><b>Faces scanned</b>${bar(S.scanned,S.videos)}${S.scan_err?` <span class="warn">· ${S.scan_err} couldn't be read</span>`:''}
+ let h=S.setup.length?`<div class="card" style="border-color:var(--warn)"><b>Finish setting up</b><ul>${S.setup.map(x=>`<li>${esc(x[1])}</li>`).join('')}</ul><button class="go" onclick="show('settings')">Open Settings</button></div>`:'';
+ h+=`<div class="card"><b>Faces scanned</b>${bar(S.scanned,S.videos)}${S.scan_err?` <span class="warn">· ${S.scan_err} couldn't be read</span>`:''}
   <br><br><b>Transcribed</b>${bar(S.transcribed,S.videos)}${S.tr_err?` <span class="mut">· ${S.tr_err} with no audio</span>`:''}</div>
   <div class="card"><b>Start something</b><br>`+Object.entries(JOB).filter(([k])=>k!=='plex'||S.plex).map(([k,v])=>
   `<button class="go" ${running.includes(k)?'disabled':''} onclick="run('${k}')">${running.includes(k)?v+' (running…)':v}</button>`).join('')+
   `<p class="mut">These keep going even if you close this page. Safe to stop and restart any time — finished videos are kept.</p></div>`;
  for(const j of Object.keys(S.jobs)){const t=await (await fetch('/api/log/'+j)).text();
-  h+=`<div class="card"><b>${JOB[j]||j}</b> ${S.jobs[j]?'<span class="mut">running</span>':'<span class="mut">finished</span>'}<pre>${esc(t.split('\n').slice(-40).join('\n'))}</pre></div>`}
+  h+=`<div class="card"><b>${JOB[j]||j}</b> ${S.jobs[j]?`<span class="mut">running</span> <button class="go" style="background:var(--warn)" onclick="stopJob('${j}')">Stop</button>`:'<span class="mut">finished</span>'}<pre>${esc(t.split('\n').slice(-40).join('\n'))}</pre></div>`}
  $('#home').innerHTML=h;
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  if(!$('#vp').options.length)$('#vp').innerHTML=opts;
@@ -2134,6 +2410,11 @@ def main():
         return
     if a.command == "init":
         return cmd_init(a)
+    if a.command == "ui" and not Path(a.config).exists():
+        print(f"No {a.config} yet, so I'm making one. Set it up in the page's Settings tab.")
+        shutil.copyfile(Path(__file__).with_name("facefind.example.toml"), a.config)
+        for k in tomllib.loads(Path(a.config).read_text(encoding="utf-8")).get("people", {}):
+            config_remove_person(a.config, k)   # start with nobody; add people in the page
     cfg = Cfg(a.config)
     set_only(cfg, getattr(a, "only", None))
     cfg.out.mkdir(parents=True, exist_ok=True)
