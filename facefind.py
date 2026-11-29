@@ -2603,6 +2603,18 @@ async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json(
 // ---------------------------------------------------------------- Review: check what was matched automatically
 let RV={};
 async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments'),csv('corrections'),libData()]);
+ // matches made before faces were recorded: bring them up to date once, by itself
+ if(seg.length&&seg.some(g=>!g.box)){RV.waiting=true;
+  if(!(S.jobs.match&&S.jobs.match.running))await post('/api/run/match',{});
+  $('#review').innerHTML=`<div class="card"><b>Getting the faces ready…</b><p class="mut">This is a one-time update (it re-runs the matching so each appearance has its face).
+   It takes a few seconds to a minute; this page fills in by itself when it's done.</p></div>`;
+  const wait=async()=>{const st=await getStatus();if(location.hash!=='#review')return;
+   if(st.jobs.match&&st.jobs.match.running)return setTimeout(wait,2000);
+   cache.segments=cache.corrections=cache.lib=undefined;const seg2=await csv('segments');
+   if(seg2.some(g=>!g.box)){$('#review').innerHTML='<div class="card warn">The update finished but faces are still missing. Please make a problem report (Home → Start something).</div>';return}
+   loadReview()};
+  setTimeout(wait,2000);return}
+ RV.waiting=false;
  const I=S.interval||2,key=n=>(S.people.find(p=>p.name===n)||{}).key;
  // an appearance counts as checked once there's a ✓/✗ for that person inside it
  const verdict=g=>{const k=key(g.person),a=secs(g.start)-1,b=secs(g.end)+I+1;
@@ -2624,7 +2636,7 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   $('#rn').textContent=`${done} of ${list.length} checked`;
   RV={file:f,list:shown,i:0};
   $('#rg').innerHTML=shown.map((g,i)=>{const t=+g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
-   return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb" loading="lazy" src="${img}" style="aspect-ratio:1;object-fit:cover" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ (re-match to see the face)</div>`}
+   return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb" loading="lazy" src="${img}" style="aspect-ratio:1;object-fit:cover" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
     <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
     <div class="bar2 rbtn">${g.v?`<b>${g.v==='yes'?'✓ Yes':'✗ No'}</b> <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`:
      `<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`}</div></div>`}).join('')||
