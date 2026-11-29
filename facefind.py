@@ -45,6 +45,8 @@ from pathlib import Path
 
 try:
     import numpy as np
+    import os as _os
+    _os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")   # hide harmless backend warnings
     import cv2
 except ImportError as _e:
     sys.exit(f"facefind needs OpenCV and numpy ({_e}).\n"
@@ -503,6 +505,8 @@ def cmd_scan(cfg, a):
     for v in vids:
         d = cfg.faces_dir / (rel(cfg, v) + ".npz")
         err = d.with_name(d.name + ".err")
+        if d.exists() and err.exists():
+            err.unlink()   # an old failure that has since been fixed
         if d.exists() or (err.exists() and not a.retry_errors and not cfg.only):
             continue   # (picked by name with --only: a past failure is retried)
         todo.append((v, d))
@@ -568,6 +572,7 @@ def cmd_scan(cfg, a):
                     streak = 0
                     n += 1
                     release(d)
+                    d.with_name(d.name + ".err").unlink(missing_ok=True)   # an old failure is now fixed
                     media += r["duration"]
                     el = time.time() - t_start
                     print(f"[{n}/{len(todo)}] {rel(cfg, v)} ({fmt_t(r['duration'])}, {r['faces']} faces)"
@@ -636,6 +641,9 @@ def choose_ref_faces(cands, agree):
 
 def load_refs(cfg, quiet=False):
     ensure_models(cfg)
+    if quiet:
+        cfg = type("C", (), {**cfg.__dict__, "people": {k: p for k, p in cfg.people.items()
+                                                        if p["refs"].is_dir() and any(p["refs"].iterdir())}})()
     det, rec = load_models(cfg.models, 0.8)
     refs, report = {}, []
     for key, p in cfg.people.items():
@@ -959,7 +967,7 @@ def cmd_others(cfg, a):
     if cfg.only and not getattr(a, "scanned", False):   # scan first if that hasn't happened
         a.limit, a.retry_errors, a.quiet_notify = 0, False, True
         cmd_scan(cfg, a)
-    refs = load_refs(cfg) if cfg.people else {}
+    refs = load_refs(cfg, quiet=True) if cfg.people else {}
     corr = read_corrections(cfg)
     if corr and refs:
         yes, _ = correction_faces(cfg, refs, corr)
@@ -967,7 +975,9 @@ def cmd_others(cfg, a):
             refs[k] = np.concatenate([refs[k], e]) if k in refs else e
     R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
     lo = min([p["threshold"] for p in cfg.people.values()] or [cfg.threshold])
-    per_video, min_px = 30, max(cfg.min_face, 48)
+    # a whole library: a sample per video is plenty. Picked videos: use every face.
+    per_video, min_px = (30 if not cfg.only else 2000), max(cfg.min_face, 48)
+    min_faces = 4 if not cfg.only else 3
     F, META = [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
     scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])]
@@ -1026,13 +1036,16 @@ def cmd_others(cfg, a):
     for j in range(len(C)):
         mem = np.flatnonzero(lab == j)
         vids_ = {META[i][0] for i in mem}
-        if len(vids_) < min_v or len(mem) < 4:
+        if len(vids_) < min_v or len(mem) < min_faces:
             continue
         if len(ignored) and (ignored @ C[j]).max() >= same:
             continue
         groups.append((len(vids_), len(mem), j, mem))
     groups.sort(reverse=True)
     groups = groups[:a.top]
+    if not groups:
+        print(f"  Nobody turned up often enough to group ({len(F)} clear faces, {len(C)} different-looking).\n"
+              f"  Small, blurry or side-on faces are skipped. Try more videos, or name people from photos.")
     odir = cfg.out / "others"
     for f in odir.glob("g*.jpg"):
         f.unlink()
@@ -1915,7 +1928,7 @@ def cmd_ui(cfg, a):
         # its own session: closing the page (or restarting `ui`) doesn't kill a days-long scan
         jobs[name] = subprocess.Popen([sys.executable, "-u", str(me)] + args, stdout=fh,
                                       stderr=subprocess.STDOUT, start_new_session=True,
-                                      env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                                      env={**os.environ, "PYTHONIOENCODING": "utf-8", "OPENCV_LOG_LEVEL": "ERROR"})
         (logs / f"{name}.pid").write_text(str(jobs[name].pid))
 
     def stop(name):
@@ -1971,7 +1984,7 @@ def cmd_ui(cfg, a):
             interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(),
             setup=setup_problems(cfg), config=str(cfg.path), plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
-            jobs={n: alive(n) for n in job_names()})
+            jobs={n: {"running": alive(n), "t": (logs / f"{n}.log").stat().st_mtime} for n in job_names()})
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x):
@@ -2523,7 +2536,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
 async function jobHere(name,opts){const r=await run(name,opts);if(!r.ok)return;const o=$('#jobout');o.hidden=false;o.textContent='…';
  o.scrollIntoView({block:'nearest'});
  const tick=async()=>{o.textContent=await (await fetch('/api/log/'+name)).text()||'…';o.scrollTop=1e9;
-  const st=await (await fetch('/api/status')).json();if(st.jobs[name])setTimeout(tick,1000);else{S=st;o.textContent+='\n(done)'}};
+  const st=await (await fetch('/api/status')).json();if(st.jobs[name]&&st.jobs[name].running)setTimeout(tick,1000);else{S=st;o.textContent+='\n(done)'}};
  setTimeout(tick,700)}
 
 // ---------------------------------------------------------------- player
@@ -2567,20 +2580,49 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeP()});
 async function run(n,opts){const r=await post('/api/run/'+n,opts||{});cache={};setTimeout(refresh,500);return r}
 async function stopJob(n){if(confirm('Stop '+(JOB[n]||n)+'? Finished videos are kept; you can start it again later.')){await post('/api/stop/'+n);setTimeout(refresh,1500)}}
 function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
-const JOB={process:'Processing picked videos',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
+const JOB={process:'Processing picked videos',others:'Finding faces to name',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
+const NEXT={process:['Name the faces it found','people'],others:['Name the faces it found','people'],match:['See who was found','people'],
+ scan:['Process them to find faces','library'],run:['See who was found','people'],reel:['Watch it','reels'],doctor:['Settings','settings'],models:['Settings','settings']};
+function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim());
+ const prog=[...L].reverse().find(l=>/^\[\d+\/\d+\]/.test(l)),step=[...L].reverse().find(l=>/^== \d\/\d/.test(l));
+ if(running){let s=step?step.replace(/^== /,'Step '):'Working…';const m=prog&&prog.match(/^\[(\d+)\/(\d+)\]\s*(.*?)\s*(\||$)/);
+  if(m)s+=` — video ${m[1]} of ${m[2]}: ${m[3]}`;const eta=prog&&prog.match(/ETA ([\d:]+)/);if(eta&&m&&m[1]!==m[2])s+=` (about ${eta[1]} left)`;return s}
+ const bad=L.find(l=>/Traceback|ERROR|couldn't|Couldn't|failed/.test(l));const last=L[L.length-1]||'';
+ return (bad&&!/Done\./.test(last)?'⚠ '+bad.slice(0,160)+' — ':'')+last.slice(0,220)}
+function homeSkeleton(){if($('#hjobs'))return;
+ $('#home').innerHTML=`<div id="hsetup"></div><div class="card" id="hprog"></div><div id="hjobs"></div><div id="hold"></div>
+  <details class="card" id="hstart"><summary><b>Start something</b> <span class="mut">(or make a problem report)</span></summary><div id="hbtns" style="margin-top:10px"></div>
+  <p class="mut">Jobs keep going even if you close this page, and are safe to stop and restart — finished videos are kept.</p>
+  <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p></details>`}
 async function refresh(){
  S=await (await fetch('/api/status')).json();
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
- const running=Object.entries(S.jobs).filter(([k,v])=>v).map(([k])=>k);
- let h=S.setup.length?`<div class="card" style="border-color:var(--warn)"><b>Finish setting up</b><ul>${S.setup.map(x=>`<li>${esc(x[1])}</li>`).join('')}</ul><button class="go" onclick="show('settings')">Open Settings</button></div>`:'';
- h+=`<div class="card"><b>Faces scanned</b>${bar(S.scanned,S.videos)}${S.scan_err?` <span class="warn">· ${S.scan_err} couldn't be read</span>`:''}
-  <br><br><b>Transcribed</b>${bar(S.transcribed,S.videos)}${S.tr_err?` <span class="mut">· ${S.tr_err} with no audio</span>`:''}</div>
-  <div class="card"><b>Start something</b><br>`+Object.entries(JOB).filter(([k])=>k!=='plex'||S.plex).map(([k,v])=>
-  `<button class="go" ${running.includes(k)?'disabled':''} onclick="run('${k}')">${running.includes(k)?v+' (running…)':v}</button>`).join('')+
-  `<p class="mut">Something not working? <button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><p class="mut">These keep going even if you close this page. Safe to stop and restart any time — finished videos are kept.</p></div>`;
- for(const j of Object.keys(S.jobs)){const t=await (await fetch('/api/log/'+j)).text();
-  h+=`<div class="card"><b>${JOB[j]||j}</b> ${S.jobs[j]?`<span class="mut">running</span> <button class="go" style="background:var(--warn)" onclick="stopJob('${j}')">Stop</button>`:'<span class="mut">finished</span>'}<pre>${esc(t.split('\n').slice(-40).join('\n'))}</pre></div>`}
- $('#home').innerHTML=h;
+ homeSkeleton();
+ const setH=(el,h)=>{if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}};   // only touch what changed: no jumping
+ setH($('#hsetup'),S.setup.length?`<div class="card" style="border-color:var(--warn)"><b>Finish setting up</b><ul>${S.setup.map(x=>`<li>${esc(x[1])}</li>`).join('')}</ul><button class="go" onclick="show('settings')">Open Settings</button></div>`:'');
+ setH($('#hprog'),`<b>Faces scanned</b>${bar(S.scanned,S.videos)}${S.scan_err?` <span class="warn">· ${S.scan_err} couldn't be read</span> <a href="#library" onclick="LIB.show='fail'">see which</a>`:''}
+  <br><br><b>Transcribed</b>${bar(S.transcribed,S.videos)}${S.tr_err?` <span class="mut">· ${S.tr_err} with no audio</span>`:''}`);
+ const running=Object.keys(S.jobs).filter(k=>S.jobs[k].running);
+ setH($('#hbtns'),Object.entries(JOB).filter(([k])=>!['process','doctor','models','notify','reel'].includes(k)&&(k!=='plex'||S.plex)).map(([k,v])=>
+  `<button class="go" ${running.includes(k)?'disabled':''} onclick="run('${k}')">${running.includes(k)?v+' (running…)':v}</button>`).join(''));
+ // jobs: everything running, plus the latest finished one; older ones folded away
+ const order=Object.keys(S.jobs).sort((a,b)=>(S.jobs[b].running-S.jobs[a].running)||(S.jobs[b].t-S.jobs[a].t));
+ const vis=order.filter((k,i)=>S.jobs[k].running||i===running.length),old=order.filter(k=>!vis.includes(k));
+ const box=$('#hjobs');
+ for(const el of [...box.children])if(!vis.includes(el.dataset.job))el.remove();
+ for(const j of vis){const log=await (await fetch('/api/log/'+j)).text(),r=S.jobs[j].running;
+  let c=box.querySelector(`[data-job="${j}"]`);
+  if(!c){c=document.createElement('div');c.className='card';c.dataset.job=j;
+   c.innerHTML=`<div class="bar2"><b class="jt"></b><span class="js mut"></span><span class="jb"></span></div><p class="jsum" style="margin:8px 0"></p>
+    <details><summary class="mut">Show the full log</summary><pre></pre></details>`;box.appendChild(c)}
+  c.querySelector('.jt').textContent=JOB[j]||j;
+  c.querySelector('.js').textContent=r?'running':'finished '+new Date(S.jobs[j].t*1000).toLocaleTimeString();
+  setH(c.querySelector('.jb'),r?`<button class="go" style="background:var(--warn)" onclick="stopJob('${j}')">Stop</button>`:
+   NEXT[j]?`<button class="go" onclick="show('${NEXT[j][1]}')">Next: ${NEXT[j][0]} →</button>`:'');
+  c.querySelector('.jsum').textContent=jobSummary(j,log,r);
+  const pre=c.querySelector('pre');if(pre.textContent!==log){const atEnd=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-20;pre.textContent=log;if(atEnd)pre.scrollTop=1e9}}
+ setH($('#hold'),old.length?`<details class="card"><summary class="mut">Earlier jobs (${old.length})</summary>${old.map(j=>
+  `<p><b>${JOB[j]||j}</b> <span class="mut">${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  if(!$('#vp').options.length)$('#vp').innerHTML=opts;
  if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
