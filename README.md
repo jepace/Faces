@@ -54,10 +54,13 @@ python3 facefind.py ui                    # then open http://localhost:8765
 python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at home
 ```
 - **Home**: progress, plus buttons to start each step. A job started here keeps running after you close the page.
-- **People**: everyone, with an **Add a person** box. Below that is **Who else is in here?**: faces that
-  turn up in several videos but don't match anyone, most frequent first. Type a name to add them as
-  a new person, pick someone you already have, or click **Ignore**. Adding a face to someone you have is the
-  best way to find Dad in footage older than his photos: those video frames become reference photos.
+- **People**: everyone, sorted A–Z by first or last name, by screen time, or by number of videos. Add a
+  person with the **Add a person** box. Below that is **Faces to name**: the faces that don't match anyone yet,
+  one video at a time, starting with the video you processed last (pick any other video, or "All videos").
+  Type a name in one box. An existing name (it suggests them as you type) adds the face to that person, and a
+  new name creates them. **Ignore** hides strangers for good. Named cards stay where they are, marked ✓. Faces are
+  re-matched automatically, and any waiting face that now matches someone disappears from the list.
+  Adding a face to someone you have is the best way to find Dad in footage older than his photos.
 - **A person's page** (click them):
   - **By year**: screen time per year. Click a year to see only those videos.
   - **Reference photos**: drag photos in, see which face was used from each, and set aside bad ones.

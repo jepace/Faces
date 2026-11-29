@@ -35,8 +35,10 @@ as a way to find footage of Rory's late father.
 - Corrections: player ✓/✗ → `out/corrections.csv` (file, seconds, person, verdict). In `match`,
   `correction_faces` resolves each to the nearest face embedding: ✓ is added to refs, and ✗ vetoes faces
   closer to it than to any ref.
-- `others`: leader-clusters unmatched faces (≤30 per video, ≥48px), ranks the groups by video count, and saves
-  example crops to `out/others/`. The UI copies them into refs; ignored centroids go in `others/ignored.npy`.
+- `others`: leader-clusters unmatched faces (≥48px; a sample per video for a big library, all of them
+  for --only/few videos) and saves example crops to `out/others/`. Rows in others.csv have stable ids, and each
+  has `<id>.npy` (centroid) and `files`. A --only run replaces only rows from those videos. `match` prunes rows that
+  now match someone (`prune_others`). The UI lists them per video, most recently processed first, with one name box.
 - `scores.csv`: per person per video best score even below the threshold; drives the UI threshold slider.
 - `dates.csv` (`update_dates`): source order is you > name > metadata > file time. File-time dates are
   kept off the timeline.

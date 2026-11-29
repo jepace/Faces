@@ -939,6 +939,7 @@ def cmd_match(cfg, a):
         secs = sum(m[2 + j] for m in matrix)
         print(f"  {n:20s} {vc:5d} videos  {fmt_t(secs)} on screen")
     print(f"\nWrote summary.csv, segments.csv, matrix.csv, hits.csv, dates.csv to {o}")
+    prune_others(cfg, R, owner, thr)
     cmd_index(cfg, a)   # keep Search in step with who was found (it takes a second)
 
 # ======================================================================= others (who else is in here?)
@@ -987,7 +988,7 @@ def cmd_others(cfg, a):
     n_scanned = sum(1 for _ in cfg.faces_dir.rglob("*.npz"))
     few = bool(cfg.only) or n_scanned < 20
     per_video, min_px = (2000 if few else max(30, 20000 // max(n_scanned, 1))), max(cfg.min_face, 48)
-    min_faces = 3 if few else 4
+    min_faces = 2 if cfg.only else 3 if few else 4
     F, META = [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
     scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])]
@@ -1052,22 +1053,32 @@ def cmd_others(cfg, a):
             continue
         groups.append((len(vids_), len(mem), j, mem))
     groups.sort(reverse=True)
-    groups = groups[:a.top]
+    if not cfg.only:
+        groups = groups[:a.top]          # whole library: the most frequent; picked videos: everyone
     if not groups:
         print(f"  Nobody turned up often enough to group ({len(F)} clear faces, {len(C)} different-looking).\n"
               f"  Small, blurry or side-on faces are skipped. Try more videos, or name people from photos.")
     odir = cfg.out / "others"
-    if not groups and (cfg.out / "others.csv").exists() and \
-            len((cfg.out / "others.csv").read_text(encoding="utf-8").splitlines()) > 1:
-        print("  (Keeping the faces found last time; they're still on the People tab.)")
-        return
-    for f in odir.glob("g*.jpg"):
-        f.unlink()
-    rows, cents_out = [], []
+    odir.mkdir(parents=True, exist_ok=True)
+    old = read_others(cfg)
+    if cfg.only:   # picked videos: replace only the groups that came from them, keep everything else
+        keep = [r for r in old if not all(wanted(cfg, f) for f in r["files"].split(";") if f)]
+    else:
+        keep = [] if groups or not old else old
+        if not groups and old:
+            print("  (Keeping the faces found last time; they're still on the People tab.)")
+    for r in old:
+        if r not in keep:
+            for im in filter(None, r["images"].split(";")):
+                (odir / im).unlink(missing_ok=True)
+            (odir / f"{r['group']}.npy").unlink(missing_ok=True)
     vids = {rel(cfg, v): v for v in list_videos(cfg)}
+    stamp = time.strftime("%y%m%d%H%M%S")
+    rows = []
     print(f"  {len(groups)} people turn up in {min_v}+ video{'s' if min_v > 1 else ''}. Saving examples...")
     for gi, (nv, nf, j, mem) in enumerate(groups, 1):
-        order = mem[np.argsort(-(F[mem] @ C[j]))]   # most typical first, one per video
+        gid = f"{stamp}{gi:03d}"                       # stable id: survives later runs
+        order = mem[np.argsort(-(F[mem] @ C[j]))]   # most typical first
         ex, seen = [], set()
         for i in order:
             r, t, box, wh = META[i]
@@ -1075,30 +1086,63 @@ def cmd_others(cfg, a):
             if k in seen or r not in vids:
                 continue
             seen.add(k)
-            dest = odir / f"g{gi:03d}_{len(ex) + 1}.jpg"
+            dest = odir / f"g{gid}_{len(ex) + 1}.jpg"
             if grab_face(cfg, vids[r], t, box, wh, dest):
                 ex.append((r, t, dest.name))
             if len(ex) == 6:
                 break
-        cents_out.append(C[j])
-        rows.append([gi, nv, nf, ";".join(e[2] for e in ex),
-                     ";".join(f"{e[0]}@{e[1]:.1f}" for e in ex)])
-    if cents_out:
-        np.save(odir / "groups.npy", np.stack(cents_out))
-    write_csv(cfg.out / "others.csv", ["group", "videos", "faces", "images", "examples"], rows)
+        if not ex:
+            continue
+        np.save(odir / f"{gid}.npy", C[j])
+        files = sorted({META[i][0] for i in mem})
+        rows.append(dict(group=gid, videos=nv, faces=nf, images=";".join(e[2] for e in ex),
+                         examples=";".join(f"{e[0]}@{e[1]:.1f}" for e in ex), files=";".join(files)))
+    write_others(cfg, keep + rows)
     print("\nWrote others.csv and out/others/. Name them in the web page (People tab),\n"
           "or copy a group's images into refs/<person>/ yourself.")
 
 
-def drop_group_row(cfg, images):
-    """Remove a group from others.csv once it's been named or ignored."""
+def prune_others(cfg, R, owner, thr):
+    """After matching: faces waiting to be named that now look like someone named are done."""
+    rows, keep = read_others(cfg), []
+    for r in rows:
+        cf = cfg.out / "others" / f"{r['group']}.npy"
+        if cf.exists():
+            c = np.load(cf).reshape(128)
+            sims = R @ (c / (np.linalg.norm(c) + 1e-9))
+            j = int(owner[int(np.argmax(sims))])
+            if sims.max() >= thr[j]:
+                for im in filter(None, r["images"].split(";")):
+                    (cfg.out / "others" / im).unlink(missing_ok=True)
+                cf.unlink(missing_ok=True)
+                continue
+        keep.append(r)
+    if len(keep) != len(rows):
+        write_others(cfg, keep)
+        print(f"  {len(rows) - len(keep)} faces waiting to be named now match someone, so they're done.")
+
+
+OTHERS_COLS = ["group", "videos", "faces", "images", "examples", "files"]
+
+
+def read_others(cfg):
     oc = cfg.out / "others.csv"
     if not oc.exists():
-        return
+        return []
     rows = list(csv.DictReader(open(oc, encoding="utf-8")))
-    keep = [r for r in rows if not set(filter(None, r["images"].split(";"))) & set(images)]
-    write_csv(oc, ["group", "videos", "faces", "images", "examples"],
-              [[r[k] for k in ("group", "videos", "faces", "images", "examples")] for r in keep])
+    for r in rows:   # files column was added later; older rows: take it from the examples
+        r["files"] = r.get("files") or ";".join(sorted({e.rsplit("@", 1)[0] for e in r["examples"].split(";") if e}))
+    return rows
+
+
+def write_others(cfg, rows):
+    write_csv(cfg.out / "others.csv", OTHERS_COLS, [[r.get(k, "") for k in OTHERS_COLS] for r in rows])
+
+
+def drop_group_row(cfg, images):
+    """Remove a group from others.csv once it's been named or ignored."""
+    write_others(cfg, [r for r in read_others(cfg)
+                       if not set(filter(None, r["images"].split(";"))) & set(images)])
 
 
 def name_group(cfg, group, key, images=None):
@@ -1122,16 +1166,19 @@ def name_group(cfg, group, key, images=None):
     return len(srcs)
 
 
-def ignore_group(cfg, group):
-    g = np.load(cfg.out / "others" / "groups.npy")
-    f = cfg.out / "others" / "ignored.npy"
-    old = np.load(f) if f.exists() else np.zeros((0, 128), np.float32)
-    np.save(f, np.concatenate([old, g[int(group) - 1:int(group)]]))
-    oc = cfg.out / "others.csv"
-    rows = list(csv.DictReader(open(oc, encoding="utf-8")))
-    write_csv(oc, ["group", "videos", "faces", "images", "examples"],
-              [[r[k] for k in ("group", "videos", "faces", "images", "examples")]
-               for r in rows if r["group"] != str(group)])
+def ignore_group(cfg, group, images=()):
+    """Never show this face again (remembered by what it looks like, so it stays ignored)."""
+    rows = read_others(cfg)
+    row = next((r for r in rows if r["group"] == str(group)), None) or \
+        next((r for r in rows if set(r["images"].split(";")) & set(images)), None)
+    if not row:
+        return
+    cf = cfg.out / "others" / f"{row['group']}.npy"
+    if cf.exists():
+        f = cfg.out / "others" / "ignored.npy"
+        old = np.load(f) if f.exists() else np.zeros((0, 128), np.float32)
+        np.save(f, np.concatenate([old, np.load(cf).reshape(1, 128)]))
+    drop_group_row(cfg, row["images"].split(";"))
 
 # ======================================================================= transcribe
 
@@ -2189,13 +2236,16 @@ def cmd_ui(cfg, a):
                     raise ValueError("bad threshold")
                 config_set_person(cfg.path, key, "threshold", v)
                 return self.send({"ok": True})
-            m = re.match(r"/api/others/(\d+)/(name|ignore)$", path)
+            m = re.match(r"/api/others/(\w+)/(name|ignore)$", path)
             if m:
-                g = int(m.group(1))
+                g = m.group(1)
+                j = json.loads(self.body() or b"{}")
                 if m.group(2) == "ignore":
-                    ignore_group(cfg, g)
+                    ignore_group(cfg, g, j.get("images") or [])
                     return self.send({"ok": True})
-                j = json.loads(self.body())
+                if not j.get("key") and j.get("name"):   # one box: an existing name adds to that person
+                    nm = j["name"].strip().lower()
+                    j["key"] = next((k for k, p in cfg.people.items() if p["name"].lower() == nm or k == nm), None)
                 imgs = j.get("images") or []
                 if not any((cfg.out / "others" / Path(i).name).exists() for i in imgs) and imgs:
                     raise ValueError("Those faces were updated since the page loaded. Here are the new "
@@ -2203,7 +2253,8 @@ def cmd_ui(cfg, a):
                 key = j.get("key") or config_add_person(cfg.path, j["name"].strip()[:60])
                 reload()
                 n = name_group(cfg, g, key, imgs)
-                return self.send({"ok": True, "key": key, "copied": n})
+                pname = cfg.people[key]["name"]
+                return self.send({"ok": True, "key": key, "name": pname, "copied": n})
             if path.startswith("/api/run/"):
                 name = path[9:]
                 if name not in UI_RUNNABLE + ["doctor", "models", "notify", "reel"]:
@@ -2384,6 +2435,9 @@ function vcard(r,segs){const th=thumbOf(r),d=dateOf(r);
  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(r.person)} @ ${r.best_at}')">`:''}
  <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen${d?' · '+d:''}<br><span class="mut">${esc(r.file)}</span>
  ${segs?`<div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=12?'hidden':''} onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>12?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-12} more</span>`:''}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
+// people always listed by name (not the order they were added), wherever names appear
+const byPerson=(a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true});
+async function getStatus(){const st=await (await fetch('/api/status')).json();st.people.sort(byPerson);return st}
 // ---- sorting and filtering, the same everywhere; choices are remembered in this browser
 const pref=(k,d)=>{try{return localStorage.getItem('ff.'+k)??d}catch(e){return d}};
 const setPref=(k,v)=>{try{localStorage.setItem('ff.'+k,v)}catch(e){}};
@@ -2417,30 +2471,51 @@ const rematch=msg=>`<span class="mut">${msg}</span> <button class="go" onclick="
 
 // ---------------------------------------------------------------- People: everyone
 async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]=await Promise.all([csv('summary'),csv('others')]);
- let h='<div class="grid">'+S.people.map(p=>{const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
+ const st={};for(const r of sum){const x=st[r.person]??={v:0,t:0};x.v++;x.t+= +r.seconds_on_screen}
+ const last=n=>{const w=n.trim().split(/\s+/);return (w.length>1?w[w.length-1]+' ':'')+n};
+ const how=pref('pp.sort','first'),order={first:byPerson,last:(a,b)=>last(a.name).localeCompare(last(b.name),undefined,{sensitivity:'base'}),
+  time:(a,b)=>((st[b.name]||{}).t||0)-((st[a.name]||{}).t||0)||byPerson(a,b),videos:(a,b)=>((st[b.name]||{}).v||0)-((st[a.name]||{}).v||0)||byPerson(a,b)}[how]||byPerson;
+ let h=`<div class="card bar2"><b>People</b><select id="pps2">${[['first','A–Z by first name'],['last','A–Z by last name'],['time','Most screen time'],['videos','In the most videos']].map(([k,v])=>`<option value="${k}" ${how===k?'selected':''}>${v}</option>`).join('')}</select>
+  <span class="mut">${S.people.length} people</span></div>`;
+ h+='<div class="grid">'+S.people.slice().sort(order).map(p=>{const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
   return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b><br>
   <span class="mut">${mine.length} videos · ${fmt(t)} on screen</span></div></div>`}).join('')+
   `<div class="card"><b>Add a person</b><div class="bar2" style="margin-top:8px"><input id="np" placeholder="Name, e.g. Tom" onkeydown="if(event.key==='Enter')addPerson()"><button class="go" onclick="addPerson()">Add</button></div></div></div>`;
- h+=`<h2 style="margin:22px 0 6px">Who else is in here?</h2><p class="mut" style="margin-top:0">Faces that turn up in several videos but don't match anyone yet, most frequent first.
-  Name them to start finding them, or add them to someone you already have (great for Dad in footage older than his photos).</p>`;
- if(!oth.length)h+=`<div class="card">${S.others?'Nobody new turned up. ':''}<button class="go" onclick="run('others')">Look for other faces</button> <span class="mut">takes a few minutes; see Home for progress</span></div>`;
- else h+='<div class="grid">'+oth.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';');
-  return `<div class="card" id="og${g.group}"><div class="faces">${ims.map((im,i)=>{const [f,t]=(ex[i]||'').split(/@(?=[\d.]+$)/);
-   return `<img loading="lazy" src="/out/others/${encodeURIComponent(im)}" title="play" style="cursor:pointer" onclick="play('${esc(q1(f))}',${(+t||0)},'${esc(f)}')">`}).join('')}</div>
-   <span class="mut">in ${g.videos} videos</span>
-   <div class="bar2" style="margin-top:8px"><select onchange="this.nextElementSibling.style.display=this.value?'none':''"><option value="">New person…</option>${S.people.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select>
-   <input placeholder="Their name" style="width:130px"><button class="go" onclick="nameGroup(${g.group})">Save</button>
-   <button class="go" style="background:var(--mut)" onclick="ignoreGroup(${g.group})">Ignore</button></div></div>`}).join('')+'</div>'+
-   `<p><button class="go" onclick="run('others')">Look again</button></p>`;
- $('#people').innerHTML=h}
+ h+=`<h2 style="margin:22px 0 6px">Faces to name</h2><p class="mut" style="margin-top:0">Faces that don't match anyone yet, video by video —
+  the one you processed last comes first. Type a name: an existing one adds the face to that person, a new one creates them.
+  (Adding a face to someone you already have is how you find Dad in footage older than his photos.)</p><div id="otherz"></div>`;
+ $('#people').innerHTML=h;$('#pps2').onchange=e=>{setPref('pp.sort',e.target.value);loadPeople()};drawOthers(oth)}
+async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
+ if(!oth.length){box.innerHTML=`<div class="card">No unnamed faces right now. Process a video in <a href="#library">Library</a> and its faces show up here.
+  <button class="go" style="background:var(--mut)" onclick="run('others')">Look across all processed videos</button></div>`;return}
+ const per={};for(const g of oth)for(const f of g.files.split(';').filter(Boolean))(per[f]??=[]).push(g);
+ const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
+ let cur=pref('o.video','');if(cur&&cur!=='*'&&!per[cur])cur='';cur=cur||vids[0];
+ box.innerHTML=`<div class="card bar2"><select id="ov">${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${per[f].length} to name · processed ${ago(procT(f))}</option>`).join('')}
+  <option value="*" ${cur==='*'?'selected':''}>All videos (most frequent faces first)</option></select>
+  <span class="mut">${oth.length} faces to name across ${vids.length} video${vids.length>1?'s':''}</span></div>
+  <datalist id="pnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="ogrid"></div>`;
+ const draw=()=>{const v=$('#ov').value,list=(v==='*'?oth.slice().sort((a,b)=>b.videos-a.videos||b.faces-a.faces):per[v].slice().sort((a,b)=>b.faces-a.faces));
+  $('#ogrid').innerHTML=list.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';');
+   return `<div class="card" id="og${g.group}" data-g="${g.group}"><div class="faces">${ims.map((im,i)=>{const [f,t]=(ex[i]||'').split(/@(?=[\d.]+$)/);
+    return `<img loading="lazy" src="/out/others/${encodeURIComponent(im)}" title="play this moment" style="cursor:pointer" onclick="play('${esc(q1(f))}',${(+t||0)},'${esc(f)}')">`}).join('')}</div>
+    <span class="mut">seen ${g.faces} times${+g.videos>1?` in ${g.videos} videos`:''}</span>
+    <div class="bar2" style="margin-top:8px"><input list="pnames" placeholder="Who is this?" style="flex:1;min-width:140px" onkeydown="if(event.key==='Enter')nameGroup('${g.group}')">
+    <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not someone to track (a stranger, a poster...)" onclick="ignoreGroup('${g.group}')">Ignore</button></div></div>`}).join('')};
+ $('#ov').onchange=()=>{setPref('o.video',$('#ov').value);draw()};draw()}
+
 async function addPerson(){const n=$('#np').value.trim();if(!n)return;const j=await post('/api/person',{name:n});if(j.ok){cache={};await refresh();show('people/'+j.key)}}
-async function nameGroup(g){const c=$('#og'+g),key=c.querySelector('select').value,name=c.querySelector('input').value.trim();
- if(!key&&!name)return alert('Type their name, or pick someone from the list.');
+async function nameGroup(g){const c=$('#og'+g),name=c.querySelector('input').value.trim();
+ if(!name)return c.querySelector('input').focus();
  const images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
- const j=await post(`/api/others/${g}/name`,key?{key,images}:{name,images});
+ const j=await post(`/api/others/${g}/name`,{name,images});
  if(!j.ok){cache={};return loadPeople()}
- if(j.ok){c.innerHTML=`<b>Added ${j.copied} photos.</b><br>`+rematch('Re-match to start finding them.');cache.summary=undefined;S=await (await fetch('/api/status')).json()}}
-async function ignoreGroup(g){if((await post(`/api/others/${g}/ignore`)).ok)$('#og'+g).remove()}
+ // keep the card where it is (nothing reshuffles); just mark it done
+ c.innerHTML=`<div class="faces">${c.querySelector('.faces').innerHTML}</div><b>✓ Added to ${esc(j.name||name)}</b> <span class="mut">(${j.copied} faces)</span>`;c.style.opacity=.7;
+ S=await getStatus();$('#pnames').innerHTML=S.people.map(p=>`<option value="${esc(p.name)}">`).join('');
+ rematchSoon()}
+async function ignoreGroup(g){const c=$('#og'+g),images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
+ if((await post(`/api/others/${g}/ignore`,{images})).ok){c.innerHTML='<span class="mut">Ignored.</span>';c.style.opacity=.5}}
 
 // ---------------------------------------------------------------- People: one person
 async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();
@@ -2500,9 +2575,9 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
 }
 async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
- if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await (await fetch('/api/status')).json();cache={};loadPerson(key);run('match')}}
+ if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await getStatus();cache={};loadPerson(key);run('match')}}
 async function removeP(key){const p=S.people.find(x=>x.key===key);
- if(confirm(`Remove ${p.name}? Their photos stay in ${p.refs_dir}, so you can add them back later.`)&&(await post(`/api/person/${key}/remove`)).ok){S=await (await fetch('/api/status')).json();cache={};run('match');show('people')}}
+ if(confirm(`Remove ${p.name}? Their photos stay in ${p.refs_dir}, so you can add them back later.`)&&(await post(`/api/person/${key}/remove`)).ok){S=await getStatus();cache={};run('match');show('people')}}
 async function undoC(file,seconds,person,btn){if((await post('/api/uncorrect',{file,seconds,person})).ok){btn.closest('tr').remove();cache.corrections=undefined}}
 async function setAside(key,photo,btn){if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){btn.parentElement.remove()}}
 
@@ -2611,7 +2686,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
   if(i.type==='number'){if(v==='')return;v=+v;if(isNaN(v))return}
   const j=await post('/api/setting',{section:i.dataset.s||null,key:i.dataset.k,value:v});
   const m=i.parentElement.querySelector('.saved');m.textContent=j.ok?' saved ✓':'';
-  if(j.ok){S=await (await fetch('/api/status')).json();if(i.dataset.k==='videos'){await loadSettings();const m2=$('#settings input[data-k=videos]').parentElement.querySelector('.saved');m2.textContent=' saved ✓ — '+(S.videos?S.videos+' videos found':'no videos found there')}}})}
+  if(j.ok){S=await getStatus();if(i.dataset.k==='videos'){await loadSettings();const m2=$('#settings input[data-k=videos]').parentElement.querySelector('.saved');m2.textContent=' saved ✓ — '+(S.videos?S.videos+' videos found':'no videos found there')}}})}
 async function jobHere(name,opts){const r=await run(name,opts);if(!r.ok)return;const o=$('#jobout');o.hidden=false;o.textContent='…';
  o.scrollIntoView({block:'nearest'});
  const tick=async()=>{o.textContent=await (await fetch('/api/log/'+name)).text()||'…';o.scrollTop=1e9;
@@ -2693,13 +2768,14 @@ function homeSkeleton(){if($('#hjobs'))return;
   <p class="mut">Jobs keep going even if you close this page, and are safe to stop and restart — finished videos are kept.</p>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p></details>`}
 async function refresh(){
- const was=S.jobs||{};S=await (await fetch('/api/status')).json();
+ const was=S.jobs||{};S=await getStatus();
  // a job just finished: its results are new, so forget what this page had loaded
  if(Object.keys(S.jobs).some(k=>was[k]&&was[k].running&&!S.jobs[k].running)){cache={};
   if(typeof rematchWanted!=='undefined'&&rematchWanted&&!(S.jobs.match&&S.jobs.match.running)){rematchWanted=false;post('/api/run/match',{})}
   const t=location.hash.slice(1);
   if(was.match&&was.match.running&&!S.jobs.match.running&&$('#player').style.display==='flex')$('#pmsg').textContent='Updated. Your corrections are in effect everywhere.';
-  if(/^(people|videos|search)/.test(t)){if($('#player').style.display==='flex')needRedraw=true;else show(t,true)}}
+  const typing=[...document.querySelectorAll('#people input')].some(i=>i.value||i===document.activeElement);
+  if(/^(people|videos|search)/.test(t)){if($('#player').style.display==='flex'||(t.startsWith('people')&&typing))needRedraw=true;else show(t,true)}}
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
  homeSkeleton();
  const setH=(el,h)=>{if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}};   // only touch what changed: no jumping
