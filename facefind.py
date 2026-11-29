@@ -898,13 +898,17 @@ def cmd_others(cfg, a):
         if len(R):
             keep = (E @ R.T).max(1) < lo - 0.03    # clearly not anyone we know
             idx, E = idx[keep], E[keep]
+        if not len(idx):
+            continue
         if len(idx) > per_video:                    # spread across the video
             pick = np.linspace(0, len(idx) - 1, per_video).astype(int)
             idx, E = idx[pick], E[pick]
         F.append(E)
         META += [(r, float(d["t"][i]), d["box"][i].tolist(), d["frame_wh"].tolist()) for i in idx]
     if not F:
-        sys.exit("No unmatched faces yet. Run scan first (and match, if you've added people).")
+        write_csv(cfg.out / "others.csv", ["group", "videos", "faces", "images", "examples"], [])
+        print("No unmatched faces: everyone found so far is someone you've named.")
+        return
     F = np.concatenate(F)
     print(f"  {len(F)} faces. Grouping...")
     same = 0.42   # SFace: same person is usually above ~0.36
