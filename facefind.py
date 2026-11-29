@@ -616,8 +616,16 @@ def choose_ref_faces(cands, agree):
     photos, so group shots are safe: in a photo of Dad holding a baby, the
     baby's face won't agree with the rest of Dad's folder, but his will.
     Returns [(chosen_index, agreement or None, ok)] per photo.
+
+    "Agrees" means: looks like its closest few photos, not the average of all of them.
+    A person photographed from 0 to 26 years old has baby pictures that look like
+    the other baby pictures and nothing like the adult ones; they must not be thrown out.
     """
     n = len(cands)
+
+    def agreement(others, e):   # mean of the best few matches among the other photos
+        sims = np.sort(others @ e)[::-1]
+        return float(sims[:min(3, len(sims))].mean())
     pick = [max(range(len(c)), key=lambda k: c[k][2]) for c in cands]   # start: largest face
     if n < 3:   # too few photos to vote; trust the largest face
         return [(k, None, True) for k in pick]
@@ -626,14 +634,14 @@ def choose_ref_faces(cands, agree):
         new = []
         for i, c in enumerate(cands):
             others = np.delete(chosen, i, axis=0)
-            new.append(int(np.argmax([np.median(others @ e) for e, _, _ in c])))
+            new.append(int(np.argmax([agreement(others, e) for e, _, _ in c])))
         if new == pick:
             break
         pick = new
     chosen = np.stack([cands[i][pick[i]][0] for i in range(n)])
     out = []
     for i in range(n):
-        s = float(np.median(np.delete(chosen, i, axis=0) @ chosen[i]))
+        s = agreement(np.delete(chosen, i, axis=0), chosen[i])
         out.append((pick[i], s, s >= agree))
     if sum(o[2] for o in out) < 2:   # nothing agrees: don't throw the whole folder away
         out = [(k, s, True) for k, s, _ in out]
