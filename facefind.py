@@ -2358,7 +2358,7 @@ const fmt=t=>{t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60)
 const rematch=msg=>`<span class="mut">${msg}</span> <button class="go" onclick="run('match');this.disabled=true;this.textContent='Re-matching… (see Home)'">Re-match now</button>`;
 
 // ---------------------------------------------------------------- People: everyone
-async function loadPeople(){const [sum,oth]=await Promise.all([csv('summary'),csv('others')]);
+async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]=await Promise.all([csv('summary'),csv('others')]);
  let h='<div class="grid">'+S.people.map(p=>{const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
   return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b><br>
   <span class="mut">${mine.length} videos · ${fmt(t)} on screen</span></div></div>`}).join('')+
@@ -2602,7 +2602,10 @@ function homeSkeleton(){if($('#hjobs'))return;
   <p class="mut">Jobs keep going even if you close this page, and are safe to stop and restart — finished videos are kept.</p>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p></details>`}
 async function refresh(){
- S=await (await fetch('/api/status')).json();
+ const was=S.jobs||{};S=await (await fetch('/api/status')).json();
+ // a job just finished: its results are new, so forget what this page had loaded
+ if(Object.keys(S.jobs).some(k=>was[k]&&was[k].running&&!S.jobs[k].running)){cache={};
+  const t=location.hash.slice(1);if(t.startsWith('people'))show(t)}
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
  homeSkeleton();
  const setH=(el,h)=>{if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}};   // only touch what changed: no jumping
@@ -2633,9 +2636,10 @@ async function refresh(){
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  if(!$('#vp').options.length)$('#vp').innerHTML=opts;
  if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
- $('#reels').innerHTML=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video.</p>`+
+ {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video.</p>`+
   S.people.map(p=>`<button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
   S.reels.map(r=>`<div class="card"><b>${esc(r)}</b><video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}"></video></div>`).join('');
+ if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}}
 }
 async function loadVideos(){const rows=await csv('summary');
  const draw=page=>{const p=$('#vp').value,q=$('#vq').value.toLowerCase(),per=24;
@@ -2700,7 +2704,7 @@ async function loadSearch(){const rows=await csv('index');
 $('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch()}};
 $('#sm').onchange=loadSearch;
 $('#sq').oninput=loadSearch;
-const ready=refresh();setInterval(()=>{if((location.hash.slice(1)==='home'||!location.hash)&&!busyReading())refresh()},5000);
+const ready=refresh();setInterval(()=>{if(!busyReading())refresh()},5000);
 window.onhashchange=()=>show(location.hash.slice(1)||'home');
 ready.then(()=>show(location.hash.slice(1)||'home'));
 </script></body></html>"""
