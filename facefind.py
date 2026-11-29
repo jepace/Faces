@@ -1345,15 +1345,16 @@ def cmd_doctor(cfg, a):
         say(True, f"can write results to {cfg.out}")
     except OSError as e:
         say(False, f"can write results to {cfg.out}", str(e))
+    print("\n  (the rest is optional)")
     for p in cfg.people.values():
         n = sum(1 for f in p["refs"].glob("*") if f.suffix.lower() in IMAGE_EXTS) \
             if p["refs"].is_dir() else 0
         say(n >= 3, f"{p['name']}: {n} reference photos",
-            f"put 10-20 photos of {p['name']} in {p['refs']}")
+            f"optional: name their face from a video (People tab), or add photos to {p['refs']}",
+            optional=True)
     exe = cfg.tr.get("whisper", "whisper-cli")
     w = bool(shutil.which(exe) or Path(exe).exists())
     m = bool(cfg.tr.get("model")) and Path(cfg.tr["model"]).exists()
-    print("\n  (transcripts are optional)")
     say(w, f"whisper.cpp ({exe})", "install whisper.cpp, or set [transcribe] whisper = full path",
         optional=True)
     say(m, "whisper model", "python3 facefind.py models --whisper", optional=True)
