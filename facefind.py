@@ -2322,11 +2322,14 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .form{display:grid;grid-template-columns:minmax(180px,1fr) 2fr;gap:10px 16px;margin-top:10px;align-items:start}.form label{display:flex;flex-direction:column}.saved{color:var(--acc);font-size:13px}
 @media (max-width:640px){.form{grid-template-columns:1fr}}
 pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
-#player{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
+#player{position:fixed;inset:0;background:#000e;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
 #player div{max-width:960px;width:100%}#player video{width:100%;max-height:80vh;background:#000}
-#player p{color:#fff;margin:6px 0}#player>div{max-height:100vh;overflow:auto}#player video{max-height:65vh}
+#player p{color:#fff;margin:6px 0}#player>div{max-height:100vh;overflow:auto;background:#181818;padding:12px 14px;border-radius:12px}#player video{max-height:65vh}
 .pctl{color:#fff;margin:6px 0;display:flex;gap:6px;flex-wrap:wrap;align-items:center}.pctl button{background:#ffffff22;color:#fff;border:1px solid #fff5;border-radius:8px;padding:5px 10px;cursor:pointer}
-.pctl button:hover{background:#ffffff44}.pctl select{padding:4px 6px}.pctl .chips span{color:#fff;border-color:#fff5}.mut2{color:#bbb}
+.pctl button:hover{background:#ffffff44}
+.fixp{display:flex;flex-direction:column;gap:4px;width:100%}.prow{display:grid;grid-template-columns:14px minmax(120px,180px) auto auto 1fr;gap:8px;align-items:center;padding:3px 6px;border-radius:8px;min-height:34px}
+.prow .dot{width:10px;height:10px;border-radius:50%;background:#ffffff33}.prow.now{background:#ffffff1a}.prow.now .dot{background:#6cc1ae}
+.prow select{max-width:180px}#pmsg{min-height:1.4em}.pctl select{padding:4px 6px}.pctl .chips span{color:#fff;border-color:#fff5}.mut2{color:#bbb}
 .tl{display:flex;align-items:flex-end;gap:2px;height:110px;margin-top:10px}.tl div{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;cursor:pointer;min-width:6px}
 .tl i{display:block;background:var(--acc);border-radius:3px 3px 0 0}.tl div:hover i{opacity:.7}.tl span{font-size:11px;color:var(--mut);text-align:center;height:16px;overflow:visible;white-space:nowrap}
 .drop{border:2px dashed var(--line);border-radius:12px;padding:18px;text-align:center;margin:10px 0;color:var(--mut)}.drop.over{border-color:var(--acc);color:var(--acc)}
@@ -2362,11 +2365,11 @@ const T={home:'Home',people:'People',library:'Library',videos:'Videos',search:'S
 let S={},cache={};
 $('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
 $('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
-function show(h){const [t,arg]=h.split('/');if(!T[t])return show('home');
+function show(h,keep){const [t,arg]=h.split('/');if(!T[t])return show('home');
  document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));
  if(location.hash.slice(1)!==h)location.hash=h;
  if(t==='people')arg?loadPerson(decodeURIComponent(arg)):loadPeople();
- if(t==='videos')loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='settings')loadSettings();window.scrollTo(0,0)}
+ if(t==='videos')loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='settings')loadSettings();if(!keep)window.scrollTo(0,0)}
 // ---- paging: render(page) draws a page; pager() draws Prev / Page x of y / Next
 function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.innerHTML='';return}
  el.className='pager';el.innerHTML=`<button ${page<=1?'disabled':''}>‹ Prev</button><span class="mut">Page ${page} of ${n}</span><button ${page>=n?'disabled':''}>Next ›</button>`;
@@ -2634,22 +2637,40 @@ async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};
  const I=S.interval||2,seg=await csv('segments');
  PL.apps=seg.filter(g=>g.file===file).map(g=>({who:g.person,s:secs(g.start),e:secs(g.end)+I})).sort((a,b)=>a.s-b.s);
  $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');
- v.ontimeupdate=fixbar;fixbar()}
+ v.ontimeupdate=fixbar;buildFix()}
 async function showFail(file,code,label,me){const info=(await (await fetch('/api/probe/'+enc(file))).json()).info;
  $('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
  clog({video_error:code,file,info,msg:me&&me.message})}
 function seek(t){const v=$('#pv');v.currentTime=Math.max(0,t-1);v.play()}
 function step(d){const c=$('#pv').currentTime,a=d>0?PL.apps.find(a=>a.s>c+1.5):[...PL.apps].reverse().find(a=>a.s<c-1.5);if(a)seek(a.s)}
+// The correction panel: one row per person in this video, built once per video so nothing moves.
+// A row lights up while that person is on screen; its buttons are always in the same place.
+function buildFix(){const seen=[];for(const a of PL.apps)if(!seen.includes(a.who))seen.push(a.who);
+ const ppl=seen.map(n=>S.people.find(p=>p.name===n)).filter(Boolean);
+ $('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b>${esc(p.name)}</b>
+   <button onclick="fix('${p.key}','yes')">✓ That's ${esc(p.name)}</button><button onclick="fix('${p.key}','no')">✗ Not ${esc(p.name)}</button><span class="pst mut2"></span></div>`).join('')}
+  <div class="prow"><span class="dot" style="visibility:hidden"></span><b>Someone missed?</b><select id="pfs">${S.people.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select>
+   <button onclick="fix($('#pfs').value,'yes')">✓ is here</button></div></div>
+  <p class="mut2" style="margin:4px 0 0">Pause on the face, then click. ✓/✗ apply to the moment shown on the video.</p>`;fixbar()}
 function fixbar(){const c=$('#pv').currentTime||0;
- const here=S.people.filter(p=>PL.apps.some(a=>a.who===p.name&&c>=a.s-1&&c<=a.e+1));
- const k=here.map(p=>p.key).join();if(k===PL.here)return;PL.here=k;
- $('#pfix').innerHTML=(here.length?here.map(p=>`<span>${esc(p.name)} here?</span><button onclick="fix('${p.key}','yes')">✓ yes</button><button onclick="fix('${p.key}','no')">✗ not ${esc(p.name)}</button>`).join(' '):'<span class="mut2">Nobody matched right now.</span>')+
-  ` <span style="margin-left:12px">Someone missed?</span><select id="pfs">${S.people.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select><button onclick="fix($('#pfs').value,'yes')">✓ is here</button>`}
-async function fix(key,verdict){const v=$('#pv');v.pause();
- const j=await post('/api/correct',{file:PL.file,t:v.currentTime,person:key,verdict});
- if(j.ok)$('#pmsg').innerHTML=`Saved (${verdict==='yes'?'✓':'✗'} ${esc(S.people.find(p=>p.key===key).name)} at ${hms(v.currentTime)}). It's used next time faces are matched. `+
-  `<button onclick="run('match');this.disabled=true;this.textContent='Re-matching…'">Re-match now</button>`}
-function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none';$('#pmsg').innerHTML=''}
+ for(const r of document.querySelectorAll('#pfix .prow[data-k]')){const p=S.people.find(x=>x.key===r.dataset.k);
+  r.classList.toggle('now',!!p&&PL.apps.some(a=>a.who===p.name&&c>=a.s-1&&c<=a.e+1))}}
+let rematchTimer=null,rematchWanted=false,needRedraw=false;
+function rematchSoon(){clearTimeout(rematchTimer);rematchTimer=setTimeout(async()=>{rematchWanted=true;
+ const st=await (await fetch('/api/status')).json();if(st.jobs.match&&st.jobs.match.running)return;   // it reruns when that one ends
+ rematchWanted=false;await post('/api/run/match',{});setTimeout(refresh,800)},4000)}
+async function fix(key,verdict){const v=$('#pv'),t=v.currentTime;v.pause();const p=S.people.find(x=>x.key===key);
+ const j=await post('/api/correct',{file:PL.file,t,person:key,verdict});if(!j.ok)return;
+ if(verdict==='no'){   // take it off the list right away; the re-match makes it permanent
+  PL.apps=PL.apps.filter(a=>!(a.who===p.name&&t>=a.s-1&&t<=a.e+1));
+  $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');fixbar()}
+ const row=document.querySelector(`#pfix .prow[data-k="${key}"] .pst`);
+ const msg=`${verdict==='yes'?'✓':'✗'} saved at ${hms(t)} — updating everywhere in a moment`;
+ if(row)row.textContent=msg;else $('#pmsg').textContent=`${msg} (${p.name})`;
+ rematchSoon()}
+function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none';$('#pmsg').innerHTML='';
+ const t=location.hash.slice(1);if(needRedraw&&/^(people|videos|search)/.test(t)){const y=scrollY;show(t,true);setTimeout(()=>scrollTo(0,y),300)}
+ needRedraw=false}   // show updates that arrived while watching, without losing your place
 document.addEventListener('keydown',e=>{if($('#player').style.display!=='flex'||e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;
  if(e.key==='n'||e.key==='ArrowDown'){step(1);e.preventDefault()}if(e.key==='p'||e.key==='ArrowUp'){step(-1);e.preventDefault()}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeP()});
@@ -2675,7 +2696,10 @@ async function refresh(){
  const was=S.jobs||{};S=await (await fetch('/api/status')).json();
  // a job just finished: its results are new, so forget what this page had loaded
  if(Object.keys(S.jobs).some(k=>was[k]&&was[k].running&&!S.jobs[k].running)){cache={};
-  const t=location.hash.slice(1);if(t.startsWith('people'))show(t)}
+  if(typeof rematchWanted!=='undefined'&&rematchWanted&&!(S.jobs.match&&S.jobs.match.running)){rematchWanted=false;post('/api/run/match',{})}
+  const t=location.hash.slice(1);
+  if(was.match&&was.match.running&&!S.jobs.match.running&&$('#player').style.display==='flex')$('#pmsg').textContent='Updated. Your corrections are in effect everywhere.';
+  if(/^(people|videos|search)/.test(t)){if($('#player').style.display==='flex')needRedraw=true;else show(t,true)}}
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
  homeSkeleton();
  const setH=(el,h)=>{if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}};   // only touch what changed: no jumping

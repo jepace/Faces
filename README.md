@@ -77,12 +77,14 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
 ### The player: fixing mistakes as you watch
 - **Subtitles**: the transcript shows as subtitles once `transcribe` has run.
 - **◀ Previous / Next ▶** (keys `p` / `n`) jump between appearances. The buttons beside them go straight to each one.
-- **"Dad here? ✓ yes / ✗ not Dad"** appears whenever someone is matched on screen. If a face was
-  missed, use **"Someone missed? [Dad] ✓ is here"**. Pause on the face before you click.
+- **Under the video, there's a row for each person in it**, always in the same place. A row lights up while that person is
+  on screen. Pause on a face and click **✓ That's Dad** or **✗ Not Dad**. If a face was missed, use
+  **Someone missed? [Dad] ✓ is here**.
+- **Corrections stick by themselves.** A ✗ takes the clip off the list immediately. A few seconds after
+  your last click, faces are re-matched in the background, and every list is updated.
   - ✓ makes that exact face a reference for that person.
   - ✗ tells the matcher that face is *not* them, and faces that look like it get dropped too.
-  - Each click is saved to `out/corrections.csv`, a spreadsheet you can review or edit.
-    Corrections take effect on the next **Re-match**.
+  - Each click is saved to `out/corrections.csv`, a spreadsheet you can review or edit (and undo on the person's page).
 
 Any video plays in the page. Browsers only handle a few formats (H.264 in mp4/mov, or WebM), so anything
 else is converted once on Tigger into `out/playable/`: DV tapes, MPEG-2, old digital-camera clips with mu-law
