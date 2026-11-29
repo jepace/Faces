@@ -1083,19 +1083,36 @@ def cmd_others(cfg, a):
           "or copy a group's images into refs/<person>/ yourself.")
 
 
-def name_group(cfg, group, key):
-    """Copy a group's example faces into refs/<key>/ (used by the web page)."""
-    rows = list(csv.DictReader(open(cfg.out / "others.csv", encoding="utf-8")))
-    row = next(r for r in rows if r["group"] == str(group))
+def drop_group_row(cfg, images):
+    """Remove a group from others.csv once it's been named or ignored."""
+    oc = cfg.out / "others.csv"
+    if not oc.exists():
+        return
+    rows = list(csv.DictReader(open(oc, encoding="utf-8")))
+    keep = [r for r in rows if not set(filter(None, r["images"].split(";"))) & set(images)]
+    write_csv(oc, ["group", "videos", "faces", "images", "examples"],
+              [[r[k] for k in ("group", "videos", "faces", "images", "examples")] for r in keep])
+
+
+def name_group(cfg, group, key, images=None):
+    """Copy a group's example faces into refs/<key>/. `images` are the files the page showed,
+    so this still works if the groups were found again (and renumbered) since it loaded."""
+    if not images:
+        rows = list(csv.DictReader(open(cfg.out / "others.csv", encoding="utf-8")))
+        row = next((r for r in rows if r["group"] == str(group)), None)
+        images = row["images"].split(";") if row else []
+    images = [Path(i).name for i in images if i]
+    srcs = [cfg.out / "others" / i for i in images if (cfg.out / "others" / i).exists()]
+    if not srcs:
+        raise ValueError("Those faces were updated since the page loaded. Here are the new ones; "
+                         "please pick again.")
     dest = cfg.people[key]["refs"]
     dest.mkdir(parents=True, exist_ok=True)
-    n = 0
-    for im in filter(None, row["images"].split(";")):
-        src = cfg.out / "others" / im
-        if src.exists():
-            shutil.copyfile(src, dest / f"from_video_{time.strftime('%Y%m%d%H%M%S')}_{im}")
-            n += 1
-    return n
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    for src in srcs:
+        shutil.copyfile(src, dest / f"from_video_{stamp}_{src.name}")
+    drop_group_row(cfg, images)
+    return len(srcs)
 
 
 def ignore_group(cfg, group):
@@ -2171,9 +2188,13 @@ def cmd_ui(cfg, a):
                     ignore_group(cfg, g)
                     return self.send({"ok": True})
                 j = json.loads(self.body())
+                imgs = j.get("images") or []
+                if not any((cfg.out / "others" / Path(i).name).exists() for i in imgs) and imgs:
+                    raise ValueError("Those faces were updated since the page loaded. Here are the new "
+                                     "ones; please pick again.")
                 key = j.get("key") or config_add_person(cfg.path, j["name"].strip()[:60])
                 reload()
-                n = name_group(cfg, g, key)
+                n = name_group(cfg, g, key, imgs)
                 return self.send({"ok": True, "key": key, "copied": n})
             if path.startswith("/api/run/"):
                 name = path[9:]
@@ -2378,7 +2399,9 @@ async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]
 async function addPerson(){const n=$('#np').value.trim();if(!n)return;const j=await post('/api/person',{name:n});if(j.ok){cache={};await refresh();show('people/'+j.key)}}
 async function nameGroup(g){const c=$('#og'+g),key=c.querySelector('select').value,name=c.querySelector('input').value.trim();
  if(!key&&!name)return alert('Type their name, or pick someone from the list.');
- const j=await post(`/api/others/${g}/name`,key?{key}:{name});
+ const images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
+ const j=await post(`/api/others/${g}/name`,key?{key,images}:{name,images});
+ if(!j.ok){cache={};return loadPeople()}
  if(j.ok){c.innerHTML=`<b>Added ${j.copied} photos.</b><br>`+rematch('Re-match to start finding them.');cache.summary=undefined;S=await (await fetch('/api/status')).json()}}
 async function ignoreGroup(g){if((await post(`/api/others/${g}/ignore`)).ok)$('#og'+g).remove()}
 
