@@ -220,7 +220,7 @@ pkg install whisper.cpp || (cd /usr/ports/audio/whisper.cpp && make install clea
 **FreeBSD: OpenCV that can read the models.** The `py312-opencv-python-headless` package is built
 without Protobuf, so it can't load the face models (`doctor` says so). Use one built with it:
 ```sh
-pkg info -l opencv | grep -i cv2        # does the main opencv package include Python bindings?
+pkg rquery '%Ok=%Ov' opencv             # the repo package's build options: is PYTHON=on?
 #   yes -> pkg delete py312-opencv-python-headless && pkg install opencv
 #   no  -> build it from ports (about an hour), with PYTHON (and PROTOBUF, if listed) ticked:
 cd /usr/ports/graphics/opencv && make config && make install clean
