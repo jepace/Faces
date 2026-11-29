@@ -47,6 +47,7 @@ try:
     import numpy as np
     import os as _os
     _os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")   # hide harmless backend warnings
+    _os.environ.setdefault("OPENCV_OPENCL_DEVICE", "disabled")   # not used; its threads can block exit
     import cv2
 except ImportError as _e:
     sys.exit(f"facefind needs OpenCV and numpy ({_e}).\n"
@@ -975,14 +976,16 @@ def cmd_others(cfg, a):
             refs[k] = np.concatenate([refs[k], e]) if k in refs else e
     R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
     lo = min([p["threshold"] for p in cfg.people.values()] or [cfg.threshold])
-    # a whole library: a sample per video is plenty. Picked videos: use every face.
-    per_video, min_px = (30 if not cfg.only else 2000), max(cfg.min_face, 48)
-    min_faces = 4 if not cfg.only else 3
+    # a big library: a sample per video is plenty. Picked or few videos: use every face.
+    n_scanned = sum(1 for _ in cfg.faces_dir.rglob("*.npz"))
+    few = bool(cfg.only) or n_scanned < 20
+    per_video, min_px = (2000 if few else max(30, 20000 // max(n_scanned, 1))), max(cfg.min_face, 48)
+    min_faces = 3 if few else 4
     F, META = [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
     scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])]
     print(f"\nCollecting unmatched faces from {len(scanned)} video{'s' if len(scanned) != 1 else ''}...")
-    min_v = a.min_videos if a.min_videos is not None else (1 if cfg.only else 3)
+    min_v = a.min_videos if a.min_videos is not None else (1 if few else 3)
     for npz in scanned:
         r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
         d = np.load(npz)
@@ -1047,6 +1050,10 @@ def cmd_others(cfg, a):
         print(f"  Nobody turned up often enough to group ({len(F)} clear faces, {len(C)} different-looking).\n"
               f"  Small, blurry or side-on faces are skipped. Try more videos, or name people from photos.")
     odir = cfg.out / "others"
+    if not groups and (cfg.out / "others.csv").exists() and \
+            len((cfg.out / "others.csv").read_text(encoding="utf-8").splitlines()) > 1:
+        print("  (Keeping the faces found last time; they're still on the People tab.)")
+        return
     for f in odir.glob("g*.jpg"):
         f.unlink()
     rows, cents_out = [], []
@@ -2873,4 +2880,23 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Some OpenCV builds (FreeBSD's, with OpenCL/Vulkan) leave threads behind that keep the process
+    # alive after it's done, so the page shows "running" forever. Finish, flush, and really exit.
+    code = 0
+    try:
+        main()
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            print(e.code, file=sys.stderr)
+            code = 1
+        else:
+            code = e.code or 0
+    except KeyboardInterrupt:
+        code = 130
+    finally:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except Exception:
+            pass
+    os._exit(code)
