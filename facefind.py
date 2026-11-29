@@ -642,6 +642,7 @@ def choose_ref_faces(cands, agree):
 
 def load_refs(cfg, quiet=False):
     ensure_models(cfg)
+    det_loose, _ = load_models(cfg.models, 0.5)
     if quiet:
         cfg = type("C", (), {**cfg.__dict__, "people": {k: p for k, p in cfg.people.items()
                                                         if p["refs"].is_dir() and any(p["refs"].iterdir())}})()
@@ -657,6 +658,11 @@ def load_refs(cfg, quiet=False):
                 continue
             img = read_image(f)
             faces = list(detect(det, img)) if img is not None else []
+            if not faces and img is not None:
+                # face crops saved from video frames are small and soft: enlarge, look less strictly
+                k = max(1.0, 640 / max(img.shape[:2]))
+                img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else img
+                faces = list(detect(det_loose, img))
             big = [x for x in faces if min(x[2], x[3]) >= 40]   # ignore tiny background faces
             faces = big or faces
             if not faces:
@@ -2614,10 +2620,11 @@ const JOB={process:'Processing picked videos',others:'Finding faces to name',doc
 const NEXT={process:['Name the faces it found','people'],others:['Name the faces it found','people'],match:['See who was found','people'],
  scan:['Process them to find faces','library'],run:['See who was found','people'],reel:['Watch it','reels'],doctor:['Settings','settings'],models:['Settings','settings']};
 function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim());
- const prog=[...L].reverse().find(l=>/^\[\d+\/\d+\]/.test(l)),step=[...L].reverse().find(l=>/^== \d\/\d/.test(l));
+ const si=L.map(l=>/^== \d\/\d/.test(l)).lastIndexOf(true),step=si>=0?L[si]:null;
+ const prog=[...L.slice(si+1)].reverse().find(l=>/^\[\d+\/\d+\]/.test(l));
  if(running){let s=step?step.replace(/^== /,'Step '):'Working…';const m=prog&&prog.match(/^\[(\d+)\/(\d+)\]\s*(.*?)\s*(\||$)/);
   if(m)s+=` — video ${m[1]} of ${m[2]}: ${m[3]}`;const eta=prog&&prog.match(/ETA ([\d:]+)/);if(eta&&m&&m[1]!==m[2])s+=` (about ${eta[1]} left)`;return s}
- const bad=L.find(l=>/Traceback|ERROR|couldn't|Couldn't|failed/.test(l));const last=L[L.length-1]||'';
+ const bad=L.find(l=>/Traceback|^\[\d+\/\d+\] ERROR|Couldn't download|couldn't load|hit an error/.test(l));const last=L[L.length-1]||'';
  return (bad&&!/Done\./.test(last)?'⚠ '+bad.slice(0,160)+' — ':'')+last.slice(0,220)}
 function homeSkeleton(){if($('#hjobs'))return;
  $('#home').innerHTML=`<div id="hsetup"></div><div class="card" id="hprog"></div><div id="hjobs"></div><div id="hold"></div>
