@@ -508,6 +508,13 @@ def cmd_scan(cfg, a):
         todo.append((v, d))
     if a.limit:
         todo = todo[:a.limit]
+    if todo:
+        ensure_models(cfg)
+        try:   # fail here, once, with a clear message, not in every worker against every video
+            load_models(cfg.models, cfg.det_score)
+        except cv2.error as e:
+            sys.exit(f"OpenCV couldn't load the face models: {e}\nTry deleting {cfg.models} and "
+                     f"running again, or make a problem report.")
     print(f"{time.ctime()}  scan on {HOST}: {len(vids)} videos, {len(vids) - len(todo)} done/skipped, "
           f"{len(todo)} to scan, {cfg.workers} workers.\n")
     if not todo:
@@ -627,6 +634,7 @@ def choose_ref_faces(cands, agree):
 
 
 def load_refs(cfg, quiet=False):
+    ensure_models(cfg)
     det, rec = load_models(cfg.models, 0.8)
     refs, report = {}, []
     for key, p in cfg.people.items():
@@ -1241,27 +1249,64 @@ def cmd_init(a):
     print("\nNext:  python3 facefind.py models   then   python3 facefind.py doctor")
 
 
-def cmd_models(cfg, a):
+def download(url, dest):
+    """Python first; if that fails (often missing CA certificates on FreeBSD), try fetch/curl."""
     import urllib.request
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as fh:
+            shutil.copyfileobj(r, fh, 1 << 20)
+        os.replace(part, dest)
+        return ""
+    except Exception as e:
+        first = str(e)
+    for tool in (["fetch", "-q", "-o", str(part), url], ["curl", "-fsSL", "-o", str(part), url],
+                 ["wget", "-q", "-O", str(part), url]):
+        if shutil.which(tool[0]):
+            r = subprocess.run(tool, capture_output=True, text=True)
+            if r.returncode == 0 and part.exists():
+                os.replace(part, dest)
+                return ""
+    part.unlink(missing_ok=True)
+    return first
+
+
+def get_models(cfg, whisper=False):
     cfg.models.mkdir(parents=True, exist_ok=True)
     want = dict(MODEL_URLS)
-    if a.whisper:
+    if whisper:
         want[Path(WHISPER_URL).name] = WHISPER_URL
+    ok = True
     for name, url in want.items():
         f = cfg.models / name
         if f.exists() and f.stat().st_size >= MODEL_MIN_BYTES.get(name, 1_000_000):
             print(f"  ok   {name} (already have it)")
             continue
         print(f"  get  {name} ...", end="", flush=True)
-        part = f.with_name(name + ".part")
-        try:
-            with urllib.request.urlopen(url, timeout=60) as r, open(part, "wb") as fh:
-                shutil.copyfileobj(r, fh, 1 << 20)
-            os.replace(part, f)
+        err = download(url, f)
+        if not err and f.stat().st_size >= MODEL_MIN_BYTES.get(name, 1_000_000):
             print(f" {f.stat().st_size / 1e6:.1f} MB")
-        except Exception as e:
-            part.unlink(missing_ok=True)
-            print(f" failed ({e}).\n       Download it by hand from {url}\n       into {cfg.models}")
+        else:
+            ok = False
+            f.unlink(missing_ok=True)
+            print(f" failed ({err or 'file too small'}).\n       Download it by hand from {url}\n"
+                  f"       into {cfg.models}")
+    return ok
+
+
+def ensure_models(cfg):
+    """Called before any face work: fetch the face models if they're missing, instead of failing."""
+    if not missing_models(cfg.models):
+        return
+    print("The face models aren't downloaded yet. Getting them now (one time, about 40 MB)...")
+    if not get_models(cfg):
+        sys.exit("Couldn't download the face models (see above). Nothing was scanned, and no video "
+                 "was marked as failed.")
+    print()
+
+
+def cmd_models(cfg, a):
+    get_models(cfg, a.whisper)
     if not a.whisper:
         print("\n(For transcripts, add --whisper to also fetch the 470 MB whisper model.)")
 
@@ -2161,7 +2206,7 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .actions{position:sticky;bottom:8px;box-shadow:0 2px 12px #0002}
 .form{display:grid;grid-template-columns:minmax(180px,1fr) 2fr;gap:10px 16px;margin-top:10px;align-items:start}.form label{display:flex;flex-direction:column}.saved{color:var(--acc);font-size:13px}
 @media (max-width:640px){.form{grid-template-columns:1fr}}
-pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
+pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
 #player{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
 #player div{max-width:960px;width:100%}#player video{width:100%;max-height:80vh;background:#000}
 #player p{color:#fff;margin:6px 0}#player>div{max-height:100vh;overflow:auto}#player video{max-height:65vh}
@@ -2483,6 +2528,14 @@ async function loadVideos(){const rows=await csv('summary');
   $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r)).join('');
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
  $('#vp').onchange=$('#vq').oninput=$('#vs').onchange=()=>draw(1);draw(1)}
+// ---- output boxes: click one, then Ctrl-A (Cmd-A) selects just its text
+document.addEventListener('keydown',e=>{const pre=document.activeElement;
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'&&pre&&pre.tagName==='PRE'){e.preventDefault();
+  const r=document.createRange();r.selectNodeContents(pre);const sel=getSelection();sel.removeAllRanges();sel.addRange(r)}});
+new MutationObserver(()=>document.querySelectorAll('pre:not([tabindex])').forEach(p=>{p.tabIndex=0;p.title='Click, then Ctrl-A (Cmd-A) to select it all'}))
+ .observe(document.body,{childList:true,subtree:true});
+// don't redraw Home under someone who is selecting or copying from it
+const busyReading=()=>{const s=getSelection();return (s&&!s.isCollapsed&&$('#home').contains(s.anchorNode))||(document.activeElement&&document.activeElement.tagName==='PRE')};
 // ---- anything that goes wrong in the page is sent to errors.log, for problem reports
 const clog=o=>{try{navigator.sendBeacon?navigator.sendBeacon('/api/clientlog',JSON.stringify({...o,page:location.hash})):0}catch(e){}};
 window.addEventListener('error',e=>clog({error:String(e.message),at:`${e.filename}:${e.lineno}:${e.colno}`,stack:e.error&&e.error.stack}));
@@ -2531,7 +2584,7 @@ async function loadSearch(){const rows=await csv('index');
 $('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch()}};
 $('#sm').onchange=loadSearch;
 $('#sq').oninput=loadSearch;
-const ready=refresh();setInterval(()=>{if(location.hash.slice(1)==='home'||!location.hash)refresh()},5000);
+const ready=refresh();setInterval(()=>{if((location.hash.slice(1)==='home'||!location.hash)&&!busyReading())refresh()},5000);
 window.onhashchange=()=>show(location.hash.slice(1)||'home');
 ready.then(()=>show(location.hash.slice(1)||'home'));
 </script></body></html>"""
