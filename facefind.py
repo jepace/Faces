@@ -503,8 +503,8 @@ def cmd_scan(cfg, a):
     for v in vids:
         d = cfg.faces_dir / (rel(cfg, v) + ".npz")
         err = d.with_name(d.name + ".err")
-        if d.exists() or (err.exists() and not a.retry_errors):
-            continue
+        if d.exists() or (err.exists() and not a.retry_errors and not cfg.only):
+            continue   # (picked by name with --only: a past failure is retried)
         todo.append((v, d))
     if a.limit:
         todo = todo[:a.limit]
@@ -955,7 +955,7 @@ def grab_face(cfg, video, t, box, frame_wh, dest):
 
 def cmd_others(cfg, a):
     """Group the faces that don't match anyone, and show the ones that turn up most."""
-    if cfg.only:   # "find the faces in this video": scan it first if that hasn't happened
+    if cfg.only and not getattr(a, "scanned", False):   # scan first if that hasn't happened
         a.limit, a.retry_errors, a.quiet_notify = 0, False, True
         cmd_scan(cfg, a)
     refs = load_refs(cfg) if cfg.people else {}
@@ -969,8 +969,8 @@ def cmd_others(cfg, a):
     per_video, min_px = 30, max(cfg.min_face, 48)
     F, META = [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
-    print(f"\nCollecting unmatched faces from {len(scanned)} videos...")
     scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])]
+    print(f"\nCollecting unmatched faces from {len(scanned)} video{'s' if len(scanned) != 1 else ''}...")
     min_v = a.min_videos if a.min_videos is not None else (1 if cfg.only else 3)
     for npz in scanned:
         r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
@@ -1104,7 +1104,7 @@ def cmd_transcribe(cfg, a):
     extra = [str(x) for x in tr.get("extra_args", [])]
     vids = list_videos(cfg)
     todo = [v for v in vids if not (cfg.subs_dir / (rel(cfg, v) + ".srt")).exists()
-            and (a.retry_errors or not (cfg.subs_dir / (rel(cfg, v) + ".err")).exists())]
+            and (a.retry_errors or cfg.only or not (cfg.subs_dir / (rel(cfg, v) + ".err")).exists())]
     if a.limit:
         todo = todo[:a.limit]
     print(f"{time.ctime()}  transcribe on {HOST}: {len(vids)} videos, {len(todo)} to transcribe.\n")
@@ -1615,6 +1615,36 @@ def cmd_run(cfg, a):
         except KeyboardInterrupt:
             return
 
+def cmd_process(cfg, a):
+    """Everything for the videos you picked: faces, who's who, new faces to name, transcript."""
+    a.limit, a.retry_errors, a.quiet_notify, a.redo_thumbs = 0, True, True, False
+    a.top, a.min_videos, a.dry_run = 40, None, False
+    if not cfg.only:
+        sys.exit("process needs --only <video or folder>. For the whole library use `run`.")
+    print("== 1/4  Finding every face in the video(s)")
+    cmd_scan(cfg, a)
+    if any(p["refs"].is_dir() and any(p["refs"].iterdir()) for p in cfg.people.values()):
+        print("\n== 2/4  Looking for the people you've already named")
+        try:
+            cmd_match(cfg, a)
+        except SystemExit as e:
+            print(e)
+    else:
+        print("\n== 2/4  (nobody named yet, skipping)")
+    print("\n== 3/4  Grouping faces that aren't anyone yet")
+    a.scanned = True
+    cmd_others(cfg, a)
+    exe = cfg.tr.get("whisper", "whisper-cli")
+    if cfg.tr.get("model") and Path(cfg.tr["model"]).exists() and (shutil.which(exe) or Path(exe).exists()):
+        print("\n== 4/4  Transcribing what was said")
+        cmd_transcribe(cfg, a)
+        cmd_index(cfg, a)
+    else:
+        print("\n== 4/4  (transcripts aren't set up yet, skipping; see Settings → Transcripts)")
+        if (cfg.out / "segments.csv").exists():
+            cmd_index(cfg, a)
+    print("\nDone. Faces that aren't anyone yet are on the People tab, under “Who else is in here?”.")
+
 # ======================================================================= ui
 
 def make_playable(cfg, src, dest, status):
@@ -1695,7 +1725,7 @@ def trim_play_cache(cfg):
         f.unlink(missing_ok=True)
 
 
-UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run", "others"]
+UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run", "others", "process"]
 UI_CSVS = ["summary", "segments", "matrix", "index", "refs_report", "scores", "others",
            "corrections", "dates"]
 
@@ -2402,16 +2432,17 @@ function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r]))
  $('#ltree').querySelectorAll('input[type=checkbox]').forEach(c=>c.onchange=()=>{c.checked?LIB.sel.add(c.dataset.p):LIB.sel.delete(c.dataset.p);drawAct()});
  drawAct()}
 function tog(p){LIB.open.has(p)?LIB.open.delete(p):LIB.open.add(p);drawLib()}
-function drawAct(){const n=LIB.sel.size,a=$('#lact');
- if(!n){a.innerHTML=`<span class="mut">Tick videos or folders above to work on just those, or:</span>
-  <button class="go" onclick="libRun('scan',[])">Scan everything new</button><button class="go" onclick="libRun('scan',[],{retry_errors:true})">Retry videos that failed</button>`;return}
- a.innerHTML=`<b>${n} picked</b> <button class="go" onclick="libRun('others')">Find the faces in these</button>
-  <button class="go" onclick="libRun('scan')">Scan</button><button class="go" onclick="libRun('transcribe')">Transcribe</button>
-  <button class="go" onclick="libRun('scan',undefined,{retry_errors:true})">Retry if failed</button>
+function drawAct(){const n=LIB.sel.size,a=$('#lact'),all=Object.values(LIB.st),
+  fails=all.filter(x=>x.s===-1).length,todo=all.filter(x=>x.s===0).length;
+ if(!n){a.innerHTML=`<span class="mut">Tick videos or folders above, then Process them. Or:</span>
+  ${todo?`<button class="go" onclick="libRun('run',[])">Process everything new (${todo})</button>`:'<span class="mut">Everything has been scanned. ✓</span>'}
+  ${fails?`<button class="go" style="background:var(--warn)" onclick="libRun('scan',[],{retry_errors:true})">Retry the ${fails} that failed</button>`:''}`;return}
+ a.innerHTML=`<b>${n} picked</b> <button class="go" style="font-size:16px;padding:10px 18px" onclick="libRun('process')">Process ${n===1?'it':'these'}</button>
+  <span class="mut">Finds every face, spots people you've named, and groups new faces for you to name. Transcribes too, once that's set up.</span>
   <button class="go" style="background:var(--mut)" onclick="LIB.sel.clear();drawLib()">Clear</button>`}
 async function libRun(job,only,extra){only=only??[...LIB.sel].map(p=>p.replace(/\/$/,''));
  const r=await run(job,{only,...(extra||{})});if(!r.ok)return;
- $('#lact').innerHTML=`<b>Started.</b> ${job==='others'?'When it finishes, the faces it found are on the People tab under “Who else is in here?”.':''} <a href="#home">See progress on Home</a>`;
+ $('#lact').innerHTML=`<b>Started.</b> ${job==='others'||job==='process'?'When it finishes, the faces it found are on the People tab under “Who else is in here?”.':''} <a href="#home">See progress on Home</a>`;
  LIB.sel.clear()}
 async function editDate(r){const d=LIB.dates[r],v=prompt(`When was ${r} filmed?\n(1998, 1998-07 or 1998-07-04)`,d&&d.source!=='file time'?d.date:'');
  if(v===null||!v.trim())return;if((await post('/api/date',{file:r,date:v.trim()})).ok){cache.dates=undefined;
@@ -2500,7 +2531,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeP()});
 async function run(n,opts){const r=await post('/api/run/'+n,opts||{});cache={};setTimeout(refresh,500);return r}
 async function stopJob(n){if(confirm('Stop '+(JOB[n]||n)+'? Finished videos are kept; you can start it again later.')){await post('/api/stop/'+n);setTimeout(refresh,1500)}}
 function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
-const JOB={doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
+const JOB={process:'Processing picked videos',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
 async function refresh(){
  S=await (await fetch('/api/status')).json();
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
@@ -2707,6 +2738,8 @@ def main():
                    help="only people in at least this many videos (3; 1 with --only)")
     cmd("plex", "add a Plex collection per person (Dad, Rory...) to each video").add_argument(
         "--dry-run", action="store_true", help="show what would change, change nothing")
+    p = cmd("process", "do everything for some videos: faces, who's who, new faces to name, transcript")
+    p.add_argument("--only", **ONLY)
     cmd("report", "write a problem report (one text file to attach when asking for help)")
     cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
@@ -2756,7 +2789,7 @@ def main():
         sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report,
+     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "process": cmd_process,
      "notify": lambda cfg, a: print("Sent." if notify(cfg, "test", "Notifications work.")
                                    else "Nothing sent. Set up [notify] in the config first."), "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 

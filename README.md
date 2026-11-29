@@ -39,8 +39,10 @@ python3 facefind.py ui --host 0.0.0.0     # makes facefind.toml if there isn't o
 - **Settings**: point it at your videos folder, download the models, run the setup check, and fill in Plex
   and notifications (with test buttons). Everything is saved into `facefind.toml`.
 - **Library**: browse the videos folder (nested folders are fine), with ✓/✗ for faces and words on every video
-  and the reason for any failure. Tick videos or folders, then **Find the faces in these**, **Scan**,
-  **Transcribe** or **Retry if failed**. Click a date to fix it.
+  and the reason for any failure. Tick videos or folders and click **Process**. That does everything for
+  them: finds every face, spots people you've named, groups new faces for you to name, and transcribes
+  once transcripts are set up. A video that failed before is retried. Click a date to fix it.
+  (Command line: `facefind.py process --only <video or folder>`.)
 - **People**: name the faces it found, add people and photos, rename or remove people, set strictness, and undo corrections.
 - **Home**: progress, with a **Stop** button on anything running. A stop is as tidy as Ctrl-C.
 
