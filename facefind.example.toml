@@ -57,3 +57,12 @@ plex_sidecar = true                           # also write "<video>.en.srt" next
 # token = "..."               # https://support.plex.tv/articles/204059436
 # library = "Home Videos"
 # min_seconds = 4
+
+# Optional: a phone or email message when a long job finishes or keeps failing (`facefind.py notify` to test).
+# [notify]
+# ntfy = "https://ntfy.sh/facefind-pick-something-unguessable"
+# email_to = "you@example.com"
+# smtp_host = "smtp.gmail.com"
+# smtp_port = 587
+# smtp_user = "you@example.com"
+# smtp_password = "an app password"

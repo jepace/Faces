@@ -32,6 +32,18 @@ as a way to find footage of Rory's late father.
 - Fault tolerance: `claim()`/`release()` `.lock` files (host-stamped, heartbeat, 12h stale) let
   machines share work; per-video timeouts; retries; scan rebuilds the pool on `BrokenProcessPool`;
   log tee to `out/facefind.log`.
+- Corrections: player ✓/✗ → `out/corrections.csv` (file, seconds, person, verdict). In `match`,
+  `correction_faces` resolves each to the nearest face embedding: ✓ is added to refs, and ✗ vetoes faces
+  closer to it than to any ref.
+- `others`: leader-clusters unmatched faces (≤30 per video, ≥48px), ranks the groups by video count, and saves
+  example crops to `out/others/`. The UI copies them into refs; ignored centroids go in `others/ignored.npy`.
+- `scores.csv`: per person per video best score even below the threshold; drives the UI threshold slider.
+- `dates.csv` (`update_dates`): source order is you > name > metadata > file time. File-time dates are
+  kept off the timeline.
+- UI edits the config text in place (`config_add_person`, `config_set_person`, validated with tomllib) and
+  reloads it when its mtime changes. Uploads go into refs/<key>/; "set aside" moves files, never deletes.
+- `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
+  SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
 - Reference selection (`choose_ref_faces`): in each photo, it picks the face whose median similarity to
   the person's other photos is highest. Photos below `ref_agree` are set aside (`refs_report.csv`).
 - `refs`: harvests reference photos from Google Takeout. The user won't do a full Takeout, so
@@ -46,7 +58,8 @@ as a way to find footage of Rory's late father.
 ## Untested
 - Real whisper.cpp (only tested with a stub), the FreeBSD OpenCV build, and real footage.
 
-- `reel`, reference selection and the UI were tested on synthetic clips only. `plex` was tested against a
+- `reel`, reference selection, corrections, `others` and the UI were tested on synthetic clips only.
+  The rc.d script was only syntax-checked (`sh -n`). `plex` was tested against a
   stub server, not real Plex.
 
 ## Next up

@@ -112,6 +112,7 @@ class Cfg:
             self.takeout["path"] = P(self.takeout["path"])
         self.plex = c.get("plex", {})
         self.ui = c.get("ui", {})
+        self.notify = c.get("notify", {})
         self.tr = c.get("transcribe", {})
         if self.tr.get("model"):
             self.tr["model"] = str(P(self.tr["model"]))
@@ -177,6 +178,41 @@ class Tee:
 
     def flush(self):
         self.stream.flush()
+
+
+def notify(cfg, title, body=""):
+    """Phone (ntfy) and/or email. Messages carry counts only, never names or file paths."""
+    n = cfg.notify
+    title = f"facefind on {HOST}: {title}"
+    sent = False
+    if n.get("ntfy"):
+        import urllib.request
+        try:
+            req = urllib.request.Request(n["ntfy"], data=(body or title).encode(),
+                                         headers={"Title": title.encode("ascii", "replace").decode()})
+            urllib.request.urlopen(req, timeout=20).close()
+            sent = True
+        except Exception as e:
+            print(f"   (couldn't send phone notification: {e})")
+    if n.get("email_to") and n.get("smtp_host"):
+        import smtplib
+        from email.message import EmailMessage
+        try:
+            m = EmailMessage()
+            m["Subject"], m["To"] = title, n["email_to"]
+            m["From"] = n.get("email_from", n["email_to"])
+            m.set_content(body or title)
+            port = int(n.get("smtp_port", 587))
+            with (smtplib.SMTP_SSL if port == 465 else smtplib.SMTP)(n["smtp_host"], port, timeout=30) as sm:
+                if port != 465:
+                    sm.starttls()
+                if n.get("smtp_user"):
+                    sm.login(n["smtp_user"], n.get("smtp_password", ""))
+                sm.send_message(m)
+            sent = True
+        except Exception as e:
+            print(f"   (couldn't send email: {e})")
+    return sent
 
 
 def fmt_t(sec):
@@ -402,7 +438,7 @@ def cmd_scan(cfg, a):
     if not todo:
         return
     t_start, n, media = time.time(), 0, 0.0
-    tries = {}
+    tries, nerr, streak = {}, 0, 0
     queue = list(todo)
     while queue:
         # spawn, not fork: forking after OpenCV has started threads can deadlock
@@ -441,7 +477,12 @@ def cmd_scan(cfg, a):
                         d.with_name(d.name + ".err").write_text(r["error"])
                         release(d)
                         print(f"[{n}/{len(todo)}] ERROR {rel(cfg, v)}: {r['error'].splitlines()[-1]}")
+                        nerr, streak = nerr + 1, streak + 1
+                        if streak == 5:
+                            notify(cfg, "scan: 5 videos failed in a row",
+                                   "Is the share still mounted? Run `facefind.py status` to check.")
                         continue
+                    streak = 0
                     n += 1
                     release(d)
                     media += r["duration"]
@@ -472,6 +513,9 @@ def cmd_scan(cfg, a):
     if busy:
         print(f"\n{busy} videos were being scanned by another machine, so they were skipped.")
     print(f"{time.ctime()}  scan finished.")
+    if n and not getattr(a, "quiet_notify", False):
+        notify(cfg, "scan finished", f"{n - nerr} videos scanned, {nerr} failed, "
+                    f"{busy} left to another machine. Took {fmt_t(time.time() - t_start)}.")
 
 # ======================================================================= match
 
@@ -552,11 +596,119 @@ def load_refs(cfg, quiet=False):
         print(msg)
     write_csv(cfg.out / "refs_report.csv",
               ["person", "photo", "faces_in_photo", "face_used", "agreement", "verdict"], report)
-    if not refs:
-        sys.exit("Nobody has usable reference photos yet.\n"
-                 "Put a few photos of each person in their refs/<person>/ folder "
-                 "(run `python3 facefind.py status` to see which folders).")
     return refs
+
+
+def no_refs_exit():
+    sys.exit("Nobody has usable reference photos yet.\n"
+             "Put a few photos of each person in their refs/<person>/ folder "
+             "(run `python3 facefind.py status` to see which folders).")
+
+
+CORR_HEADER = ["file", "seconds", "time", "person", "verdict", "added"]
+
+
+def read_corrections(cfg):
+    f = cfg.out / "corrections.csv"
+    if not f.exists():
+        return []
+    with open(f, encoding="utf-8") as fh:
+        return [r for r in csv.DictReader(fh) if r.get("verdict") in ("yes", "no")]
+
+
+def add_correction(cfg, file, seconds, person, verdict):
+    f = cfg.out / "corrections.csv"
+    new = not f.exists()
+    with open(f, "a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(CORR_HEADER)
+        w.writerow([file, round(float(seconds), 1), fmt_t(float(seconds)), person, verdict,
+                    time.strftime("%Y-%m-%d %H:%M")])
+
+
+def correction_faces(cfg, refs, corr):
+    """Turn each ✓/✗ (video, time, person) into the face embedding it points at:
+    the face seen nearest that moment that looks most like the person."""
+    yes, no, missing = {}, {}, 0
+    cache = {}
+    for c in corr:
+        key = next((k for k, p in cfg.people.items() if c["person"] in (k, p["name"])), None)
+        if key is None:
+            continue
+        npz = cfg.faces_dir / (c["file"] + ".npz")
+        if c["file"] not in cache:
+            cache[c["file"]] = np.load(npz) if npz.exists() else None
+        d = cache[c["file"]]
+        if d is None or not len(d["t"]):
+            missing += 1
+            continue
+        t0 = float(c["seconds"])
+        near = np.abs(d["t"] - t0) <= float(d["interval"]) * 0.75 + 0.01
+        if not near.any():
+            near = np.abs(d["t"] - t0) == np.abs(d["t"] - t0).min()
+        E = d["emb"][near].astype(np.float32)
+        E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
+        R = refs.get(key)
+        e = E[int(np.argmax((E @ R.T).max(1)))] if R is not None else E[0]
+        (yes if c["verdict"] == "yes" else no).setdefault(key, []).append(e)
+    if missing:
+        print(f"  ({missing} corrections point at videos that haven't been scanned)")
+    return ({k: np.stack(v) for k, v in yes.items()}, {k: np.stack(v) for k, v in no.items()})
+
+
+def ffprobe_date(path):
+    try:
+        p = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                            "format_tags=creation_time,com.apple.quicktime.creationdate,date",
+                            "-of", "json", str(path)], capture_output=True, text=True, timeout=60)
+        tags = json.loads(p.stdout or "{}").get("format", {}).get("tags", {})
+    except Exception:
+        return ""
+    for k in ("com.apple.quicktime.creationdate", "creation_time", "date"):
+        v = tags.get(k) or tags.get(k.upper())
+        m = re.match(r"((?:19|20)\d\d)-(\d\d)-(\d\d)", v or "")
+        if m and m.group(1) > "1970":
+            return "-".join(m.groups())
+    return ""
+
+
+def update_dates(cfg, rels):
+    """dates.csv: when each video was shot. Rows you edit (set source to "you") are kept.
+    Otherwise: a date in the file/folder name, then the video's own metadata, then file time.
+    (Metadata comes after the name because a digitized tape is stamped with the day it was
+    digitized, not the day it was filmed.)"""
+    f = cfg.out / "dates.csv"
+    old = {}
+    if f.exists():
+        with open(f, encoding="utf-8") as fh:
+            old = {r["file"]: r for r in csv.DictReader(fh)}
+    rows, probed = [], 0
+    for r in rels:
+        o = old.get(r)
+        if o and (o.get("source") == "you" or o.get("source") in ("name", "metadata")):
+            rows.append([r, o["date"], o["source"]])
+            continue
+        d = path_date(r)
+        if d:
+            rows.append([r, d, "name"])
+            continue
+        d = ffprobe_date(cfg.videos / r)
+        probed += 1
+        if d:
+            rows.append([r, d, "metadata"])
+            continue
+        try:
+            d = time.strftime("%Y-%m-%d", time.localtime((cfg.videos / r).stat().st_mtime))
+        except OSError:
+            d = o["date"] if o else ""
+        rows.append([r, d, "file time"])
+    for r, o in old.items():          # keep rows for videos that are offline right now
+        if r not in set(rels):
+            rows.append([r, o["date"], o.get("source", "")])
+    rows.sort()
+    write_csv(f, ["file", "date", "source"], rows)
+    return {r[0]: (r[1], r[2]) for r in rows}
 
 
 def segments(times_scores, interval):
@@ -593,14 +745,26 @@ def thumbnail(cfg, video, t, box, frame_wh, label, dest):
 def cmd_match(cfg, a):
     print("Reference photos:")
     refs = load_refs(cfg)
+    corr = read_corrections(cfg)
+    yes, no = correction_faces(cfg, refs, corr) if corr else ({}, {})
+    for k, e in yes.items():   # a ✓ in the player = that exact face is a reference
+        refs[k] = np.concatenate([refs[k], e]) if k in refs else e
+    if corr:
+        print(f"  + your corrections: {sum(len(v) for v in yes.values())} ✓ (used as references), "
+              f"{sum(len(v) for v in no.values())} ✗ (faces that are NOT that person)")
+    if not refs:
+        no_refs_exit()
     keys = list(refs)
+    NEG = [no.get(k) for k in keys]
     names = [cfg.people[k]["name"] for k in keys]
     thr = np.array([cfg.people[k]["threshold"] for k in keys], np.float32)
     R = np.concatenate([refs[k] for k in keys])
     owner = np.concatenate([[i] * len(refs[k]) for i, k in enumerate(keys)])
     vids = {rel(cfg, v): v for v in list_videos(cfg)}
-    hits_rows, seg_rows, sum_rows, matrix = [], [], [], []
+    hits_rows, seg_rows, sum_rows, matrix, near_rows = [], [], [], [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
+    dates = update_dates(cfg, sorted(set(vids) | {n.relative_to(cfg.faces_dir).as_posix()[:-4]
+                                                 for n in scanned}))
     print(f"\nMatching {len(scanned)} scanned videos...")
     for i, npz in enumerate(scanned, 1):
         r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
@@ -618,7 +782,19 @@ def cmd_match(cfg, a):
                 per[:, j] = sim[:, owner == j].max(1)
             best = per.argmax(1)                                # each face -> one person
             bscore = per[np.arange(len(E)), best]
+            for j in range(len(keys)):   # closer to a face you marked ✗ than to any ref: not them
+                if NEG[j] is not None:
+                    m = best == j
+                    if m.any():
+                        veto = (E[m] @ NEG[j].T).max(1) >= bscore[m]
+                        bscore[np.flatnonzero(m)[veto]] = -1
             matched = bscore >= thr[best]
+            for j, key in enumerate(keys):   # best score per video, even below threshold (slider)
+                m = (best == j) & (bscore >= 0.15)
+                if m.any():
+                    k = np.flatnonzero(m)[int(np.argmax(bscore[m]))]
+                    near_rows.append([r, names[j], round(float(bscore[k]), 3), fmt_t(float(t[k])),
+                                      int((m & (bscore >= thr[j])).sum())])
             for j, key in enumerate(keys):
                 m = matched & (best == j)
                 if not m.any():
@@ -644,7 +820,7 @@ def cmd_match(cfg, a):
                 on = round(len(ts) * interval)
                 row[2 + j] = on
                 sum_rows.append([r, names[j], fmt_t(dur), on, len(segs), fmt_t(segs[0][0]),
-                                 round(bs, 3), fmt_t(bt), thumb])
+                                 round(bs, 3), fmt_t(bt), thumb, *dates.get(r, ("", ""))])
         matrix.append(row)
         if i % 50 == 0:
             print(f"  {i}/{len(scanned)}")
@@ -654,14 +830,170 @@ def cmd_match(cfg, a):
                                    "peak_score", "frames"], seg_rows)
     write_csv(o / "summary.csv", ["file", "person", "duration", "seconds_on_screen",
                                   "appearances", "first_seen", "best_score", "best_at",
-                                  "thumbnail"], sum_rows)
+                                  "thumbnail", "date", "date_from"], sum_rows)
+    write_csv(o / "scores.csv", ["file", "person", "best_score", "best_at", "frames_matched"],
+              near_rows)
     write_csv(o / "matrix.csv", ["file", "duration"] + [f"{n} (s)" for n in names], matrix)
     print("\nPer person:")
     for j, n in enumerate(names):
         vc = sum(1 for m in matrix if m[2 + j])
         secs = sum(m[2 + j] for m in matrix)
         print(f"  {n:20s} {vc:5d} videos  {fmt_t(secs)} on screen")
-    print(f"\nWrote summary.csv, segments.csv, matrix.csv, hits.csv to {o}")
+    print(f"\nWrote summary.csv, segments.csv, matrix.csv, hits.csv, dates.csv to {o}")
+
+# ======================================================================= others (who else is in here?)
+
+
+def grab_face(cfg, video, t, box, frame_wh, dest):
+    """Save a crop around one face (with margin, so it still works as a reference photo)."""
+    with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
+        f = os.path.join(td, "f.jpg")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{t:.2f}", "-i",
+                        str(video), "-frames:v", "1", "-vf", video_filter(cfg, fps=False),
+                        "-q:v", "2", f], capture_output=True, timeout=300)
+        img = cv2.imread(f)
+    if img is None:
+        return False
+    sx, sy = img.shape[1] / max(frame_wh[0], 1), img.shape[0] / max(frame_wh[1], 1)
+    x, y, w, h = box[0] * sx, box[1] * sy, box[2] * sx, box[3] * sy
+    m = 0.8 * max(w, h)
+    x0, y0 = int(max(0, x - m)), int(max(0, y - m))
+    x1, y1 = int(min(img.shape[1], x + w + m)), int(min(img.shape[0], y + h + m))
+    crop = img[y0:y1, x0:x1]
+    if crop.size == 0:
+        return False
+    if max(crop.shape[:2]) < 240:   # small faces: enlarge so the detector finds them again
+        k = 240 / max(crop.shape[:2])
+        crop = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(dest), crop)
+    return True
+
+
+def cmd_others(cfg, a):
+    """Group the faces that don't match anyone, and show the ones that turn up most."""
+    refs = load_refs(cfg) if cfg.people else {}
+    corr = read_corrections(cfg)
+    if corr and refs:
+        yes, _ = correction_faces(cfg, refs, corr)
+        for k, e in yes.items():
+            refs[k] = np.concatenate([refs[k], e]) if k in refs else e
+    R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
+    lo = min([p["threshold"] for p in cfg.people.values()] or [cfg.threshold])
+    per_video, min_px = 30, max(cfg.min_face, 48)
+    F, META = [], []
+    scanned = sorted(cfg.faces_dir.rglob("*.npz"))
+    print(f"\nCollecting unmatched faces from {len(scanned)} videos...")
+    for npz in scanned:
+        r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
+        d = np.load(npz)
+        if not len(d["t"]):
+            continue
+        ok = (np.minimum(d["box"][:, 2], d["box"][:, 3]) >= min_px) & (d["score"] >= 0.85)
+        idx = np.flatnonzero(ok)
+        if not len(idx):
+            continue
+        E = d["emb"][idx].astype(np.float32)
+        E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
+        if len(R):
+            keep = (E @ R.T).max(1) < lo - 0.03    # clearly not anyone we know
+            idx, E = idx[keep], E[keep]
+        if len(idx) > per_video:                    # spread across the video
+            pick = np.linspace(0, len(idx) - 1, per_video).astype(int)
+            idx, E = idx[pick], E[pick]
+        F.append(E)
+        META += [(r, float(d["t"][i]), d["box"][i].tolist(), d["frame_wh"].tolist()) for i in idx]
+    if not F:
+        sys.exit("No unmatched faces yet. Run scan first (and match, if you've added people).")
+    F = np.concatenate(F)
+    print(f"  {len(F)} faces. Grouping...")
+    same = 0.42   # SFace: same person is usually above ~0.36
+    C = np.zeros((0, 128), np.float32)
+    for _ in range(2):                               # leader clustering, then refine once
+        lab = np.full(len(F), -1)
+        Cm = np.zeros((len(F) + len(C), 128), np.float32)
+        Cm[:len(C)] = C
+        k = len(C)
+        for i in range(len(F)):
+            if k:
+                sims = Cm[:k] @ F[i]
+                j = int(np.argmax(sims))
+                if sims[j] >= same:
+                    lab[i] = j
+                    continue
+            Cm[k] = F[i]
+            lab[i] = k
+            k += 1
+        C = np.stack([F[lab == j].mean(0) for j in range(k) if (lab == j).any()])
+        C /= np.linalg.norm(C, axis=1, keepdims=True) + 1e-9
+    lab = np.argmax(F @ C.T, 1)
+    ign_f = cfg.out / "others" / "ignored.npy"
+    ignored = np.load(ign_f) if ign_f.exists() else np.zeros((0, 128), np.float32)
+    groups = []
+    for j in range(len(C)):
+        mem = np.flatnonzero(lab == j)
+        vids_ = {META[i][0] for i in mem}
+        if len(vids_) < max(2, a.min_videos) or len(mem) < 4:
+            continue
+        if len(ignored) and (ignored @ C[j]).max() >= same:
+            continue
+        groups.append((len(vids_), len(mem), j, mem))
+    groups.sort(reverse=True)
+    groups = groups[:a.top]
+    odir = cfg.out / "others"
+    for f in odir.glob("g*.jpg"):
+        f.unlink()
+    rows, cents_out = [], []
+    vids = {rel(cfg, v): v for v in list_videos(cfg)}
+    print(f"  {len(groups)} people turn up in {max(2, a.min_videos)}+ videos. Saving examples...")
+    for gi, (nv, nf, j, mem) in enumerate(groups, 1):
+        order = mem[np.argsort(-(F[mem] @ C[j]))]   # most typical first, one per video
+        ex, seen = [], set()
+        for i in order:
+            r, t, box, wh = META[i]
+            if r in seen or r not in vids:
+                continue
+            seen.add(r)
+            dest = odir / f"g{gi:03d}_{len(ex) + 1}.jpg"
+            if grab_face(cfg, vids[r], t, box, wh, dest):
+                ex.append((r, t, dest.name))
+            if len(ex) == 6:
+                break
+        cents_out.append(C[j])
+        rows.append([gi, nv, nf, ";".join(e[2] for e in ex),
+                     ";".join(f"{e[0]}@{e[1]:.1f}" for e in ex)])
+    if cents_out:
+        np.save(odir / "groups.npy", np.stack(cents_out))
+    write_csv(cfg.out / "others.csv", ["group", "videos", "faces", "images", "examples"], rows)
+    print("\nWrote others.csv and out/others/. Name them in the web page (People tab),\n"
+          "or copy a group's images into refs/<person>/ yourself.")
+
+
+def name_group(cfg, group, key):
+    """Copy a group's example faces into refs/<key>/ (used by the web page)."""
+    rows = list(csv.DictReader(open(cfg.out / "others.csv", encoding="utf-8")))
+    row = next(r for r in rows if r["group"] == str(group))
+    dest = cfg.people[key]["refs"]
+    dest.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for im in filter(None, row["images"].split(";")):
+        src = cfg.out / "others" / im
+        if src.exists():
+            shutil.copyfile(src, dest / f"from_video_{time.strftime('%Y%m%d%H%M%S')}_{im}")
+            n += 1
+    return n
+
+
+def ignore_group(cfg, group):
+    g = np.load(cfg.out / "others" / "groups.npy")
+    f = cfg.out / "others" / "ignored.npy"
+    old = np.load(f) if f.exists() else np.zeros((0, 128), np.float32)
+    np.save(f, np.concatenate([old, g[int(group) - 1:int(group)]]))
+    oc = cfg.out / "others.csv"
+    rows = list(csv.DictReader(open(oc, encoding="utf-8")))
+    write_csv(oc, ["group", "videos", "faces", "images", "examples"],
+              [[r[k] for k in ("group", "videos", "faces", "images", "examples")]
+               for r in rows if r["group"] != str(group)])
 
 # ======================================================================= transcribe
 
@@ -683,7 +1015,7 @@ def cmd_transcribe(cfg, a):
     if a.limit:
         todo = todo[:a.limit]
     print(f"{time.ctime()}  transcribe on {HOST}: {len(vids)} videos, {len(todo)} to transcribe.\n")
-    t_start, media, done, busy = time.time(), 0.0, 0, 0
+    t_start, media, done, busy, nerr, streak = time.time(), 0.0, 0, 0, 0, 0
     for n, v in enumerate(todo, 1):
         r = rel(cfg, v)
         dest = cfg.subs_dir / (r + ".srt")
@@ -703,7 +1035,12 @@ def cmd_transcribe(cfg, a):
         if isinstance(dur, str):
             err.write_text(dur)
             print(f"[{n}/{len(todo)}] skipped {r}: {dur.strip().splitlines()[-1][:150] if dur.strip() else '?'}")
+            nerr += 1
+            streak = 0 if dur.startswith("no audio") else streak + 1
+            if streak == 5:
+                notify(cfg, "transcribe: 5 videos failed in a row", "Check whisper.cpp and the share.")
             continue
+        streak = 0
         err.unlink(missing_ok=True)
         if sidecar:   # Plex picks up "<video name>.en.srt" next to the video
             sc = v.with_name(v.stem + f".{lang}.srt")
@@ -720,6 +1057,9 @@ def cmd_transcribe(cfg, a):
     if busy:
         print(f"\n{busy} videos were done or in progress on another machine.")
     print(f"{time.ctime()}  transcribe finished.")
+    if done + nerr and not getattr(a, "quiet_notify", False):
+        notify(cfg, "transcribe finished", f"{done} videos transcribed, {nerr} skipped "
+                    f"(most of those just have no sound). Took {fmt_t(time.time() - t_start)}.")
 
 
 def transcribe_one(cfg, v, dest, exe, threads, lang, extra):
@@ -989,8 +1329,7 @@ def cmd_plex(cfg, a):
 # ======================================================================= reel
 
 
-def video_date(cfg, r):
-    """Best guess at when a video was shot: a date in its path, else its file time."""
+def path_date(r):
     m = re.search(r"((?:19|20)\d\d)[-_. ]?(\d\d)?[-_. ]?(\d\d)?", r)
     if m:
         y, mo, d = m.groups()
@@ -999,10 +1338,16 @@ def video_date(cfg, r):
         if mo and 1 <= int(mo) <= 12:
             return f"{y}-{mo}"
         return y
-    try:
-        return time.strftime("%Y-%m-%d", time.localtime((cfg.videos / r).stat().st_mtime))
-    except OSError:
-        return "?"
+    return ""
+
+
+def video_date(cfg, r, _cache={}):
+    """When a video was shot, from dates.csv (see update_dates)."""
+    f = cfg.out / "dates.csv"
+    if "d" not in _cache and f.exists():
+        with open(f, encoding="utf-8") as fh:
+            _cache["d"] = {x["file"]: x["date"] for x in csv.DictReader(fh)}
+    return _cache.get("d", {}).get(r) or path_date(r) or "?"
 
 
 def hms(t):
@@ -1100,11 +1445,14 @@ def cmd_run(cfg, a):
     """Every step that still has work, in order. With --watch it never stops:
     a crash in one step is logged, and the loop carries on after a pause."""
     a.redo_thumbs = a.dry_run = a.force = False
+    a.quiet_notify, a.top, a.min_videos = True, 40, 3
     while True:
+        t0, problems = time.time(), []
         steps = [("scan", cmd_scan), ("match", cmd_match)]
         if cfg.tr.get("model"):
             steps.append(("transcribe", cmd_transcribe))
         steps.append(("index", cmd_index))
+        steps.append(("others", cmd_others))
         if cfg.plex.get("token"):
             steps.append(("plex", cmd_plex))
         for name, fn in steps:
@@ -1121,6 +1469,11 @@ def cmd_run(cfg, a):
                 import traceback
                 traceback.print_exc()
                 print(f"{name} hit an error ({e}); carrying on with the next step.")
+                problems.append(f"{name}: {type(e).__name__}")
+        if time.time() - t0 > 600 or problems:   # don't ping for a quick no-op check
+            notify(cfg, "run finished" + (" with problems" if problems else ""),
+                   "; ".join(problems) or f"All steps done in {fmt_t(time.time() - t0)}. "
+                   "Open the web page to see results.")
         if not a.watch:
             print(f"\n{time.ctime()}  all done.")
             return
@@ -1132,8 +1485,50 @@ def cmd_run(cfg, a):
 
 # ======================================================================= ui
 
-UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run"]
-UI_CSVS = ["summary", "segments", "matrix", "index", "refs_report"]
+UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run", "others"]
+UI_CSVS = ["summary", "segments", "matrix", "index", "refs_report", "scores", "others",
+           "corrections", "dates"]
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "person"
+
+
+def config_add_person(path, name):
+    """Append a [people.x] block to the config; returns the key. Comments are kept."""
+    c = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    key, n = slug(name), 2
+    while key in c.get("people", {}):
+        key, n = f"{slug(name)}{n}", n + 1
+    txt = Path(path).read_text(encoding="utf-8").rstrip("\n")
+    Path(path).write_text(txt + f'\n\n[people.{key}]\nname = {json.dumps(name)}\n', encoding="utf-8")
+    tomllib.loads(Path(path).read_text(encoding="utf-8"))   # still valid?
+    return key
+
+
+def config_set_person(path, key, field, value):
+    """Set one field in a [people.key] block, editing the text so comments survive."""
+    lines = Path(path).read_text(encoding="utf-8").split("\n")
+    head = next(i for i, l in enumerate(lines) if re.match(rf"\s*\[people\.{re.escape(key)}\]\s*(#.*)?$", l))
+    end = next((i for i in range(head + 1, len(lines)) if re.match(r"\s*\[", lines[i])), len(lines))
+    new = f"{field} = {value}"
+    for i in range(head + 1, end):
+        if re.match(rf"\s*{field}\s*=", lines[i]):
+            lines[i] = new
+            break
+    else:
+        lines.insert(head + 1, new)
+    txt = "\n".join(lines)
+    tomllib.loads(txt)   # never write a broken config
+    Path(path).write_text(txt, encoding="utf-8")
+
+
+def srt_to_vtt(path):
+    out = ["WEBVTT", ""]
+    for s0, e0, text in parse_srt(path):
+        f = lambda t: f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{t % 60:06.3f}"
+        out += [f"{f(s0)} --> {f(e0)}", text, ""]
+    return "\n".join(out)
 
 
 def cmd_ui(cfg, a):
@@ -1149,13 +1544,30 @@ def cmd_ui(cfg, a):
         f.relative_to(base.resolve())   # raises if someone tries ../../
         return f
 
+    cfg_mtime = [cfg.path.stat().st_mtime]
+
+    def reload():   # the page can edit the config; pick up changes (ours or by hand)
+        nonlocal cfg
+        m = cfg.path.stat().st_mtime
+        if m != cfg_mtime[0]:
+            cfg, cfg_mtime[0] = Cfg(cfg.path), m
+
     def status():
+        reload()
         vids = list_videos(cfg) if cfg.videos.is_dir() else []
         rs = [rel(cfg, v) for v in vids]
         people = []
         for k, p in cfg.people.items():
             chk = cfg.out / "refs_check" / k
-            people.append(dict(key=k, name=p["name"], refs_dir=str(p["refs"]),
+            photos = []
+            for f in sorted(p["refs"].glob("*")) if p["refs"].is_dir() else []:
+                if f.suffix.lower() in IMAGE_EXTS and not f.name.startswith("._"):
+                    used = (chk / f"{f.stem}.jpg").exists()
+                    crop = f"{f.stem}.jpg" if used else f"NOT_USED_{f.stem}.jpg" \
+                        if (chk / f"NOT_USED_{f.stem}.jpg").exists() else ""
+                    photos.append(dict(photo=f.name, crop=crop, used=used))
+            people.append(dict(key=k, name=p["name"], refs_dir=str(p["refs"]), photos=photos,
+                               threshold=p["threshold"],
                                faces=sorted(f.name for f in chk.glob("*.jpg")) if chk.is_dir() else []))
         return dict(
             videos=len(vids), videos_dir=str(cfg.videos), host=HOST,
@@ -1163,7 +1575,7 @@ def cmd_ui(cfg, a):
             scan_err=sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs),
             transcribed=sum((cfg.subs_dir / (r + ".srt")).exists() for r in rs),
             tr_err=sum((cfg.subs_dir / (r + ".err")).exists() for r in rs),
-            interval=cfg.interval, people=people, plex=bool(cfg.plex.get("token")),
+            interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(), plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
             jobs={n: (p.poll() is None) for n, p in jobs.items()})
 
@@ -1238,12 +1650,80 @@ def cmd_ui(cfg, a):
                     return self.send_file(inside(cfg.out, path[5:]))
                 if path.startswith("/video/"):
                     return self.send_file(inside(cfg.videos, path[7:]))
+                if path.startswith("/api/vtt/"):
+                    f = inside(cfg.subs_dir, path[9:] + ".srt")
+                    return self.send(srt_to_vtt(f) if f.exists() else "WEBVTT\n", "text/vtt; charset=utf-8")
             except (ValueError, OSError):
                 pass
             self.send("not found", "text/plain", 404)
 
+        def body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 60_000_000:
+                raise ValueError("too big")
+            return self.rfile.read(n)
+
         def do_POST(self):
-            path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
+            try:
+                return self.post()
+            except Exception as e:   # tell the page what went wrong, in words
+                return self.send({"ok": False, "msg": f"{type(e).__name__}: {e}"}, code=400)
+
+        def post(self):
+            reload()
+            u = urllib.parse.urlparse(self.path)
+            path = urllib.parse.unquote(u.path)
+            qs = dict(urllib.parse.parse_qsl(u.query))
+            if path == "/api/correct":
+                j = json.loads(self.body())
+                if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no"):
+                    raise ValueError("unknown person")
+                inside(cfg.videos, j["file"])
+                add_correction(cfg, j["file"], float(j["t"]), j["person"], j["verdict"])
+                return self.send({"ok": True})
+            if path == "/api/person":
+                name = json.loads(self.body())["name"].strip()[:60]
+                if not name:
+                    raise ValueError("needs a name")
+                key = config_add_person(cfg.path, name)
+                reload()
+                cfg.people[key]["refs"].mkdir(parents=True, exist_ok=True)
+                return self.send({"ok": True, "key": key})
+            if path.startswith("/api/upload/"):
+                key = path[12:]
+                name = Path(qs.get("name", "photo.jpg")).name
+                if key not in cfg.people or Path(name).suffix.lower() not in IMAGE_EXTS:
+                    raise ValueError("photos only (jpg, png, ...)")
+                d = cfg.people[key]["refs"]
+                d.mkdir(parents=True, exist_ok=True)
+                dest = d / name
+                if dest.exists():
+                    dest = d / f"{dest.stem}_{int(time.time())}{dest.suffix}"
+                dest.write_bytes(self.body())
+                return self.send({"ok": True})
+            if path.startswith("/api/setaside/"):
+                key = path[14:]
+                src = inside(cfg.people[key]["refs"], Path(qs["photo"]).name)
+                (src.parent / "set_aside").mkdir(exist_ok=True)
+                os.replace(src, src.parent / "set_aside" / src.name)
+                return self.send({"ok": True})
+            if path.startswith("/api/threshold/"):
+                key, v = path[15:], round(float(qs["v"]), 3)
+                if key not in cfg.people or not 0.1 <= v <= 0.9:
+                    raise ValueError("bad threshold")
+                config_set_person(cfg.path, key, "threshold", v)
+                return self.send({"ok": True})
+            m = re.match(r"/api/others/(\d+)/(name|ignore)$", path)
+            if m:
+                g = int(m.group(1))
+                if m.group(2) == "ignore":
+                    ignore_group(cfg, g)
+                    return self.send({"ok": True})
+                j = json.loads(self.body())
+                key = j.get("key") or config_add_person(cfg.path, j["name"].strip()[:60])
+                reload()
+                n = name_group(cfg, g, key)
+                return self.send({"ok": True, "key": key, "copied": n})
             if path.startswith("/api/run/"):
                 name = path[9:]
                 if name not in UI_RUNNABLE:
@@ -1309,7 +1789,16 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
 #player{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
 #player div{max-width:960px;width:100%}#player video{width:100%;max-height:80vh;background:#000}
-#player p{color:#fff}
+#player p{color:#fff;margin:6px 0}#player>div{max-height:100vh;overflow:auto}#player video{max-height:65vh}
+.pctl{color:#fff;margin:6px 0;display:flex;gap:6px;flex-wrap:wrap;align-items:center}.pctl button{background:#ffffff22;color:#fff;border:1px solid #fff5;border-radius:8px;padding:5px 10px;cursor:pointer}
+.pctl button:hover{background:#ffffff44}.pctl select{padding:4px 6px}.pctl .chips span{color:#fff;border-color:#fff5}.mut2{color:#bbb}
+.tl{display:flex;align-items:flex-end;gap:2px;height:110px;margin-top:10px}.tl div{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;cursor:pointer;min-width:6px}
+.tl i{display:block;background:var(--acc);border-radius:3px 3px 0 0}.tl div:hover i{opacity:.7}.tl span{font-size:11px;color:var(--mut);text-align:center;height:16px;overflow:visible;white-space:nowrap}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:18px;text-align:center;margin:10px 0;color:var(--mut)}.drop.over{border-color:var(--acc);color:var(--acc)}
+.photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}.photos>div{font-size:12px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.photos img,.noimg{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;background:var(--line)}.noimg{display:flex;align-items:center;justify-content:center;color:var(--mut)}
+.photos .bad img{outline:3px solid var(--warn);opacity:.6}.photos span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.photos button{font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:2px 6px;cursor:pointer}
 </style></head><body>
 <header><h1>facefind <small id="sub"></small></h1></header>
 <nav id="tabs"></nav>
@@ -1323,7 +1812,10 @@ pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflo
 <span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
 </main>
-<div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls></video><p id="pt"></p></div></div>
+<div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls crossorigin="anonymous"><track id="pk" kind="subtitles" srclang="en" label="What was said" default></video>
+<p id="pt"></p>
+<div class="pctl"><button onclick="step(-1)" title="key: p">◀ Previous</button><button onclick="step(1)" title="key: n">Next ▶</button><span id="papp" class="chips"></span></div>
+<div class="pctl" id="pfix"></div><div class="pctl" id="pmsg"></div><div class="pctl"><button onclick="closeP()">Close (Esc)</button></div></div></div>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const secs=t=>{const p=(t||'0:0:0').split(':').map(Number);return p[0]*3600+p[1]*60+p[2]};
@@ -1342,47 +1834,131 @@ function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.in
  el.className='pager';el.innerHTML=`<button ${page<=1?'disabled':''}>‹ Prev</button><span class="mut">Page ${page} of ${n}</span><button ${page>=n?'disabled':''}>Next ›</button>`;
  const [p,,x]=el.children;p.onclick=()=>{go(page-1);el.scrollIntoView({block:'nearest'})};x.onclick=()=>{go(page+1)}}
 function guessDate(f){const m=f.match(/((?:19|20)\d\d)(?:[-_. ]?(\d\d))?(?:[-_. ]?(\d\d))?/);return m?[m[1],m[2],m[3]].filter(Boolean).join('-'):''}
+const dateOf=r=>r.date||guessDate(r.file);
 const thumbOf=r=>r.thumbnail?'/out/'+enc('thumbs/'+r.thumbnail.split('thumbs/').pop()):'';
 const q1=s=>String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
-function vcard(r,segs){const th=thumbOf(r),d=guessDate(r.file);
+const post=async(url,body)=>{const r=await fetch(url,{method:'POST',body:body instanceof Blob?body:body===undefined?null:JSON.stringify(body)});
+ const j=await r.json().catch(()=>({ok:false,msg:'no answer'}));if(!j.ok&&j.msg)alert(j.msg);return j};
+function vcard(r,segs){const th=thumbOf(r),d=dateOf(r);
  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(r.person)} @ ${r.best_at}')">`:''}
  <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen${d?' · '+d:''}<br><span class="mut">${esc(r.file)}</span>
- ${segs?`<div class="chips">${segs.map(g=>`<span title="play from here" onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
-function sortRows(rows,how){const k={time:(a,b)=>b.seconds_on_screen-a.seconds_on_screen,date:(a,b)=>(guessDate(a.file)||'9').localeCompare(guessDate(b.file)||'9')||a.file.localeCompare(b.file),file:(a,b)=>a.file.localeCompare(b.file)}[how];return rows.slice().sort(k)}
+ ${segs?`<div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=12?'hidden':''} onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>12?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-12} more</span>`:''}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
+function sortRows(rows,how){const k={time:(a,b)=>b.seconds_on_screen-a.seconds_on_screen,date:(a,b)=>(dateOf(a)||'9').localeCompare(dateOf(b)||'9')||a.file.localeCompare(b.file),file:(a,b)=>a.file.localeCompare(b.file)}[how];return rows.slice().sort(k)}
 const SORT='<option value="time">Most screen time</option><option value="date">Oldest first</option><option value="file">By file name</option>';
 function avatar(p){const f=p.faces.find(f=>!f.startsWith('NOT_USED'));return f?`<img class="av" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`:'<div class="av"></div>'}
-async function loadPeople(){const sum=await csv('summary');
- $('#people').innerHTML='<div class="grid">'+S.people.map(p=>{const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
-  return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b><br>
-  <span class="mut">${mine.length} videos · ${fmt(t)} on screen</span></div></div>`}).join('')+'</div>'}
 const fmt=t=>{t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60);return h?`${h}h ${m}m`:m?`${m}m ${t%60}s`:`${t}s`};
+const rematch=msg=>`<span class="mut">${msg}</span> <button class="go" onclick="run('match');this.disabled=true;this.textContent='Re-matching… (see Home)'">Re-match now</button>`;
+
+// ---------------------------------------------------------------- People: everyone
+async function loadPeople(){const [sum,oth]=await Promise.all([csv('summary'),csv('others')]);
+ let h='<div class="grid">'+S.people.map(p=>{const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
+  return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b><br>
+  <span class="mut">${mine.length} videos · ${fmt(t)} on screen</span></div></div>`}).join('')+
+  `<div class="card"><b>Add a person</b><div class="bar2" style="margin-top:8px"><input id="np" placeholder="Name, e.g. Tom" onkeydown="if(event.key==='Enter')addPerson()"><button class="go" onclick="addPerson()">Add</button></div></div></div>`;
+ h+=`<h2 style="margin:22px 0 6px">Who else is in here?</h2><p class="mut" style="margin-top:0">Faces that turn up in several videos but don't match anyone yet, most frequent first.
+  Name them to start finding them, or add them to someone you already have (great for Dad in footage older than his photos).</p>`;
+ if(!oth.length)h+=`<div class="card">${S.others?'Nobody new turned up. ':''}<button class="go" onclick="run('others')">Look for other faces</button> <span class="mut">takes a few minutes; see Home for progress</span></div>`;
+ else h+='<div class="grid">'+oth.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';');
+  return `<div class="card" id="og${g.group}"><div class="faces">${ims.map((im,i)=>{const [f,t]=(ex[i]||'').split(/@(?=[\d.]+$)/);
+   return `<img loading="lazy" src="/out/others/${encodeURIComponent(im)}" title="play" style="cursor:pointer" onclick="play('${esc(q1(f))}',${(+t||0)},'${esc(f)}')">`}).join('')}</div>
+   <span class="mut">in ${g.videos} videos</span>
+   <div class="bar2" style="margin-top:8px"><select onchange="this.nextElementSibling.style.display=this.value?'none':''"><option value="">New person…</option>${S.people.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select>
+   <input placeholder="Their name" style="width:130px"><button class="go" onclick="nameGroup(${g.group})">Save</button>
+   <button class="go" style="background:var(--mut)" onclick="ignoreGroup(${g.group})">Ignore</button></div></div>`}).join('')+'</div>'+
+   `<p><button class="go" onclick="run('others')">Look again</button></p>`;
+ $('#people').innerHTML=h}
+async function addPerson(){const n=$('#np').value.trim();if(!n)return;const j=await post('/api/person',{name:n});if(j.ok){cache={};await refresh();show('people/'+j.key)}}
+async function nameGroup(g){const c=$('#og'+g),key=c.querySelector('select').value,name=c.querySelector('input').value.trim();
+ if(!key&&!name)return alert('Type their name, or pick someone from the list.');
+ const j=await post(`/api/others/${g}/name`,key?{key}:{name});
+ if(j.ok){c.innerHTML=`<b>Added ${j.copied} photos.</b><br>`+rematch('Re-match to start finding them.');cache.summary=undefined;S=await (await fetch('/api/status')).json()}}
+async function ignoreGroup(g){if((await post(`/api/others/${g}/ignore`)).ok)$('#og'+g).remove()}
+
+// ---------------------------------------------------------------- People: one person
 async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');
- const [sum,seg,rep]=await Promise.all([csv('summary'),csv('segments'),csv('refs_report')]);
- const mine=sum.filter(r=>r.person===p.name),bad=rep.filter(r=>r.person===p.name&&!r.verdict.startsWith('ok'));
- const t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
+ const [sum,seg,sc,cor]=await Promise.all([csv('summary'),csv('segments'),csv('scores'),csv('corrections')]);
+ const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
+ const used=p.photos.filter(x=>x.used).length,aside=p.photos.filter(x=>!x.used&&x.crop).length;
+ const myc=cor.filter(c=>c.person===p.key||c.person===p.name);
+ const years={};let undated=0;for(const r of mine){const y=r.date_from==='file time'?'':(dateOf(r)||'').slice(0,4);if(y)years[y]=(years[y]||0)+ +r.seconds_on_screen;else undated++}
+ const ys=Object.keys(years).map(Number),y0=Math.min(...ys),y1=Math.max(...ys),ymax=Math.max(1,...Object.values(years));
+ let yr='';
  $('#people').innerHTML=`<p><a href="#people">‹ Everyone</a></p>
  <div class="card pcard big" style="cursor:default">${avatar(p)}<div><b style="font-size:22px">${esc(p.name)}</b><br>
- <span class="mut">${mine.length} videos · ${fmt(t)} on screen · ${seg.filter(g=>g.person===p.name).length} appearances</span><br>
+ <span class="mut">${mine.length} videos · ${fmt(t)} on screen · ${seg.filter(g=>g.person===p.name).length} appearances${ys.length?` · ${y0}–${y1}`:''}</span><br>
  <button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>alert('Making the reel — it will appear under Highlight reels.'))">Make highlight reel</button></div></div>
- <details class="card"><summary><b>Reference faces</b> <span class="mut">(${p.faces.filter(f=>!f.startsWith('NOT_USED')).length} used${bad.length?`, <span class="warn">${bad.length} set aside</span>`:''})</span></summary>
- <div class="faces">${p.faces.map(f=>`<img loading="lazy" class="${f.startsWith('NOT_USED')?'bad':''}" title="${esc(f)}" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`).join('')||'<p class="mut">No faces yet — add photos, then Match faces.</p>'}</div>
- ${bad.length?`<p class="warn">Not used: ${bad.map(r=>esc(r.photo)+' ('+esc(r.verdict)+')').join(', ')}</p>`:''}<p class="mut">Photos go in ${esc(p.refs_dir)}</p></details>
- <div class="card bar2"><select id="pps">${SORT}</select><input id="ppq" placeholder="filter by file name"><span id="ppn" class="mut"></span></div>
+ ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
+   `<div data-y="${y}" title="${y}: ${fmt(years[y]||0)}"><i style="height:${years[y]?Math.max(4,100*years[y]/ymax):0}%"></i><span>${(y1-y0>12&&y%5)?'':y}</span></div>`).join('')}</div>
+   ${undated?`<p class="mut">${undated} more video${undated>1?'s have':' has'} no date in the file name or the video itself, so ${undated>1?'they\'re':'it\'s'} not shown here. Add dates in dates.csv (set source to “you”).</p>`:''}</div>`:''}
+ <details class="card" ${p.photos.length<3?'open':''}><summary><b>Reference photos</b> <span class="mut">(${used} used${aside?`, <span class="warn">${aside} don't look like the others</span>`:''}${myc.length?` · ${myc.filter(c=>c.verdict==='yes').length} ✓ and ${myc.filter(c=>c.verdict==='no').length} ✗ from your corrections`:''})</span></summary>
+  <div class="drop" id="drop">Drop photos of ${esc(p.name)} here, or <label><u>choose files</u><input type="file" multiple accept="image/*" hidden id="upf"></label>. Group photos are fine.</div><div id="upm"></div>
+  <div class="photos">${p.photos.map(x=>`<div class="${x.used?'':'bad'}">${x.crop?`<img loading="lazy" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="noimg">not checked yet</div>'}
+   <span title="${esc(x.photo)}">${esc(x.photo)}</span>${x.crop&&!x.used?'<em class="warn">not used</em>':''}<button onclick="setAside('${p.key}','${esc(q1(x.photo))}',this)">set aside</button></div>`).join('')}</div>
+  <p class="mut">Photos live in ${esc(p.refs_dir)}. “Set aside” moves a photo into its set_aside folder; nothing is deleted.</p></details>
+ <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
+  <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
+  <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
+ <div class="card bar2"><select id="pps">${SORT}</select><input id="ppq" placeholder="filter by file name"><span id="ppy"></span><span id="ppn" class="mut"></span></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
- const draw=page=>{const q=$('#ppq').value.toLowerCase(),f=sortRows(mine.filter(r=>r.file.toLowerCase().includes(q)),$('#pps').value),per=24;
+ const draw=page=>{const q=$('#ppq').value.toLowerCase(),per=24,
+   f=sortRows(mine.filter(r=>r.file.toLowerCase().includes(q)&&(!yr||(dateOf(r)||'').startsWith(yr))),$('#pps').value);
   $('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
+  $('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
   $('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r,segsBy[r.file])).join('');
   for(const el of [$('#ppt'),$('#ppb')])pager(el,f.length,per,page,draw)};
- $('#pps').onchange=$('#ppq').oninput=()=>draw(1);draw(1)}
+ $('#pps').onchange=$('#ppq').oninput=()=>draw(1);draw(1);
+ $('#ppy').addEventListener('clr',()=>{yr='';draw(1)});
+ document.querySelectorAll('.tl div').forEach(d=>d.onclick=()=>{yr=d.dataset.y;draw(1);$('#ppn').scrollIntoView({block:'center'})});
+ // upload
+ const up=async files=>{let n=0;$('#upm').textContent='Adding…';for(const f of files){if((await post(`/api/upload/${p.key}?name=${encodeURIComponent(f.name)}`,f)).ok)n++}
+  $('#upm').innerHTML=rematch(`Added ${n} photo${n==1?'':'s'}.`)};
+ $('#upf').onchange=e=>up([...e.target.files]);
+ const dz=$('#drop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('over')};dz.ondragleave=()=>dz.classList.remove('over');
+ dz.ondrop=e=>{e.preventDefault();dz.classList.remove('over');up([...e.dataTransfer.files].filter(f=>f.type.startsWith('image/')))};
+ // threshold preview from scores.csv (each video's best score for this person, even below the line)
+ const mys=sc.filter(r=>r.person===p.name),now=p.threshold;
+ const th=()=>{const v=+$('#th').value;$('#thv').textContent=v.toFixed(2);
+  const n=mys.filter(r=>+r.best_score>=v).length,nn=mys.filter(r=>+r.best_score>=now).length;
+  const ch=mys.filter(r=>v<now?(+r.best_score>=v&&+r.best_score<now):(+r.best_score>=now&&+r.best_score<v)).sort((a,b)=>b.best_score-a.best_score);
+  $('#thx').innerHTML=`<p><b>${n} videos</b> at ${v.toFixed(2)} <span class="mut">(${nn} now)</span>${ch.length?(v<now?' — these would be <b>added</b>; are they really '+esc(p.name)+'?':' — these would be <b>dropped</b>:'):''}</p>
+   <table>${ch.slice(0,15).map(r=>`<tr class="click" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(p.name)}? @ ${r.best_at}','${p.key}')"><td>▶ ${esc(r.file)}</td><td>${r.best_at}</td><td class="mut">score ${r.best_score}</td></tr>`).join('')}</table>
+   ${ch.length>15?`<p class="mut">…and ${ch.length-15} more</p>`:''}${mys.length?'':'<p class="mut">Run Match faces once to see this.</p>'}`};
+ $('#th').oninput=th;th();
+ $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
+}
+async function setAside(key,photo,btn){if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){btn.parentElement.remove()}}
+
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
-function play(file,t,label){const v=$('#pv');v.src='/video/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
- v.onloadedmetadata=()=>{v.currentTime=t;v.play()};v.onerror=()=>{$('#pt').textContent=file+' — this browser can\'t play this kind of file (try Plex or VLC at '+label+')'}}
-function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none'}
-document.onkeydown=e=>{if(e.key==='Escape')closeP()};
+
+// ---------------------------------------------------------------- player
+let PL={file:'',apps:[],here:''};
+async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};
+ v.src='/video/'+enc(file);$('#pk').src='/api/vtt/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
+ v.onloadedmetadata=()=>{v.currentTime=t;v.play()};
+ v.onerror=()=>{$('#pt').textContent=file+' — this browser can\'t play this kind of file (try Plex or VLC at '+(label||'')+')'};
+ const I=S.interval||2,seg=await csv('segments');
+ PL.apps=seg.filter(g=>g.file===file).map(g=>({who:g.person,s:secs(g.start),e:secs(g.end)+I})).sort((a,b)=>a.s-b.s);
+ $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');
+ v.ontimeupdate=fixbar;fixbar()}
+function seek(t){const v=$('#pv');v.currentTime=Math.max(0,t-1);v.play()}
+function step(d){const c=$('#pv').currentTime,a=d>0?PL.apps.find(a=>a.s>c+1.5):[...PL.apps].reverse().find(a=>a.s<c-1.5);if(a)seek(a.s)}
+function fixbar(){const c=$('#pv').currentTime||0;
+ const here=S.people.filter(p=>PL.apps.some(a=>a.who===p.name&&c>=a.s-1&&c<=a.e+1));
+ const k=here.map(p=>p.key).join();if(k===PL.here)return;PL.here=k;
+ $('#pfix').innerHTML=(here.length?here.map(p=>`<span>${esc(p.name)} here?</span><button onclick="fix('${p.key}','yes')">✓ yes</button><button onclick="fix('${p.key}','no')">✗ not ${esc(p.name)}</button>`).join(' '):'<span class="mut2">Nobody matched right now.</span>')+
+  ` <span style="margin-left:12px">Someone missed?</span><select id="pfs">${S.people.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select><button onclick="fix($('#pfs').value,'yes')">✓ is here</button>`}
+async function fix(key,verdict){const v=$('#pv');v.pause();
+ const j=await post('/api/correct',{file:PL.file,t:v.currentTime,person:key,verdict});
+ if(j.ok)$('#pmsg').innerHTML=`Saved (${verdict==='yes'?'✓':'✗'} ${esc(S.people.find(p=>p.key===key).name)} at ${hms(v.currentTime)}). It's used next time faces are matched. `+
+  `<button onclick="run('match');this.disabled=true;this.textContent='Re-matching…'">Re-match now</button>`}
+function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none';$('#pmsg').innerHTML=''}
+document.addEventListener('keydown',e=>{if($('#player').style.display!=='flex'||e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;
+ if(e.key==='n'||e.key==='ArrowDown'){step(1);e.preventDefault()}if(e.key==='p'||e.key==='ArrowUp'){step(-1);e.preventDefault()}});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeP()});
 async function run(n){const r=await (await fetch('/api/run/'+n,{method:'POST'})).json();if(!r.ok&&r.msg)alert(r.msg);cache={};setTimeout(refresh,500)}
 function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
-const JOB={scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',plex:'Update Plex',run:'Do everything'};
+const JOB={scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
 async function refresh(){
  S=await (await fetch('/api/status')).json();
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
@@ -1483,8 +2059,12 @@ def main():
     p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
     p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
     cmd("index", "one master spreadsheet: who's on screen + what was said")
+    p = cmd("others", "who else is in here? group the faces that don't match anyone")
+    p.add_argument("--top", type=int, default=40, help="how many groups to show (40)")
+    p.add_argument("--min-videos", type=int, default=3, help="only people in this many videos (3)")
     cmd("plex", "add a Plex collection per person (Dad, Rory...) to each video").add_argument(
         "--dry-run", action="store_true", help="show what would change, change nothing")
+    cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
     p.add_argument("--watch", type=float, default=0, metavar="HOURS",
                    help="keep going: check for new videos every HOURS")
@@ -1504,6 +2084,14 @@ def main():
     p.add_argument("--captions", action="store_true", help="burn in the date and file name")
     p.add_argument("--dry-run", action="store_true", help="just write the clip list CSV")
     a = ap.parse_args()
+    import signal
+
+    def _stop(*_):   # `service facefind stop` / kill: stop as tidily as Ctrl-C does
+        raise KeyboardInterrupt
+    try:
+        signal.signal(signal.SIGTERM, _stop)
+    except (ValueError, OSError):
+        pass
     if not a.command:
         ap.print_help()
         print("\nNew here? Start with:  python3 facefind.py init")
@@ -1516,7 +2104,9 @@ def main():
         sys.stdout = Tee(sys.stdout, cfg.out / "facefind.log")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel, "plex": cmd_plex, "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
+     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others,
+     "notify": lambda cfg, a: print("Sent." if notify(cfg, "test", "Notifications work.")
+                                   else "Nothing sent. Set up [notify] in the config first."), "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 
 
 if __name__ == "__main__":

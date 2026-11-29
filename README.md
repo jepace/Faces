@@ -9,7 +9,7 @@ is driven by `facefind.toml`
 python3 facefind.py init      # makes facefind.toml + refs/<person>/ folders. Edit the config.
 python3 facefind.py models    # downloads the face models (add --whisper for transcripts)
 python3 facefind.py doctor    # checks everything and tells you how to fix what's missing
-python3 facefind.py ui        # the web page: progress, people, search, play clips
+python3 facefind.py ui        # the web page: progress, people, search, play clips, fix mistakes
 python3 facefind.py status    # any time: how far along is each step, and what's next
 ```
 Every command reads `facefind.toml` in the current folder unless you give
@@ -22,20 +22,31 @@ python3 facefind.py ui                    # then open http://localhost:8765
 python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at home
 ```
 - **Home**: progress, plus buttons to start each step. A job started here keeps running after you close the page.
-- **People**: everyone, with a face and their total screen time. Click someone to see all their videos,
-  sorted by screen time or oldest first, with a ▶ button for every appearance in each video.
-  It also has their reference faces (set-aside photos outlined) and a button to make their highlight reel.
-  Links like `#people/dad` can be bookmarked.
-- **Videos**: every video and person, filterable and sortable. Click a thumbnail to play from the best moment.
-- Long lists are split into pages: 24 videos or 100 search results per page.
-- **Search**: words, people, or both. Click any row to play from there.
-  - Words: `birthday cake` needs both words, `cake or candles` matches either,
-    `"happy birthday"` matches the exact phrase, and `-grandma` leaves out lines with that word.
-  - People: click names to pick one or more. With two or more people, choose:
-    **on screen together** (the moments they share the screen), **in the same video**,
-    or **any of them**.
-  - Both: lines said during those moments, e.g. Sloane + Tom together + `christmas`.
+- **People**: everyone, with an **Add a person** box. Below that is **Who else is in here?**: faces that
+  turn up in several videos but don't match anyone, most frequent first. Type a name to add them as
+  a new person, pick someone you already have, or click **Ignore**. Adding a face to someone you have is the
+  best way to find Dad in footage older than his photos: those video frames become reference photos.
+- **A person's page** (click them):
+  - **By year**: screen time per year. Click a year to see only those videos.
+  - **Reference photos**: drag photos in, see which face was used from each, and set aside bad ones.
+    Set-aside photos are moved to a `set_aside` folder, never deleted.
+  - **How strict?**: a slider. It lists the videos you'd gain or lose at each setting *before* you save,
+    with play buttons, so you can check them.
+  - **Videos**: every video they're in, with a ▶ for each appearance.
+- **Videos**: every video and person, filterable and sortable.
+- **Search**: see below.
 - **Highlight reels**: make and watch them.
+- Long lists are split into pages: 24 videos or 100 search results per page.
+
+### The player: fixing mistakes as you watch
+- **Subtitles**: the transcript shows as subtitles once `transcribe` has run.
+- **◀ Previous / Next ▶** (keys `p` / `n`) jump between appearances. The buttons beside them go straight to each one.
+- **"Dad here? ✓ yes / ✗ not Dad"** appears whenever someone is matched on screen. If a face was
+  missed, use **"Someone missed? [Dad] ✓ is here"**. Pause on the face before you click.
+  - ✓ makes that exact face a reference for that person.
+  - ✗ tells the matcher that face is *not* them, and faces that look like it get dropped too.
+  - Each click is saved to `out/corrections.csv`, a spreadsheet you can review or edit.
+    Corrections take effect on the next **Re-match**.
 
 Clips play in the browser when it can decode the format (mp4/mov/m4v with H.264).
 Older DV/AVI/MPEG-2 files won't play there. Use Plex for those.
@@ -60,6 +71,41 @@ Run it in `tmux` so it survives closing the terminal. It's built to be stopped a
   Locks left by a crash expire after 12 hours.
 - Everything printed is also appended to `out/facefind.log`.
 - If `run` hits an unexpected error in one step, it logs it and moves on to the next.
+
+## Start on boot (FreeBSD)
+```sh
+cp contrib/rc.d/facefind /usr/local/etc/rc.d/ && chmod 555 /usr/local/etc/rc.d/facefind
+sysrc facefind_enable=YES facefind_dir=/usr/src/Faces
+service facefind start
+```
+This runs `run --watch 24` and the web page (port 8765) in the background. It starts again after
+a reboot or power cut, and is restarted a minute after any crash. `service facefind stop` stops it as
+tidily as Ctrl-C does. Logs go to `/var/log/facefind*.log`. Settings are listed at the top of the script.
+
+## Notifications
+Get a message on your phone (or by email) when a long job finishes, or if 5 videos in a row fail
+(usually a share that went away). Messages include counts only, never names or file names.
+```toml
+[notify]
+ntfy = "https://ntfy.sh/facefind-pick-something-unguessable"   # install the ntfy app, subscribe to it
+# email_to = "you@example.com"
+# smtp_host = "smtp.gmail.com"     # Gmail: use an app password
+# smtp_port = 587
+# smtp_user = "you@example.com"
+# smtp_password = "..."
+```
+`python3 facefind.py notify` sends a test.
+
+## Dates
+`match` writes `dates.csv`, with when each video was shot, taken from:
+1. **a date in the file or folder name** (`1998/`, `2003-07-04 lake.mov`)
+2. **the video's own metadata.** This comes second because a digitized tape is stamped with the day it
+   was digitized, not filmed.
+3. **the file's modified time**, as a last resort. These are left off the timeline.
+
+It's a spreadsheet, so fix any wrong dates there and set `source` to `you`; those rows are never
+overwritten. The dates sort the timeline, the "Oldest first" view and highlight reels.
+Recording dates stored inside DV tapes aren't read yet.
 
 ## Plex
 `facefind.py plex` adds a Plex **collection** per person to each video they're in, e.g.
@@ -197,6 +243,10 @@ like `1998/` or `2003-07-04`, else the file's modified time). It also writes
 | `refs_check/<person>/` | the face it used from each reference photo (`NOT_USED_*` = set aside) |
 | `refs_report.csv` | every reference photo: faces in it, which one was used, how well it agrees |
 | `reels/` | highlight reels + their clip lists |
+| `corrections.csv` | your ✓/✗ clicks from the player (editable) |
+| `dates.csv` | when each video was shot, and where that came from (editable) |
+| `scores.csv` | each person's best score per video, even below the threshold (for the slider) |
+| `others.csv`, `others/` | faces that don't match anyone, grouped (`facefind.py others`) |
 | `transcripts/` | .srt per video (also copied next to videos as `.en.srt` for Plex) |
 
 ## Tuning

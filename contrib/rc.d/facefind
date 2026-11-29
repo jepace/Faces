@@ -1,0 +1,73 @@
+#!/bin/sh
+#
+# facefind: keep the scan/match/transcribe job going, and the web page up, across reboots.
+#
+# Install:
+#   cp contrib/rc.d/facefind /usr/local/etc/rc.d/facefind
+#   chmod 555 /usr/local/etc/rc.d/facefind
+#   sysrc facefind_enable=YES
+#   sysrc facefind_dir=/usr/src/Faces        # folder with facefind.py and facefind.toml
+#   service facefind start
+#
+# Optional settings (sysrc name=value):
+#   facefind_user=root                         # who it runs as (needs to read videos, write out/)
+#   facefind_python=/usr/local/bin/python3.12
+#   facefind_config=${facefind_dir}/facefind.toml
+#   facefind_watch=24                          # hours between checks for new videos
+#   facefind_ui_port=8765                      # set to "" for no web page
+#   facefind_ui_host=0.0.0.0                   # 127.0.0.1 = only from Tigger itself
+#
+# Logs: /var/log/facefind.log and /var/log/facefind_ui.log (plus out/facefind.log).
+# If it crashes, daemon(8) restarts it a minute later. Finished videos are never redone.
+
+# PROVIDE: facefind
+# REQUIRE: LOGIN NETWORKING mountcritremote
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=facefind
+rcvar=facefind_enable
+load_rc_config $name
+
+: ${facefind_enable:=NO}
+: ${facefind_dir:=/usr/src/Faces}
+: ${facefind_user:=root}
+: ${facefind_python:=/usr/local/bin/python3.12}
+: ${facefind_config:=${facefind_dir}/facefind.toml}
+: ${facefind_watch:=24}
+: ${facefind_ui_port:=8765}
+: ${facefind_ui_host:=0.0.0.0}
+
+pidfile=/var/run/${name}.pid
+ui_pidfile=/var/run/${name}_ui.pid
+command=/usr/sbin/daemon
+command_args="-r -R 60 -P ${pidfile} -o /var/log/facefind.log -u ${facefind_user} \
+  ${facefind_python} -u ${facefind_dir}/facefind.py run ${facefind_config} --watch ${facefind_watch}"
+start_precmd=facefind_precmd
+start_postcmd=facefind_ui_start
+stop_postcmd=facefind_ui_stop
+
+facefind_precmd()
+{
+	if [ ! -f "${facefind_config}" ]; then
+		err 1 "no config at ${facefind_config}; run: ${facefind_python} ${facefind_dir}/facefind.py init"
+	fi
+}
+
+facefind_ui_start()
+{
+	[ -z "${facefind_ui_port}" ] && return 0
+	/usr/sbin/daemon -r -R 10 -P ${ui_pidfile} -o /var/log/facefind_ui.log -u ${facefind_user} \
+	    ${facefind_python} -u ${facefind_dir}/facefind.py ui ${facefind_config} \
+	    --host ${facefind_ui_host} --port ${facefind_ui_port}
+	echo "facefind web page: http://$(hostname -s):${facefind_ui_port}"
+}
+
+facefind_ui_stop()
+{
+	[ -f ${ui_pidfile} ] && kill $(cat ${ui_pidfile}) 2>/dev/null
+	return 0
+}
+
+run_rc_command "$1"
