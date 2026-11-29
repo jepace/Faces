@@ -13,7 +13,8 @@ as a way to find footage of Rory's late father.
 - Use the `spawn` multiprocessing context. `fork` deadlocks once OpenCV has started threads.
 
 ## Architecture (facefind.py, a single file on purpose)
-- `scan`: the slow pass. ffmpeg samples frames, and every face's embedding is saved to
+- `scan`: the slow pass. ffmpeg samples frames (small video is enlarged to 960 wide first, big video shrunk to
+  max_width: old 320/640 footage otherwise loses background faces), and every face's embedding is saved to
   `out/faces/<relpath>.npz`. It doesn't depend on who anyone is, so it only runs once.
   It's resumable, and writes are atomic (`.part` then rename).
 - `match`: the fast pass. Compares the saved embeddings to `refs/<person>/` photos, then
@@ -34,6 +35,9 @@ as a way to find footage of Rory's late father.
 - Fault tolerance: `claim()`/`release()` `.lock` files (host-stamped, heartbeat, 12h stale) let
   machines share work; per-video timeouts; retries; scan rebuilds the pool on `BrokenProcessPool`;
   log tee to `out/facefind.log`.
+- Player 'Name the faces here': `faces_in_frame` grabs the exact frame, enlarges it, and detects at 0.45; each face is
+  saved as crop + .npy in out/crops/live/, and /api/name_face copies both into refs/<person>/ (from_player_*).
+- `--rescan` (scan/process with --only) deletes those videos' .npz first; Library has a Re-scan button.
 - Corrections: player ✓/✗ → `out/corrections.csv` (file, seconds, person, verdict, box). `box` is set when the user
   picked an exact face (player 'Name the faces here' via /api/faces_at); then that face is used, not a guess. In `match`,
   `correction_faces` resolves each to the nearest face embedding: ✓ is added to refs, and ✗ vetoes faces

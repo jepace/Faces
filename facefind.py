@@ -339,7 +339,10 @@ def video_filter(cfg, fps=True):
     vf = "scale='trunc(iw*sar/2)*2':ih,setsar=1"   # un-squish anamorphic DV/SD
     if fps:
         vf += f",fps={1.0 / cfg.interval}"
-    return vf + f",scale='min({cfg.max_width},iw)':-2"
+    # small old video (320/640 wide): enlarge to 960 so faces across the room are big enough to
+    # detect; large video: shrink to max_width to keep scanning fast
+    lo = min(960, cfg.max_width)
+    return vf + f",scale='if(lt(iw,{lo}),{lo},min({cfg.max_width},iw))':-2:flags=bicubic"
 
 # ======================================================================= refs (Google Takeout)
 
@@ -506,6 +509,8 @@ def cmd_scan(cfg, a):
     for v in vids:
         d = cfg.faces_dir / (rel(cfg, v) + ".npz")
         err = d.with_name(d.name + ".err")
+        if getattr(a, "rescan", False) and cfg.only and d.exists():
+            d.unlink()     # asked to look at these again
         if d.exists() and err.exists():
             err.unlink()   # an old failure that has since been fixed
         if d.exists() or (err.exists() and not a.retry_errors and not cfg.only):
@@ -1010,6 +1015,40 @@ def grab_face(cfg, video, t, box, frame_wh, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(dest), crop)
     return True
+
+
+def faces_in_frame(cfg, src, t):
+    """Look hard for faces in the exact frame at t (lower bar than the scan, enlarged for
+    small faces). Saves each as a crop + fingerprint in out/crops/live/. -> list of ids."""
+    import hashlib
+    with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
+        f = os.path.join(td, "f.png")
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(src),
+                        "-frames:v", "1", "-vf", "scale='trunc(iw*sar/2)*2':ih,setsar=1", f],
+                       capture_output=True, timeout=120)
+        img = cv2.imread(f)
+    if img is None:
+        return []
+    k = max(1.0, 1280 / max(img.shape[:2]))   # small old video: enlarge so small faces are findable
+    big = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else img
+    det, rec = load_models(cfg.models, 0.45)
+    faces = sorted(detect(det, big), key=lambda x: x[0])   # left to right, as on screen
+    out_dir = cfg.out / "crops" / "live"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tag = hashlib.sha1(f"{src}|{t:.2f}".encode()).hexdigest()[:12]
+    ids = []
+    for i, x in enumerate(faces):
+        if min(x[2], x[3]) < 20:
+            continue
+        e, _ = embed(rec, big, x)
+        m = 0.6 * max(x[2], x[3])
+        x0, y0 = int(max(0, x[0] - m)), int(max(0, x[1] - m))
+        x1, y1 = int(min(big.shape[1], x[0] + x[2] + m)), int(min(big.shape[0], x[1] + x[3] + m))
+        fid = f"{tag}_{i}"
+        cv2.imwrite(str(out_dir / f"{fid}.jpg"), big[y0:y1, x0:x1])
+        np.save(out_dir / f"{fid}.npy", e.astype(np.float32))
+        ids.append(fid)
+    return ids
 
 
 def cmd_others(cfg, a):
@@ -2340,6 +2379,25 @@ def cmd_ui(cfg, a):
                     fh.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} browser "
                              f"{self.headers.get('User-Agent', '')[:120]}\n{json.dumps(j)[:4000]}\n")
                 return self.send({"ok": True})
+            if path == "/api/detect_at":   # faces in the exact paused frame
+                j = json.loads(self.body())
+                ids = faces_in_frame(cfg, inside(cfg.videos, j["file"]), float(j["t"]))
+                return self.send({"ok": True, "faces": [{"id": i, "url": f"/out/crops/live/{i}.jpg"} for i in ids]})
+            if path == "/api/name_face":   # a face from the player becomes a reference (with fingerprint)
+                j = json.loads(self.body())
+                fid = re.sub(r"[^0-9a-f_]", "", j["id"])
+                src = cfg.out / "crops" / "live" / f"{fid}.jpg"
+                if not src.exists():
+                    raise ValueError("that face has expired; click 'Name the faces here' again")
+                nm = j["name"].strip()[:60]
+                key = next((k for k, p in cfg.people.items() if p["name"].lower() == nm.lower()), None) \
+                    or config_add_person(cfg.path, nm)
+                reload()
+                d = cfg.people[key]["refs"]
+                d.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, d / f"from_player_{fid}.jpg")
+                shutil.copyfile(src.with_suffix(".npy"), d / f"from_player_{fid}.npy")
+                return self.send({"ok": True, "key": key, "name": cfg.people[key]["name"]})
             if path == "/api/correct":
                 j = json.loads(self.body())
                 if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no"):
@@ -2415,6 +2473,8 @@ def cmd_ui(cfg, a):
                     args += ["--only", o]
                 if j.get("retry_errors") and name in ("scan", "transcribe", "run"):
                     args.append("--retry-errors")
+                if j.get("rescan") and name in ("scan", "process") and j.get("only"):
+                    args.append("--rescan")
                 if j.get("dry_run") and name == "plex":
                     args.append("--dry-run")
                 if j.get("whisper") and name == "models":
@@ -2431,7 +2491,7 @@ def cmd_ui(cfg, a):
                 j = json.loads(self.body())
                 sec, key, val = j.get("section"), j["key"], j["value"]
                 allowed = {None: {"videos", "out", "models", "tmp"},
-                           "scan": {"interval", "workers", "timeout_hours", "retries", "max_width"},
+                           "scan": {"interval", "workers", "timeout_hours", "retries", "max_width", "det_score"},
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree"},
                            "transcribe": {"whisper", "model", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
@@ -2865,6 +2925,7 @@ function drawAct(){const n=LIB.sel.size,a=$('#lact'),all=Object.values(LIB.st),
   ${fails?`<button class="go" style="background:var(--warn)" onclick="libRun('scan',[],{retry_errors:true})">Retry the ${fails} that failed</button>`:''}`;return}
  a.innerHTML=`<b>${n} picked</b> <button class="go" style="font-size:16px;padding:10px 18px" onclick="libRun('process')">Process ${n===1?'it':'these'}</button>
   <span class="mut">Finds every face, spots people you've named, and groups new faces for you to name. Transcribes too, once that's set up.</span>
+  <button class="go" style="background:var(--mut)" title="Scan again from scratch, e.g. after raising 'Face detection sensitivity' in Settings" onclick="libRun('process',undefined,{rescan:true})">Re-scan</button>
   <button class="go" style="background:var(--mut)" onclick="LIB.sel.clear();drawLib()">Clear</button>`}
 async function libRun(job,only,extra){only=only??[...LIB.sel].map(p=>p.replace(/\/$/,''));
  const r=await run(job,{only,...(extra||{})});if(!r.ok)return;
@@ -2880,7 +2941,8 @@ const SET=[
    [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.'],
    ['ui','play_cache_gb','Space for browser copies (GB)','number','Videos a browser can\'t play (DV, old camera clips) are converted once and kept in out/playable. 20 GB by default; the least recently watched go first.']]],
  ['Scanning',[['scan','interval','Seconds between frames','number','2 = default. 1 catches quick cameos (needs a re-scan); 4 is twice as fast.'],
-   ['scan','workers','Videos at once','number','Default: half your CPU cores.'],['scan','timeout_hours','Give up on one video after (hours)','number',''],['scan','retries','Retries per failed video','number','']]],
+   ['scan','workers','Videos at once','number','Default: half your CPU cores.'],
+   ['scan','det_score','Face detection sensitivity','number','0.7 by default. Lower (0.5–0.6) finds small, turned or blurry faces in old video, with more false faces. Applies to videos scanned (or re-scanned in Library) after the change.'],['scan','timeout_hours','Give up on one video after (hours)','number',''],['scan','retries','Retries per failed video','number','']]],
  ['Matching',[['match','threshold','Default strictness','number','0.36. Each person can have their own (slider on their page).'],
    ['match','min_face','Smallest face (pixels)','number','Smaller faces are ignored when matching.'],['match','ref_agree','Reference photo agreement','number','Photos that agree less than this with the rest are not used. 0.30.'],
    ['match','thumbnails','Make thumbnails','checkbox','']]],
@@ -2922,7 +2984,9 @@ async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};
  $('#pk').src='/api/vtt/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
  v.removeAttribute('src');v.load();
  // Tigger checks the format first; anything a browser can't play is converted once and cached
- const go=(url)=>{if(PL.file!==file)return;$('#pt').textContent=label||file;v.src=url;v.onloadedmetadata=()=>{v.currentTime=t;v.play()}};
+ const go=(url)=>{if(PL.file!==file)return;$('#pt').textContent=label||file;v.src=url;
+  let tries=0;const jump=()=>{if(Math.abs(v.currentTime-t)>1&&tries++<5){v.currentTime=t}};
+  v.onloadedmetadata=()=>{v.currentTime=t;v.play()};v.oncanplay=jump;v.onseeked=jump};
  const poll=async(force)=>{if(PL.file!==file)return;
   const st=await (await fetch('/api/playable/'+enc(file)+(force?'?force=1':''))).json();
   if(st.state==='direct'||st.state==='ready')go(st.url);
@@ -2958,20 +3022,20 @@ function rematchSoon(){clearTimeout(rematchTimer);rematchTimer=setTimeout(async(
  const st=await (await fetch('/api/status')).json();if(st.jobs.match&&st.jobs.match.running)return;   // it reruns when that one ends
  rematchWanted=false;await post('/api/run/match',{});setTimeout(refresh,800)},4000)}
 async function facesHere(){const v=$('#pv');v.pause();const t=v.currentTime,box=$('#pfaces');
- const fs=await (await fetch(`/api/faces_at?file=${encodeURIComponent(PL.file)}&t=${t}`)).json();
- if(!fs.length){box.innerHTML='<p class="mut2">No faces were seen right here. Try a moment where faces are clearer.</p>';return}
- box.innerHTML=`<div class="fhere">${fs.map((f,i)=>`<div class="fh" data-i="${i}"><img src="/api/crop?file=${encodeURIComponent(PL.file)}&t=${f.t}&box=${encodeURIComponent(f.box)}&wh=${encodeURIComponent(f.wh)}">
+ box.innerHTML='<p class="mut2">Looking closely at this frame…</p>';
+ const r=await post('/api/detect_at',{file:PL.file,t});if(!r.ok)return;
+ if(!r.faces.length){box.innerHTML='<p class="mut2">No faces found in this frame, even looking closely. Try a moment where the face is turned toward the camera.</p>';return}
+ box.innerHTML=`<div class="fhere">${r.faces.map((f,i)=>`<div class="fh" data-i="${i}"><img src="${f.url}">
   <input list="plnames" placeholder="who?" onkeydown="if(event.key==='Enter')nameFace(${i})"><button onclick="nameFace(${i})">✓</button></div>`).join('')}</div>
   <p class="mut2" style="margin:2px 0">Name any of them (new names are created); leave the rest.</p>`;
- PL.faces=fs;box.querySelector('input').focus()}
+ PL.faces=r.faces;box.querySelector('input').focus()}
 async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`),name=el.querySelector('input').value.trim();if(!name)return;
- let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
- if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames();
-  const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('')}
- const r=await post('/api/correct',{file:PL.file,t:f.t,person:p.key,verdict:'yes',box:f.box});
- if(r.ok){el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(p.name)}</b>`;
-  const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}}
-async function fix(key,verdict){const v=$('#pv'),t=v.currentTime;v.pause();const p=S.people.find(x=>x.key===key);
+ const r=await post('/api/name_face',{id:f.id,name});if(!r.ok)return;
+ S=await getStatus();refreshNames();const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('');
+ el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(r.name)}</b>`;
+ const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}
+async function fix(key,verdict){const v=$('#pv'),t=v.currentTime;v.pause();
+ if(v.readyState<2){$('#pmsg').textContent='One moment: the video is still loading.';return}const p=S.people.find(x=>x.key===key);
  const j=await post('/api/correct',{file:PL.file,t,person:key,verdict});if(!j.ok)return;
  if(verdict==='no'){   // take it off the list right away; the re-match makes it permanent
   PL.apps=PL.apps.filter(a=>!(a.who===p.name&&t>=a.s-1&&t<=a.e+1));
@@ -3236,6 +3300,7 @@ def main():
     p.add_argument("--only", **ONLY)
     p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
     p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
+    p.add_argument("--rescan", action="store_true", help="scan --only videos again (e.g. after making it more sensitive)")
     cmd("match", "FAST: who is in which video -> spreadsheets").add_argument(
         "--redo-thumbs", action="store_true", help="regenerate thumbnails")
     p = cmd("transcribe", "SLOW: whisper.cpp subtitles for every video")
@@ -3252,6 +3317,7 @@ def main():
         "--dry-run", action="store_true", help="show what would change, change nothing")
     p = cmd("process", "do everything for some videos: faces, who's who, new faces to name, transcript")
     p.add_argument("--only", **ONLY)
+    p.add_argument("--rescan", action="store_true", help="scan them again from scratch")
     cmd("report", "write a problem report (one text file to attach when asking for help)")
     cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")

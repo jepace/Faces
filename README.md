@@ -90,7 +90,8 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
 - **◀ Previous / Next ▶** (keys `p` / `n`) jump between appearances. The buttons beside them go straight to each one.
 - **Under the video, there's a row for each person in it**, always in the same place. A row lights up while that person is
   on screen. Pause on a face and click **✓ That's Dad** or **✗ Not Dad**. If someone was missed, pause and click
-  **Name the faces here…**. It shows every face at that moment, each with its own name box (existing names
+  **Name the faces here…**. It looks closely at that exact frame (enlarged, with a lower bar than the scan, so it
+  finds small or turned faces the scan missed) and shows every face, each with its own name box (existing names
   are suggested; a new name creates the person). Name one or all of them; each name is tied to that exact face.
 - **Corrections stick by themselves.** A ✗ takes the clip off the list immediately. A few seconds after
   your last click, faces are re-matched in the background, and every list is updated.
@@ -340,4 +341,5 @@ like `1998/` or `2003-07-04`, else the file's modified time). It also writes
 | Missing someone in old footage | add refs from that era, lower `threshold` to ~0.30 |
 | Two relatives get confused | give both good refs. Each face goes to whoever it matches best |
 | Quick cameos missed | `interval = 1` (needs a re-scan) |
+| Small, turned or blurry faces missed in old video | lower **Face detection sensitivity** in Settings (0.5–0.6), then **Re-scan** those videos in Library |
 | Whisper writes "Thank you." over silent clips | known Whisper quirk on silence; try `extra_args = ["--no-speech-thold", "0.6"]` |
