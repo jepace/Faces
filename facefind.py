@@ -1292,8 +1292,13 @@ def transcribe_one(cfg, v, dest, exe, threads, lang, extra):
 
 
 def parse_srt(path):
+    """Subtitle lines as (start, end, text), tidied for display and search:
+    - whisper often stretches a line across a long silence (or to the end of the video),
+      so a line is never shown longer than reading it takes (2 s + 1/3 s a word, 12 s at most);
+    - on long quiet stretches it can repeat one line over and over: keep the first."""
     txt = Path(path).read_text(encoding="utf-8", errors="replace")
     ts = r"(\d+):(\d+):(\d+)[,.](\d+)"
+    last, repeats = None, 0
     for block in re.split(r"\n\s*\n", txt.strip()):
         lines = block.strip().splitlines()
         for k, line in enumerate(lines):
@@ -1304,7 +1309,10 @@ def parse_srt(path):
                 e = g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000
                 text = " ".join(lines[k + 1:]).strip()
                 if text:
-                    yield s, e, text
+                    repeats = repeats + 1 if text == last else 0
+                    last = text
+                    if repeats < 2:
+                        yield s, min(e, s + min(12.0, 2.0 + len(text.split()) / 3)), text
                 break
 
 
