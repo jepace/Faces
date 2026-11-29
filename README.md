@@ -28,8 +28,13 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   Links like `#people/dad` can be bookmarked.
 - **Videos**: every video and person, filterable and sortable. Click a thumbnail to play from the best moment.
 - Long lists are split into pages: 24 videos or 100 search results per page.
-- **Search**: type words to find what was said, or pick a person to see their appearances.
-  Do both to find lines said *while that person was on screen*. Click a row to play from there.
+- **Search**: words, people, or both. Click any row to play from there.
+  - Words: `birthday cake` needs both words, `cake or candles` matches either,
+    `"happy birthday"` matches the exact phrase, and `-grandma` leaves out lines with that word.
+  - People: click names to pick one or more. With two or more people, choose:
+    **on screen together** (the moments they share the screen), **in the same video**,
+    or **any of them**.
+  - Both: lines said during those moments, e.g. Sloane + Tom together + `christmas`.
 - **Highlight reels**: make and watch them.
 
 Clips play in the browser when it can decode the format (mp4/mov/m4v with H.264).

@@ -1163,7 +1163,7 @@ def cmd_ui(cfg, a):
             scan_err=sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs),
             transcribed=sum((cfg.subs_dir / (r + ".srt")).exists() for r in rs),
             tr_err=sum((cfg.subs_dir / (r + ".err")).exists() for r in rs),
-            people=people, plex=bool(cfg.plex.get("token")),
+            interval=cfg.interval, people=people, plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
             jobs={n: (p.poll() is None) for n, p in jobs.items()})
 
@@ -1304,7 +1304,7 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
 .av{width:64px;height:64px;border-radius:50%;object-fit:cover;background:var(--line);flex:none}.big .av{width:96px;height:96px}
 .pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
-.chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}
+.chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}.chips span.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflow:auto;white-space:pre-wrap;font-size:12px}
 #player{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;padding:16px;z-index:9}
@@ -1317,7 +1317,10 @@ pre{background:var(--bg);padding:10px;border-radius:8px;max-height:320px;overflo
 <section id="home"></section>
 <section id="people"></section>
 <section id="videos"><div class="card bar2"><select id="vp"></select><select id="vs"><option value="time">Most screen time</option><option value="date">Oldest first</option><option value="file">By file name</option></select><input id="vq" placeholder="filter by file name"><span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div></section>
-<section id="search"><div class="card"><input id="sq" placeholder="search what was said, e.g. birthday" style="width:60%"> <select id="sp"></select> <span id="sn" class="mut"></span></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
+<section id="search"><div class="card"><input id="sq" placeholder='what was said: birthday   cake or candles   "happy birthday"   -grandma' style="width:100%">
+<div class="bar2" style="margin-top:10px"><span class="mut">Who:</span><span id="spp" class="chips"></span>
+<select id="sm"><option value="together">on screen together</option><option value="video">in the same video</option><option value="any">any of them</option></select>
+<span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
 </main>
 <div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls></video><p id="pt"></p></div></div>
@@ -1393,7 +1396,8 @@ async function refresh(){
   h+=`<div class="card"><b>${JOB[j]||j}</b> ${S.jobs[j]?'<span class="mut">running</span>':'<span class="mut">finished</span>'}<pre>${esc(t.split('\n').slice(-40).join('\n'))}</pre></div>`}
  $('#home').innerHTML=h;
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
- for(const s of ['#vp','#sp'])if(!$(s).options.length)$(s).innerHTML=opts;
+ if(!$('#vp').options.length)$('#vp').innerHTML=opts;
+ if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
  $('#reels').innerHTML=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video.</p>`+
   S.people.map(p=>`<button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
   S.reels.map(r=>`<div class="card"><b>${esc(r)}</b><video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}"></video></div>`).join('');
@@ -1405,18 +1409,47 @@ async function loadVideos(){const rows=await csv('summary');
   $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r)).join('');
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
  $('#vp').onchange=$('#vq').oninput=$('#vs').onchange=()=>draw(1);draw(1)}
-async function loadSearch(){const rows=await csv('index'),q=$('#sq').value.toLowerCase(),p=$('#sp').value;
- const on=r=>rows.some(x=>x.type!=='speech'&&x.who===p&&x.file===r.file&&secs(x.start)<=secs(r.end)+2&&secs(x.end)+2>=secs(r.start));
- // words only: every line that matches. person only: their appearances.
- // both: lines said while that person was on screen.
- let f=!q&&!p?[]:!q?rows.filter(r=>r.who===p):rows.filter(r=>r.type==='speech'&&r.said.toLowerCase().includes(q)&&(!p||on(r)));
- $('#sn').textContent=rows.length?`${f.length} matches`:'— run Build index first';
+// ---- search. Words: all must appear; "or" between alternatives; "quoted phrase"; -word excludes.
+function parseQ(q){return q.toLowerCase().split(/\s+or\s+/).map(alt=>{const t=[],x=[];
+ for(const m of alt.matchAll(/(-?)"([^"]+)"|(-?)(\S+)/g)){const neg=m[1]||m[3],w=m[2]||m[4];if(w&&w!=='-')(neg?x:t).push(w)}
+ return {t,x}}).filter(a=>a.t.length||a.x.length)}
+const hit=(alts,said)=>{said=said.toLowerCase();return alts.some(a=>a.t.every(w=>said.includes(w))&&!a.x.some(w=>said.includes(w)))};
+// intersect sorted interval lists: [[s,e],...]
+function inter(A,B){const o=[];for(const [a0,a1] of A)for(const [b0,b1] of B){const s=Math.max(a0,b0),e=Math.min(a1,b1);if(s<e)o.push([s,e])}return o.sort((x,y)=>x[0]-y[0])}
+const SLACK=2;   // seconds of leeway when matching a spoken line to who was on screen
+const hms=t=>{t=Math.round(t);return `${Math.floor(t/3600)}:${String(Math.floor(t%3600/60)).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`};
+async function loadSearch(){const rows=await csv('index');
+ const alts=parseQ($('#sq').value.trim()),P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n),mode=$('#sm').value;
+ $('#sm').style.display=P.length>1?'':'none';
+ // who is on screen when: file -> person -> [[s,e]]
+ // a face seen at the last sample is on screen until about the next sample
+ const I=S.interval||2,seg={};for(const r of rows)if(r.type!=='speech')((seg[r.file]??={})[r.who]??=[]).push([secs(r.start),secs(r.end)+I]);
+ const files=Object.keys(seg).filter(f=>P.every(p=>seg[f][p]));
+ let f=[];
+ if(P.length){
+  if(mode==='any'){const W=new Set(P);
+   f=rows.filter(r=>r.type!=='speech'&&W.has(r.who)).map(r=>({file:r.file,t:secs(r.start),when:r.start,what:`<b>${esc(r.who)}</b> on screen until ${r.end}`,iv:[[secs(r.start),secs(r.end)+I]]}))}
+  else if(mode==='video'||P.length===1){
+   f=files.map(fl=>{const first=Math.min(...P.map(p=>seg[fl][p][0][0]));
+    return {file:fl,t:first,when:hms(first),what:P.map(p=>`<b>${esc(p)}</b> ${seg[fl][p].length}×`).join(' · '),iv:P.length===1?seg[fl][P[0]]:[[0,1e9]]}})}
+  else{for(const fl of files){let iv=seg[fl][P[0]];for(const p of P.slice(1))iv=inter(iv,seg[fl][p]);
+    for(const [a,b] of iv)
+     f.push({file:fl,t:a,when:hms(a),what:`<b>${P.map(esc).join(' + ')}</b> together for ${Math.round(b-a)}s`,iv:[[a,b]]})}}
+  if(alts.length){   // words too: lines said during those moments
+   const by={};for(const m of f)(by[m.file]??=[]).push(...m.iv);
+   f=rows.filter(r=>r.type==='speech'&&by[r.file]&&hit(alts,r.said)&&by[r.file].some(([a,b])=>secs(r.start)<=b+SLACK&&secs(r.end)>=a-SLACK))
+    .map(r=>({file:r.file,t:secs(r.start),when:r.start,what:'“'+esc(r.said)+'”'}))}
+ }else if(alts.length)f=rows.filter(r=>r.type==='speech'&&hit(alts,r.said)).map(r=>({file:r.file,t:secs(r.start),when:r.start,what:'“'+esc(r.said)+'”'}));
+ f.sort((a,b)=>a.file.localeCompare(b.file)||a.t-b.t);
+ $('#sn').textContent=!rows.length?'— run Build index first':(alts.length||P.length)?`${f.length} matches`+(P.length>1&&mode==='video'?` (${f.length} videos)`:''):'type words, pick people, or both';
  const draw=page=>{const per=100;
-  $('#st').innerHTML='<tr><th>File</th><th>When</th><th>Who / what was said</th></tr>'+f.slice((page-1)*per,page*per).map(r=>
-  `<tr class="click" onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(r.start)-2)},'${esc(r.file)} @ ${r.start}')"><td>${esc(r.file)}</td><td>${r.start}</td><td>${r.type==='speech'?'“'+esc(r.said)+'”':'<b>'+esc(r.who)+'</b> on screen until '+r.end}</td></tr>`).join('');
+  $('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+f.slice((page-1)*per,page*per).map(r=>
+  `<tr class="click" onclick="play('${esc(q1(r.file))}',${Math.max(0,r.t-2)},'${esc(r.file)} @ ${r.when}')"><td>${esc(r.file)}</td><td>${r.when}</td><td>${r.what}</td></tr>`).join('');
   for(const el of [$('#stp'),$('#sbp')])pager(el,f.length,per,page,draw)};
  draw(1)}
-$('#sq').oninput=$('#sp').onchange=loadSearch;
+$('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch()}};
+$('#sm').onchange=loadSearch;
+$('#sq').oninput=loadSearch;
 const ready=refresh();setInterval(()=>{if(location.hash.slice(1)==='home'||!location.hash)refresh()},5000);
 window.onhashchange=()=>show(location.hash.slice(1)||'home');
 ready.then(()=>show(location.hash.slice(1)||'home'));
