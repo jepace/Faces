@@ -2922,8 +2922,10 @@ function buildFix(){const seen=[];for(const a of PL.apps)if(!seen.includes(a.who
  const ppl=seen.map(n=>S.people.find(p=>p.name===n)).filter(Boolean);
  $('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b>${esc(p.name)}</b>
    <button onclick="fix('${p.key}','yes')">✓ That's ${esc(p.name)}</button><button onclick="fix('${p.key}','no')">✗ Not ${esc(p.name)}</button><span class="pst mut2"></span></div>`).join('')}
-  <div class="prow"><span class="dot" style="visibility:hidden"></span><b>Someone missed?</b><select id="pfs">${S.people.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select>
-   <button onclick="fix($('#pfs').value,'yes')">✓ is here</button></div></div>
+  <div class="prow"><span class="dot" style="visibility:hidden"></span><b>Someone missed?</b>
+   <input id="pfs" list="plnames" placeholder="name (new or existing)" style="padding:4px 8px" onkeydown="if(event.key==='Enter')fixNamed()">
+   <button onclick="fixNamed()">✓ is here</button></div></div>
+  <datalist id="plnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>
   <p class="mut2" style="margin:4px 0 0">Pause on the face, then click. ✓/✗ apply to the moment shown on the video.</p>`;fixbar()}
 function fixbar(){const c=$('#pv').currentTime||0;
  for(const r of document.querySelectorAll('#pfix .prow[data-k]')){const p=S.people.find(x=>x.key===r.dataset.k);
@@ -2932,6 +2934,11 @@ let rematchTimer=null,rematchWanted=false,needRedraw=false;
 function rematchSoon(){clearTimeout(rematchTimer);rematchTimer=setTimeout(async()=>{rematchWanted=true;
  const st=await (await fetch('/api/status')).json();if(st.jobs.match&&st.jobs.match.running)return;   // it reruns when that one ends
  rematchWanted=false;await post('/api/run/match',{});setTimeout(refresh,800)},4000)}
+async function fixNamed(){const el=$('#pfs'),name=el.value.trim();if(!name)return el.focus();
+ let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
+ if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
+ await fix(p.key,'yes');el.value='';
+ const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('')}
 async function fix(key,verdict){const v=$('#pv'),t=v.currentTime;v.pause();const p=S.people.find(x=>x.key===key);
  const j=await post('/api/correct',{file:PL.file,t,person:key,verdict});if(!j.ok)return;
  if(verdict==='no'){   // take it off the list right away; the re-match makes it permanent

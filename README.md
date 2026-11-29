@@ -90,7 +90,7 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
 - **◀ Previous / Next ▶** (keys `p` / `n`) jump between appearances. The buttons beside them go straight to each one.
 - **Under the video, there's a row for each person in it**, always in the same place. A row lights up while that person is
   on screen. Pause on a face and click **✓ That's Dad** or **✗ Not Dad**. If a face was missed, use
-  **Someone missed? [Dad] ✓ is here**.
+  **Someone missed?** Type their name (it suggests existing names; a new name creates the person) and press Enter.
 - **Corrections stick by themselves.** A ✗ takes the clip off the list immediately. A few seconds after
   your last click, faces are re-matched in the background, and every list is updated.
   - ✓ makes that exact face a reference for that person.
