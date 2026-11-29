@@ -1319,7 +1319,8 @@ def cmd_doctor(cfg, a):
     def say(ok, what, fix="", optional=False):
         nonlocal problems
         problems += not ok and not optional
-        print(f"  {'ok ' if ok else 'NO '} {what}" + ("" if ok or not fix else f"\n        -> {fix}"))
+        mark = "ok " if ok else " - " if optional else "NO "
+        print(f"  {mark} {what}" + ("" if ok or not fix else f"\n        -> {fix}"))
 
     print(f"Checking {cfg.path}\n")
     say(sys.version_info >= (3, 11), f"Python {sys.version.split()[0]}", "needs Python 3.11 or newer")
