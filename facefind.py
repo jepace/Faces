@@ -649,13 +649,14 @@ def choose_ref_faces(cands, agree):
 
 
 def load_refs(cfg, quiet=False):
+    """Each person's reference faces. Prints a short summary; details go to refs_report.csv."""
     ensure_models(cfg)
-    det_loose, _ = load_models(cfg.models, 0.5)
+    det_loose, _ = load_models(cfg.models, 0.3)
     if quiet:
         cfg = type("C", (), {**cfg.__dict__, "people": {k: p for k, p in cfg.people.items()
                                                         if p["refs"].is_dir() and any(p["refs"].iterdir())}})()
     det, rec = load_models(cfg.models, 0.8)
-    refs, report = {}, []
+    refs, report, unread, aside, empty = {}, [], [], [], []
     for key, p in cfg.people.items():
         chk = cfg.out / "refs_check" / key
         shutil.rmtree(chk, ignore_errors=True)
@@ -665,24 +666,35 @@ def load_refs(cfg, quiet=False):
             if f.suffix.lower() not in IMAGE_EXTS or f.name.startswith("._"):
                 continue
             img = read_image(f)
+            fp = f.with_suffix(".npy")
+            if fp.exists() and img is not None:
+                # named from a video: we already know exactly which face it is; don't look for it again
+                e = np.load(fp).astype(np.float32).reshape(128)
+                crop = cv2.resize(img, (112, 112), interpolation=cv2.INTER_AREA)
+                files.append(f)
+                cands.append([(e / (np.linalg.norm(e) + 1e-9), crop, 1.0)])
+                continue
             faces = list(detect(det, img)) if img is not None else []
             if not faces and img is not None:
-                # face crops saved from video frames are small and soft: enlarge, look less strictly
+                # small, soft crops (named from video before fingerprints were kept): enlarge, look
+                # harder, and take the face nearest the middle (the crop was centred on it)
                 k = max(1.0, 640 / max(img.shape[:2]))
                 img = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC) if k > 1 else img
-                faces = list(detect(det_loose, img))
+                cx, cy = img.shape[1] / 2, img.shape[0] / 2
+                faces = sorted(detect(det_loose, img), key=lambda x: (x[0] + x[2] / 2 - cx) ** 2 +
+                               (x[1] + x[3] / 2 - cy) ** 2)[:1]
             big = [x for x in faces if min(x[2], x[3]) >= 40]   # ignore tiny background faces
             faces = big or faces
             if not faces:
-                print(f"  ! {p['name']}: couldn't find a face in {f.name} (skipped)")
+                unread.append(f"{p['name']}: {f.name}")
                 report.append([p["name"], f.name, 0, "", "", "no face found"])
                 continue
             files.append(f)
             cands.append([(*embed(rec, img, x), float(x[2] * x[3])) for x in faces])
         if not files:
-            print(f"  ! {p['name']}: no usable photos in {p['refs']} yet, skipping them")
+            empty.append(p["name"])
             continue
-        feats, flagged = [], []
+        feats = []
         for f, c, (k, score, ok) in zip(files, cands, choose_ref_faces(cands, cfg.ref_agree)):
             e, crop, _ = c[k]
             sc = "" if score is None else round(score, 3)
@@ -691,18 +703,24 @@ def load_refs(cfg, quiet=False):
                 cv2.imwrite(str(chk / f"{f.stem}.jpg"), crop)
                 note = "ok" if len(c) == 1 else f"ok (picked face {k + 1} of {len(c)})"
             else:
-                flagged.append(f.name)
+                aside.append(f"{p['name']}: {f.name}")
                 cv2.imwrite(str(chk / f"NOT_USED_{f.stem}.jpg"), crop)
                 note = "doesn't look like the others - not used"
             report.append([p["name"], f.name, len(c), k + 1, sc, note])
         refs[key] = np.stack(feats)
-        msg = f"  {p['name']}: {len(feats)} reference faces"
-        if flagged:
-            msg += f", {len(flagged)} set aside: {', '.join(flagged[:4])}"
-            msg += " ..." if len(flagged) > 4 else ""
-        print(msg)
     write_csv(cfg.out / "refs_report.csv",
               ["person", "photo", "faces_in_photo", "face_used", "agreement", "verdict"], report)
+    n = sum(len(v) for v in refs.values())
+    few = sorted(refs.items(), key=lambda kv: len(kv[1]))[:3]
+    few_txt = ", ".join("%s %d" % (cfg.people[k]["name"], len(v)) for k, v in few)
+    print(f"  {len(refs)} people, {n} reference faces" + (f" (fewest: {few_txt})" if len(refs) > 3 else ""))
+    if aside:
+        print(f"  {len(aside)} photo{'s' if len(aside) > 1 else ''} set aside because they don't look like the "
+              f"rest of that person's (see their People page)")
+    if unread:
+        print(f"  {len(unread)} photo{'s' if len(unread) > 1 else ''} with no face found (listed in refs_report.csv)")
+    if empty and not quiet:
+        print(f"  No photos or named faces yet: {', '.join(empty)}")
     return refs
 
 
@@ -1083,6 +1101,7 @@ def cmd_others(cfg, a):
         if r not in keep:
             for im in filter(None, r["images"].split(";")):
                 (odir / im).unlink(missing_ok=True)
+                (odir / im).with_suffix(".npy").unlink(missing_ok=True)
             (odir / f"{r['group']}.npy").unlink(missing_ok=True)
     vids = {rel(cfg, v): v for v in list_videos(cfg)}
     stamp = time.strftime("%y%m%d%H%M%S")
@@ -1100,6 +1119,7 @@ def cmd_others(cfg, a):
             seen.add(k)
             dest = odir / f"g{gid}_{len(ex) + 1}.jpg"
             if grab_face(cfg, vids[r], t, box, wh, dest):
+                np.save(dest.with_suffix(".npy"), F[i].astype(np.float32))   # the face's fingerprint
                 ex.append((r, t, dest.name))
             if len(ex) == 6:
                 break
@@ -1173,7 +1193,10 @@ def name_group(cfg, group, key, images=None):
     dest.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d%H%M%S")
     for src in srcs:
-        shutil.copyfile(src, dest / f"from_video_{stamp}_{src.name}")
+        out = dest / f"from_video_{stamp}_{src.name}"
+        shutil.copyfile(src, out)
+        if src.with_suffix(".npy").exists():   # so it never has to look for the face again
+            shutil.copyfile(src.with_suffix(".npy"), out.with_suffix(".npy"))
     drop_group_row(cfg, images)
     return len(srcs)
 
@@ -2326,6 +2349,8 @@ def cmd_ui(cfg, a):
                 src = inside(cfg.people[key]["refs"], Path(qs["photo"]).name)
                 (src.parent / "set_aside").mkdir(exist_ok=True)
                 os.replace(src, src.parent / "set_aside" / src.name)
+                if src.with_suffix(".npy").exists():
+                    os.replace(src.with_suffix(".npy"), src.parent / "set_aside" / src.with_suffix(".npy").name)
                 return self.send({"ok": True})
             if path.startswith("/api/threshold/"):
                 key, v = path[15:], round(float(qs["v"]), 3)
