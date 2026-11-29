@@ -2629,7 +2629,8 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   <div class="bar2"><select id="rv">${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${todo(f)?todo(f)+' to check':'all checked ✓'} · processed ${ago(procT(f))}</option>`).join('')}</select>
   <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>
   <label class="mut"><input type="checkbox" id="rh" ${pref('r.hide','1')==='1'?'checked':''}> hide checked</label><span id="rn" class="mut"></span>
-  <button class="go" style="background:var(--mut)" id="rall">✓ All the rest are right</button></div></div><div class="grid" id="rg"></div>`;
+  <button class="go" style="background:var(--mut)" id="rall">✓ All the rest are right</button></div></div><div class="grid" id="rg"></div>
+  <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
  $('#ro').value=pref('r.order','time');
  const draw=()=>{const f=$('#rv').value,list=per[f].slice().sort($('#ro').value==='unsure'?(a,b)=>a.peak_score-b.peak_score:(a,b)=>secs(a.start)-secs(b.start));
   const shown=$('#rh').checked?list.filter(g=>!g.v):list,done=list.length-list.filter(g=>!g.v).length;
@@ -2638,8 +2639,7 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   $('#rg').innerHTML=shown.map((g,i)=>{const t=+g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
    return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb" loading="lazy" src="${img}" style="aspect-ratio:1;object-fit:cover" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
     <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
-    <div class="bar2 rbtn">${g.v?`<b>${g.v==='yes'?'✓ Yes':'✗ No'}</b> <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`:
-     `<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`}</div></div>`}).join('')||
+    <div class="bar2 rbtn">${g.v?rvDone(i,g):rvBtns(i)}</div></div>`}).join('')||
    '<p class="mut">Everything in this video has been checked. ✓ Pick another video above.</p>';
   const first=$('#rg .rc:not(.rv-yes):not(.rv-no)');if(first){first.classList.add('cur');RV.i=+first.dataset.i}};
  for(const [id,k] of [['rv','r.video'],['ro','r.order']])$('#'+id).onchange=e=>{setPref(k,e.target.value);draw()};
@@ -2649,14 +2649,27 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  draw()}
 async function rvSave(g,v){const k=(S.people.find(p=>p.name===g.person)||{}).key;if(!k)return;
  const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:k,verdict:v});if(r.ok){g.v=v;cache.corrections=undefined}}
-async function rvSet(i,v){const g=RV.list[i];if(!v){g.v='';}else await rvSave(g,v);
+const rvBtns=i=>`<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
+function rvDone(i,g){return `<b>${g.v==='yes'?'✓ Yes':'✗ Not '+esc(g.person)}</b>${g.who?` — it's <b>${esc(g.who)}</b>`:''} <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`}
+async function rvSet(i,v){const g=RV.list[i];if(!v){g.v='';g.who=''}else await rvSave(g,v);
  const c=$(`#rg .rc[data-i="${i}"]`);c.classList.remove('rv-yes','rv-no','cur');if(g.v)c.classList.add('rv-'+g.v);
- c.querySelector('.rbtn').innerHTML=g.v?`<b>${g.v==='yes'?'✓ Yes':'✗ No'}</b> <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`:
-  `<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
  const done=RV.list.filter(g=>g.v).length;$('#rn').textContent=`${done} of ${RV.list.length} checked`;
- if(v){const next=[...document.querySelectorAll('#rg .rc')].find(x=>+x.dataset.i>i&&!RV.list[+x.dataset.i].v);
-  document.querySelectorAll('#rg .cur').forEach(x=>x.classList.remove('cur'));if(next){next.classList.add('cur');RV.i=+next.dataset.i;next.scrollIntoView({block:'nearest',behavior:'smooth'})}
-  rematchSoon()}}
+ if(v==='no'){   // then who is it? (the face isn't lost either way: "not them" is remembered)
+  c.querySelector('.rbtn').innerHTML=`<span>✗ Not ${esc(g.person)}. Who is it, then?</span>
+   <input list="rnames" placeholder="name, or leave empty" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')rvWho(${i},this.value);if(event.key==='Escape')rvWho(${i},'')">
+   <button class="go" onclick="rvWho(${i},this.previousElementSibling.value)">Save</button><button class="go" style="background:var(--mut)" onclick="rvWho(${i},'')">Don't know</button>`;
+  c.querySelector('input').focus();rematchSoon();return}
+ c.querySelector('.rbtn').innerHTML=g.v?rvDone(i,g):rvBtns(i);
+ if(v)rvNext(i)}
+async function rvWho(i,name){const g=RV.list[i],c=$(`#rg .rc[data-i="${i}"]`);name=(name||'').trim();
+ if(name){let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
+  if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
+  const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:p.key,verdict:'yes'});if(r.ok)g.who=p.name;rematchSoon()}
+ c.querySelector('.rbtn').innerHTML=rvDone(i,g);rvNext(i)}
+function rvNext(i){const next=[...document.querySelectorAll('#rg .rc')].find(x=>+x.dataset.i>i&&!RV.list[+x.dataset.i].v);
+ document.querySelectorAll('#rg .cur').forEach(x=>x.classList.remove('cur'));
+ if(next){next.classList.add('cur');RV.i=+next.dataset.i;next.scrollIntoView({block:'nearest',behavior:'smooth'})}rematchSoon()}
+function refreshNames(){for(const id of ['pnames','rnames']){const dl=$('#'+id);if(dl)dl.innerHTML=S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}}
 function rvPlay(i){const g=RV.list[i];play(g.file,Math.max(0,secs(g.start)-1),`${g.person}? @ ${g.start}`)}
 document.addEventListener('keydown',e=>{if(location.hash!=='#review'||$('#player').style.display==='flex'||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
  const g=RV.list&&RV.list[RV.i];if(!g)return;const k=e.key.toLowerCase();
