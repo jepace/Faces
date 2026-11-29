@@ -187,19 +187,59 @@ def touch_locks(dests):   # heartbeat for long videos, so locks don't look stale
 
 
 class Tee:
-    """Copy everything printed into out/facefind.log, so a days-long run leaves a record."""
-    def __init__(self, stream, path):
-        self.stream, self.fh = stream, open(path, "a", encoding="utf-8", buffering=1)
+    """Copy everything printed into out/facefind.log (time-stamped), so a days-long run
+    leaves a record."""
+    def __init__(self, stream, path, tag=""):
+        self.stream, self.fh, self.bol = stream, open(path, "a", encoding="utf-8", buffering=1), True
+        self.tag = tag
 
     def write(self, s):
         self.stream.write(s)
         try:
-            self.fh.write(s)
+            out = []
+            for part in s.splitlines(keepends=True):
+                if self.bol:
+                    out.append(time.strftime("%Y-%m-%d %H:%M:%S ") + self.tag)
+                out.append(part)
+                self.bol = part.endswith("\n")
+            self.fh.write("".join(out))
         except (OSError, ValueError):
             pass
 
     def flush(self):
         self.stream.flush()
+
+
+def log_error(cfg, where, extra=""):
+    """Full traceback of the exception being handled, into out/errors.log."""
+    import traceback
+    try:
+        with open(cfg.out / "errors.log", "a", encoding="utf-8") as fh:
+            fh.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} {HOST} {where} {extra}\n")
+            fh.write(traceback.format_exc())
+    except OSError:
+        pass
+
+
+def probe(path):
+    """What's in a video file, in one line (codec, size, length) for error reports."""
+    try:
+        p = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                            "format=format_name,duration,size:stream=codec_type,codec_name,width,height,"
+                            "sample_rate,channels", "-of", "json", str(path)],
+                           capture_output=True, text=True, timeout=60)
+        j = json.loads(p.stdout or "{}")
+        f = j.get("format", {})
+        if not f:
+            return "unreadable: " + (p.stderr.strip().splitlines() or ["ffprobe says nothing"])[-1][-200:]
+        st = ", ".join(f"{x.get('codec_type')}:{x.get('codec_name')}" +
+                       (f" {x.get('width')}x{x.get('height')}" if x.get("width") else "")
+                       for x in j.get("streams", []))
+        return (f"{f.get('format_name')} {float(f.get('duration') or 0):.0f}s "
+                f"{int(f.get('size') or 0) / 1e6:.0f}MB [{st}]" + (f" ffprobe: {p.stderr.strip()[-200:]}"
+                                                                   if p.stderr.strip() else ""))
+    except Exception as e:
+        return f"(ffprobe failed: {e})"
 
 
 def notify(cfg, title, body=""):
@@ -401,6 +441,17 @@ def scan_init(models, det_score):
 
 
 def scan_video(path, dest, cfg):
+    try:
+        r = _scan_video(path, dest, cfg)
+    except Exception:
+        import traceback
+        r = {"error": traceback.format_exc()}
+    if "error" in r:   # enough to diagnose without the file in hand
+        r["error"] += f"\n-- file: {probe(path)}"
+    return r
+
+
+def _scan_video(path, dest, cfg):
     t0 = time.time()
     tmp = tempfile.mkdtemp(prefix="facefind_", dir=cfg.tmp)
     try:
@@ -413,7 +464,8 @@ def scan_video(path, dest, cfg):
             return {"error": f"ffmpeg took over {cfg.timeout / 3600:.0f}h, gave up (damaged file?)"}
         frames = sorted(os.listdir(tmp))
         if not frames:
-            return {"error": (r.stderr.strip() or "no frames decoded")[-300:]}
+            return {"error": (r.stderr.strip() or "no frames decoded")[-1500:] +
+                    f"\n-- command: {' '.join(cmd)}"}
         T, B, S, E, wh = [], [], [], [], (0, 0)
         for i, name in enumerate(frames):
             img = cv2.imread(os.path.join(tmp, name))
@@ -1062,10 +1114,11 @@ def cmd_transcribe(cfg, a):
             print("\nStopping. Run transcribe again to resume.")
             sys.exit(1)
         except Exception as e:     # one bad file must never stop a days-long run
+            log_error(cfg, "transcribe", r)
             dur = f"{type(e).__name__}: {e}"
         release(dest)
         if isinstance(dur, str):
-            err.write_text(dur)
+            err.write_text(dur + f"\n-- file: {probe(v)}")
             print(f"[{n}/{len(todo)}] skipped {r}: {dur.strip().splitlines()[-1][:150] if dur.strip() else '?'}")
             nerr += 1
             streak = 0 if dur.startswith("no audio") else streak + 1
@@ -1500,6 +1553,7 @@ def cmd_run(cfg, a):
             except Exception as e:
                 import traceback
                 traceback.print_exc()
+                log_error(cfg, f"run/{name}")
                 print(f"{name} hit an error ({e}); carrying on with the next step.")
                 problems.append(f"{name}: {type(e).__name__}")
         if time.time() - t0 > 600 or problems:   # don't ping for a quick no-op check
@@ -1656,7 +1710,16 @@ def cmd_ui(cfg, a):
     def start(name, args):
         if alive(name):
             raise ValueError(f"{name} is already running")
+        old = logs / f"{name}.log"
+        if old.exists():   # keep the last 10 runs of each job
+            hist = logs / "history"
+            hist.mkdir(exist_ok=True)
+            os.replace(old, hist / f"{name}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(old.stat().st_mtime))}.log")
+            for f in sorted(hist.glob(f"{name}-*.log"))[:-10]:
+                f.unlink()
         fh = open(logs / f"{name}.log", "w", encoding="utf-8")
+        fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} started: facefind {' '.join(args)}\n")
+        fh.flush()
         # its own session: closing the page (or restarting `ui`) doesn't kill a days-long scan
         jobs[name] = subprocess.Popen([sys.executable, "-u", str(me)] + args, stdout=fh,
                                       stderr=subprocess.STDOUT, start_new_session=True,
@@ -1734,7 +1797,7 @@ def cmd_ui(cfg, a):
         def send_file(self, f):
             ctype = {".jpg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4",
                      ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
-                     ".csv": "text/csv"}.get(f.suffix.lower(), "application/octet-stream")
+                     ".csv": "text/csv", ".txt": "text/plain; charset=utf-8"}.get(f.suffix.lower(), "application/octet-stream")
             size = f.stat().st_size
             start, end = 0, size - 1
             rng = self.headers.get("Range")
@@ -1793,11 +1856,16 @@ def cmd_ui(cfg, a):
                     return self.send_file(inside(cfg.out, path[5:]))
                 if path.startswith("/video/"):
                     return self.send_file(inside(cfg.videos, path[7:]))
+                if path.startswith("/api/probe/"):
+                    return self.send({"info": probe(inside(cfg.videos, path[11:]))})
                 if path.startswith("/api/vtt/"):
                     f = inside(cfg.subs_dir, path[9:] + ".srt")
                     return self.send(srt_to_vtt(f) if f.exists() else "WEBVTT\n", "text/vtt; charset=utf-8")
             except (ValueError, OSError):
-                pass
+                log_error(cfg, "ui GET", path)
+            except Exception:
+                log_error(cfg, "ui GET", path)
+                return self.send("error (see errors.log)", "text/plain", 500)
             self.send("not found", "text/plain", 404)
 
         def body(self):
@@ -1810,6 +1878,7 @@ def cmd_ui(cfg, a):
             try:
                 return self.post()
             except Exception as e:   # tell the page what went wrong, in words
+                log_error(cfg, "ui POST", self.path)
                 return self.send({"ok": False, "msg": f"{type(e).__name__}: {e}"}, code=400)
 
         def post(self):
@@ -1817,6 +1886,15 @@ def cmd_ui(cfg, a):
             u = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(u.path)
             qs = dict(urllib.parse.parse_qsl(u.query))
+            if path == "/api/report":
+                f = make_report(cfg)
+                return self.send({"ok": True, "file": f.relative_to(cfg.out).as_posix()})
+            if path == "/api/clientlog":   # errors in the browser, so they're in the report too
+                j = json.loads(self.body()[:20000] or b"{}")
+                with open(cfg.out / "errors.log", "a", encoding="utf-8") as fh:
+                    fh.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} browser "
+                             f"{self.headers.get('User-Agent', '')[:120]}\n{json.dumps(j)[:4000]}\n")
+                return self.send({"ok": True})
             if path == "/api/correct":
                 j = json.loads(self.body())
                 if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no"):
@@ -2215,7 +2293,8 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
  let h=`<div class="card"><b>Setup check</b>${S.setup.length?`<ul>${S.setup.map(x=>`<li class="warn">${esc(x[1])}</li>`).join('')}</ul>`:'<p>Everything needed for scanning is in place. ✓</p>'}
   <button class="go" onclick="jobHere('models',{})">Download face models</button>
   <button class="go" onclick="jobHere('models',{whisper:true})">Download transcript model (470 MB)</button>
-  <button class="go" onclick="jobHere('doctor',{})">Run full check</button><pre id="jobout" hidden></pre></div>`;
+  <button class="go" onclick="jobHere('doctor',{})">Run full check</button>
+  <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><pre id="jobout" hidden></pre></div>`;
  for(const [title,fields] of SET){h+=`<div class="card"><b>${title}</b><div class="form">`+fields.map(([sec,k,label,type,help])=>{const v=val(sec,k);
    return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${v?'checked':''}>`:
     `<input type="${type}" step="any" data-s="${sec||''}" data-k="${k}" value="${esc(v??'')}" style="width:100%">`}<span class="saved"></span></div>`}).join('')+'</div>'+
@@ -2239,7 +2318,11 @@ let PL={file:'',apps:[],here:''};
 async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};
  v.src='/video/'+enc(file);$('#pk').src='/api/vtt/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
  v.onloadedmetadata=()=>{v.currentTime=t;v.play()};
- v.onerror=()=>{$('#pt').textContent=file+' — this browser can\'t play this kind of file (try Plex or VLC at '+(label||'')+')'};
+ v.onerror=async()=>{const me=v.error,code=me?['','aborted','network','decode','format not supported'][me.code]:'?';
+  $('#pt').textContent=file+' — this browser can\'t play it ('+code+'). Checking the file…';
+  const info=(await (await fetch('/api/probe/'+enc(file))).json()).info;
+  $('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
+  clog({video_error:code,file,info,msg:me&&me.message})};
  const I=S.interval||2,seg=await csv('segments');
  PL.apps=seg.filter(g=>g.file===file).map(g=>({who:g.person,s:secs(g.start),e:secs(g.end)+I})).sort((a,b)=>a.s-b.s);
  $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');
@@ -2272,7 +2355,7 @@ async function refresh(){
   <br><br><b>Transcribed</b>${bar(S.transcribed,S.videos)}${S.tr_err?` <span class="mut">· ${S.tr_err} with no audio</span>`:''}</div>
   <div class="card"><b>Start something</b><br>`+Object.entries(JOB).filter(([k])=>k!=='plex'||S.plex).map(([k,v])=>
   `<button class="go" ${running.includes(k)?'disabled':''} onclick="run('${k}')">${running.includes(k)?v+' (running…)':v}</button>`).join('')+
-  `<p class="mut">These keep going even if you close this page. Safe to stop and restart any time — finished videos are kept.</p></div>`;
+  `<p class="mut">Something not working? <button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><p class="mut">These keep going even if you close this page. Safe to stop and restart any time — finished videos are kept.</p></div>`;
  for(const j of Object.keys(S.jobs)){const t=await (await fetch('/api/log/'+j)).text();
   h+=`<div class="card"><b>${JOB[j]||j}</b> ${S.jobs[j]?`<span class="mut">running</span> <button class="go" style="background:var(--warn)" onclick="stopJob('${j}')">Stop</button>`:'<span class="mut">finished</span>'}<pre>${esc(t.split('\n').slice(-40).join('\n'))}</pre></div>`}
  $('#home').innerHTML=h;
@@ -2290,6 +2373,13 @@ async function loadVideos(){const rows=await csv('summary');
   $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r)).join('');
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
  $('#vp').onchange=$('#vq').oninput=$('#vs').onchange=()=>draw(1);draw(1)}
+// ---- anything that goes wrong in the page is sent to errors.log, for problem reports
+const clog=o=>{try{navigator.sendBeacon?navigator.sendBeacon('/api/clientlog',JSON.stringify({...o,page:location.hash})):0}catch(e){}};
+window.addEventListener('error',e=>clog({error:String(e.message),at:`${e.filename}:${e.lineno}:${e.colno}`,stack:e.error&&e.error.stack}));
+window.addEventListener('unhandledrejection',e=>clog({error:'promise: '+String(e.reason&&e.reason.message||e.reason),stack:e.reason&&e.reason.stack}));
+async function makeReport(btn){btn.disabled=true;btn.textContent='Writing…';const j=await post('/api/report');btn.disabled=false;btn.textContent='Make a problem report';
+ if(j.ok){const a=document.createElement('a');a.href='/out/'+enc(j.file);a.download=j.file;document.body.appendChild(a);a.click();a.remove()}
+ if(j.ok)btn.insertAdjacentHTML('afterend',` <a href="/out/${enc(j.file)}" download>Download ${esc(j.file)}</a> <span class="mut">— attach it when asking for help. Tokens and passwords are removed; file names and people's names are in it.</span>`)}
 // ---- search. Words: all must appear; "or" between alternatives; "quoted phrase"; -word excludes.
 function parseQ(q){return q.toLowerCase().split(/\s+or\s+/).map(alt=>{const t=[],x=[];
  for(const m of alt.matchAll(/(-?)"([^"]+)"|(-?)(\S+)/g)){const neg=m[1]||m[3],w=m[2]||m[4];if(w&&w!=='-')(neg?x:t).push(w)}
@@ -2336,6 +2426,85 @@ window.onhashchange=()=>show(location.hash.slice(1)||'home');
 ready.then(()=>show(location.hash.slice(1)||'home'));
 </script></body></html>"""
 
+# ======================================================================= problem report
+
+
+SECRET_KEYS = {"token", "smtp_password", "smtp_user", "ntfy", "email_to", "email_from"}
+
+
+def make_report(cfg, path=None):
+    """One text file with everything needed to diagnose a problem. Secrets are removed;
+    video file names and people's names are left in, because they're needed to diagnose."""
+    import contextlib
+    import io
+    import platform
+    out = []
+    add = lambda title, body: out.append(f"\n===== {title} =====\n{str(body).rstrip()}\n")
+
+    def tail(f, n):
+        try:
+            return "".join(Path(f).read_text(encoding="utf-8", errors="replace").splitlines(True)[-n:])
+        except OSError:
+            return "(none)"
+
+    def cmd_out(c):
+        try:
+            return subprocess.run(c, capture_output=True, text=True, timeout=30).stdout.strip()
+        except Exception as e:
+            return f"({e})"
+    me = Path(__file__).resolve()
+    ver = cmd_out(["git", "-C", str(me.parent), "log", "-1", "--format=%h %cd %s", "--date=short"])
+    out.append(f"facefind problem report  {time.strftime('%Y-%m-%d %H:%M:%S')}  host {HOST}\n"
+               f"Secrets (tokens, passwords, notification address) are removed.\n")
+    bi = cv2.getBuildInformation()
+    add("versions", f"facefind {ver}\npython {sys.version.split()[0]} on {platform.platform()}\n"
+        f"opencv {cv2.__version__} numpy {np.__version__}  cpus {os.cpu_count()}\n"
+        + "\n".join(l.strip() for l in bi.splitlines() if re.search(r"Parallel framework|DNN|Platform:", l)) +
+        f"\nffmpeg: {cmd_out(['ffmpeg', '-version']).splitlines()[0] if shutil.which('ffmpeg') else 'NOT FOUND'}"
+        f"\nwhisper: {shutil.which(cfg.tr.get('whisper', 'whisper-cli')) or cfg.tr.get('whisper', 'whisper-cli') + ' (not on PATH)'}")
+    try:
+        du = shutil.disk_usage(cfg.out)
+        add("disk", f"out/: {du.free / 1e9:.1f} GB free of {du.total / 1e9:.0f} GB")
+    except OSError:
+        pass
+    txt = cfg.path.read_text(encoding="utf-8")
+    txt = re.sub(rf"^(\s*({'|'.join(SECRET_KEYS)})\s*=\s*).*$", r"\1(removed)", txt, flags=re.M)
+    add("config", "\n".join(l for l in txt.splitlines() if l.strip() and not l.lstrip().startswith("#")))
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            cmd_doctor(cfg, None)
+            cmd_status(cfg, None)
+        except BaseException as e:
+            print(f"(check stopped: {e})")
+    add("setup check and status", buf.getvalue())
+    for f, title in ((cfg.faces_dir, "videos that couldn't be scanned"),
+                     (cfg.subs_dir, "videos that couldn't be transcribed")):
+        errs = sorted(f.rglob("*.err"), key=lambda x: -x.stat().st_mtime) if f.exists() else []
+        locks = list(f.rglob("*.lock")) if f.exists() else []
+        body = f"{len(errs)} total (newest 25 shown); {len(locks)} lock files\n"
+        for e in errs[:25]:
+            body += f"\n--- {e.relative_to(f).as_posix()}\n{tail(e, 25)}"
+        add(title, body)
+    add("errors.log (last 300 lines)", tail(cfg.out / "errors.log", 300))
+    add("facefind.log (last 300 lines)", tail(cfg.out / "facefind.log", 300))
+    ui = cfg.out / "ui_logs"
+    for f in sorted(ui.glob("*.log"), key=lambda x: -x.stat().st_mtime)[:6] if ui.exists() else []:
+        add(f"web page job: {f.stem} (last 80 lines)", tail(f, 80))
+    rep = "".join(out)
+    for v in [cfg.plex.get("token"), cfg.notify.get("smtp_password"), cfg.notify.get("ntfy")]:
+        if v:
+            rep = rep.replace(str(v), "(removed)")   # in case a secret turned up in a log
+    path = path or cfg.out / f"problem-report-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+    Path(path).write_text(rep, encoding="utf-8")
+    return path
+
+
+def cmd_report(cfg, a):
+    f = make_report(cfg)
+    print(f"Wrote {f} ({f.stat().st_size // 1024} KB).\nAttach it when you ask for help. Tokens and passwords are "
+          "removed; video file names and people's names are in it.")
+
 # ======================================================================= main
 
 
@@ -2375,6 +2544,7 @@ def main():
                    help="only people in at least this many videos (3; 1 with --only)")
     cmd("plex", "add a Plex collection per person (Dad, Rory...) to each video").add_argument(
         "--dry-run", action="store_true", help="show what would change, change nothing")
+    cmd("report", "write a problem report (one text file to attach when asking for help)")
     cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
     p.add_argument("--only", **ONLY)
@@ -2418,11 +2588,12 @@ def main():
     cfg = Cfg(a.config)
     set_only(cfg, getattr(a, "only", None))
     cfg.out.mkdir(parents=True, exist_ok=True)
-    if a.command in ("scan", "transcribe", "match", "run", "plex", "refs"):
-        sys.stdout = Tee(sys.stdout, cfg.out / "facefind.log")
+    if a.command not in ("ui", "status", "doctor", "report"):
+        sys.stdout = Tee(sys.stdout, cfg.out / "facefind.log", f"[{a.command}] ")
+        sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others,
+     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report,
      "notify": lambda cfg, a: print("Sent." if notify(cfg, "test", "Notifications work.")
                                    else "Nothing sent. Set up [notify] in the config first."), "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 

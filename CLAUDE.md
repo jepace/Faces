@@ -55,6 +55,12 @@ as a way to find footage of Rory's late father.
   `match` always uses the whole library (`list_videos(everything=True)`).
 - Paths in outputs are relative to `videos`, so different machines can share one `out/`.
 
+## Diagnostics
+- When the user reports a problem, ask for the problem report (`facefind.py report` / the UI button).
+  `make_report` collects versions, the redacted config, doctor+status output, .err files, errors.log, and
+  facefind.log/job log tails. `log_error()` writes tracebacks to out/errors.log. The page sends JS errors
+  and video playback errors (with ffprobe info) to /api/clientlog. Keep new code paths logging that way.
+
 ## Conventions
 - Always commit and push to `main` (the user's standing instruction). No feature branches.
 - The outputs are spreadsheets (CSV). The user loves a spreadsheet.

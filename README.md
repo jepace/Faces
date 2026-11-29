@@ -102,6 +102,26 @@ Run it in `tmux` so it survives closing the terminal. It's built to be stopped a
 - Everything printed is also appended to `out/facefind.log`.
 - If `run` hits an unexpected error in one step, it logs it and moves on to the next.
 
+## When something goes wrong
+Click **Make a problem report** (Home or Settings), or run `python3 facefind.py report`. It writes one text
+file to attach when you ask for help. It includes:
+- versions of facefind, Python, OpenCV and ffmpeg, plus free disk space
+- the config, with tokens, passwords and the notification address removed
+- the setup check and progress counts
+- every failed video's error, including the exact ffmpeg command and what's inside the file (codec, size, length)
+- the full traceback of any crash, in the page or in a job
+- the recent log and the output of the last jobs started from the page
+
+Video file names and people's names are left in, because they're needed to diagnose problems.
+
+Where things are logged, if you want to look yourself:
+| File | What |
+|---|---|
+| `out/facefind.log` | everything every job printed, time-stamped |
+| `out/errors.log` | full tracebacks, including errors in the web page and videos the browser couldn't play |
+| `out/ui_logs/` | output of jobs started from the page; `history/` keeps the last 10 runs of each |
+| `out/faces/**.err`, `out/transcripts/**.err` | why a particular video failed |
+
 ## Start on boot (FreeBSD)
 ```sh
 cp contrib/rc.d/facefind /usr/local/etc/rc.d/ && chmod 555 /usr/local/etc/rc.d/facefind
