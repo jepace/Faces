@@ -54,6 +54,12 @@ python3 facefind.py ui                    # then open http://localhost:8765
 python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at home
 ```
 - **Home**: progress, plus buttons to start each step. A job started here keeps running after you close the page.
+- **Review**: check what facefind matched by itself, before you trust it. Every automatic appearance gets a card
+  with the face it matched, the name it guessed, when, and how sure it was. **✓ Yes** or **✗ No**, or use
+  the keyboard: **Y** / **N**, and **Space** to play that moment. It opens on the video you processed last and
+  shows "12 of 30 checked". Sort by video order or **least sure first**. **All the rest are right** finishes
+  a video in one click. Answers are saved as corrections (✓ strengthens that person, ✗ teaches it otherwise),
+  and faces are re-matched automatically.
 - **People**: everyone, sorted A–Z by first or last name, by screen time, or by number of videos. Add a
   person with the **Add a person** box. Below that is **Faces to name**: the faces that don't match anyone yet,
   one video at a time, starting with the video you processed last (pick any other video, or "All videos").

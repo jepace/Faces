@@ -905,8 +905,12 @@ def cmd_match(cfg, a):
                 ts = sorted((tt, v[0]) for tt, v in by_t.items())
                 segs = segments(ts, interval)
                 hits_rows += [[r, names[j], fmt_t(tt), round(tt, 1), round(s, 3)] for tt, s in ts]
-                seg_rows += [[r, names[j], fmt_t(s0), fmt_t(s1), round(s1 - s0 + interval),
-                              round(pk, 3), c] for s0, s1, pk, c in segs]
+                fwh = " ".join(str(int(x)) for x in d["frame_wh"])
+                for s0, s1, pk, c in segs:   # remember the clearest face of each appearance (for Review)
+                    pt = max((tt for tt in by_t if s0 <= tt <= s1), key=lambda tt: by_t[tt][0])
+                    seg_rows.append([r, names[j], fmt_t(s0), fmt_t(s1), round(s1 - s0 + interval),
+                                     round(pk, 3), c, round(pt, 1),
+                                     " ".join(str(int(v)) for v in by_t[pt][1]), fwh])
                 bt, (bs, bb) = max(by_t.items(), key=lambda kv: kv[1][0])
                 thumb = ""
                 if cfg.thumbs and r in vids:
@@ -926,7 +930,7 @@ def cmd_match(cfg, a):
     o = cfg.out
     write_csv(o / "hits.csv", ["file", "person", "time", "seconds", "score"], hits_rows)
     write_csv(o / "segments.csv", ["file", "person", "start", "end", "length_s",
-                                   "peak_score", "frames"], seg_rows)
+                                   "peak_score", "frames", "peak_at", "box", "frame_wh"], seg_rows)
     write_csv(o / "summary.csv", ["file", "person", "duration", "seconds_on_screen",
                                   "appearances", "first_seen", "best_score", "best_at",
                                   "thumbnail", "date", "date_from"], sum_rows)
@@ -2158,6 +2162,17 @@ def cmd_ui(cfg, a):
                         st = converting[r] = {"state": "converting", "pct": 0}
                         make_playable(cfg, src, dest, st)
                     return self.send(st)
+                if path == "/api/crop":   # one face, cut from a video frame, cached
+                    import hashlib
+                    src = inside(cfg.videos, qs["file"])
+                    key = hashlib.sha1(f"{qs['file']}|{qs['t']}|{qs['box']}".encode()).hexdigest()[:20]
+                    dest = cfg.out / "crops" / f"{key}.jpg"
+                    if not dest.exists():
+                        box = [float(x) for x in qs["box"].split()]
+                        wh = [int(x) for x in qs["wh"].split()]
+                        if not grab_face(cfg, src, float(qs["t"]), box, wh, dest):
+                            return self.send("no frame", "text/plain", 404)
+                    return self.send_file(dest)
                 if path.startswith("/api/probe/"):
                     return self.send({"info": probe(inside(cfg.videos, path[11:]))})
                 if path.startswith("/api/vtt/"):
@@ -2367,6 +2382,7 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
 .chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}.chips span.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.rc.cur{outline:3px solid var(--acc)}.rc.rv-yes{border-color:var(--acc);opacity:.75}.rc.rv-no{border-color:var(--warn);opacity:.6}
 .lrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line)}.lrow .click{cursor:pointer}.small{font-size:12px;width:100%}
 .pill{font-size:12px;border-radius:10px;padding:0 7px;border:1px solid var(--line)}.pill.ok{color:var(--acc);border-color:var(--acc)}.pill.bad{color:var(--warn);border-color:var(--warn)}.pill.busy{color:var(--ink)}.pill.no{color:var(--mut)}
 .actions{position:sticky;bottom:8px;box-shadow:0 2px 12px #0002}
@@ -2402,6 +2418,7 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 <span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
 <section id="library"></section>
+<section id="review"></section>
 <section id="settings"></section>
 </main>
 <div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls crossorigin="anonymous"><track id="pk" kind="subtitles" srclang="en" label="What was said" default></video>
@@ -2412,7 +2429,7 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const secs=t=>{const p=(t||'0:0:0').split(':').map(Number);return p[0]*3600+p[1]*60+p[2]};
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
-const T={home:'Home',people:'People',library:'Library',videos:'Videos',search:'Search',reels:'Highlight reels',settings:'Settings'};
+const T={home:'Home',review:'Review',people:'People',library:'Library',videos:'Videos',search:'Search',reels:'Highlight reels',settings:'Settings'};
 let S={},cache={};
 $('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
 $('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
@@ -2420,7 +2437,7 @@ function show(h,keep){const [t,arg]=h.split('/');if(!T[t])return show('home');
  document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));
  if(location.hash.slice(1)!==h)location.hash=h;
  if(t==='people')arg?loadPerson(decodeURIComponent(arg)):loadPeople();
- if(t==='videos')loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='settings')loadSettings();if(!keep)window.scrollTo(0,0)}
+ if(t==='videos')loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='review')loadReview();if(t==='settings')loadSettings();if(!keep)window.scrollTo(0,0)}
 // ---- paging: render(page) draws a page; pager() draws Prev / Page x of y / Next
 function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.innerHTML='';return}
  el.className='pager';el.innerHTML=`<button ${page<=1?'disabled':''}>‹ Prev</button><span class="mut">Page ${page} of ${n}</span><button ${page>=n?'disabled':''}>Next ›</button>`;
@@ -2583,6 +2600,55 @@ async function setAside(key,photo,btn){if((await post(`/api/setaside/${key}?phot
 
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
 
+// ---------------------------------------------------------------- Review: check what was matched automatically
+let RV={};
+async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments'),csv('corrections'),libData()]);
+ const I=S.interval||2,key=n=>(S.people.find(p=>p.name===n)||{}).key;
+ // an appearance counts as checked once there's a ✓/✗ for that person inside it
+ const verdict=g=>{const k=key(g.person),a=secs(g.start)-1,b=secs(g.end)+I+1;
+  const c=cor.filter(c=>c.file===g.file&&(c.person===k||c.person===g.person)&&+c.seconds>=a&&+c.seconds<=b);return c.length?c[c.length-1].verdict:''};
+ const per={};for(const g of seg)(per[g.file]??=[]).push({...g,v:verdict(g)});
+ const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
+ if(!vids.length){$('#review').innerHTML='<div class="card">Nothing to check yet. Process a video in <a href="#library">Library</a> and name a few faces on <a href="#people">People</a>; the matches it then makes show up here.</div>';return}
+ let cur=pref('r.video','');if(!per[cur])cur=vids[0];
+ const todo=f=>per[f].filter(g=>!g.v).length;
+ $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself. Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>Space</b> = play that moment.
+   Answers are saved as corrections, so it learns from each one.</p>
+  <div class="bar2"><select id="rv">${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${todo(f)?todo(f)+' to check':'all checked ✓'} · processed ${ago(procT(f))}</option>`).join('')}</select>
+  <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>
+  <label class="mut"><input type="checkbox" id="rh" ${pref('r.hide','1')==='1'?'checked':''}> hide checked</label><span id="rn" class="mut"></span>
+  <button class="go" style="background:var(--mut)" id="rall">✓ All the rest are right</button></div></div><div class="grid" id="rg"></div>`;
+ $('#ro').value=pref('r.order','time');
+ const draw=()=>{const f=$('#rv').value,list=per[f].slice().sort($('#ro').value==='unsure'?(a,b)=>a.peak_score-b.peak_score:(a,b)=>secs(a.start)-secs(b.start));
+  const shown=$('#rh').checked?list.filter(g=>!g.v):list,done=list.length-list.filter(g=>!g.v).length;
+  $('#rn').textContent=`${done} of ${list.length} checked`;
+  RV={file:f,list:shown,i:0};
+  $('#rg').innerHTML=shown.map((g,i)=>{const t=+g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
+   return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb" loading="lazy" src="${img}" style="aspect-ratio:1;object-fit:cover" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ (re-match to see the face)</div>`}
+    <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
+    <div class="bar2 rbtn">${g.v?`<b>${g.v==='yes'?'✓ Yes':'✗ No'}</b> <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`:
+     `<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`}</div></div>`}).join('')||
+   '<p class="mut">Everything in this video has been checked. ✓ Pick another video above.</p>';
+  const first=$('#rg .rc:not(.rv-yes):not(.rv-no)');if(first){first.classList.add('cur');RV.i=+first.dataset.i}};
+ for(const [id,k] of [['rv','r.video'],['ro','r.order']])$('#'+id).onchange=e=>{setPref(k,e.target.value);draw()};
+ $('#rh').onchange=e=>{setPref('r.hide',e.target.checked?'1':'0');draw()};
+ $('#rall').onclick=async()=>{const rest=RV.list.filter(g=>!g.v);if(!rest.length||!confirm(`Mark the ${rest.length} unchecked appearance${rest.length>1?'s':''} in this video as right?`))return;
+  for(const g of rest)await rvSave(g,'yes');draw();rematchSoon()};
+ draw()}
+async function rvSave(g,v){const k=(S.people.find(p=>p.name===g.person)||{}).key;if(!k)return;
+ const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:k,verdict:v});if(r.ok){g.v=v;cache.corrections=undefined}}
+async function rvSet(i,v){const g=RV.list[i];if(!v){g.v='';}else await rvSave(g,v);
+ const c=$(`#rg .rc[data-i="${i}"]`);c.classList.remove('rv-yes','rv-no','cur');if(g.v)c.classList.add('rv-'+g.v);
+ c.querySelector('.rbtn').innerHTML=g.v?`<b>${g.v==='yes'?'✓ Yes':'✗ No'}</b> <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`:
+  `<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
+ const done=RV.list.filter(g=>g.v).length;$('#rn').textContent=`${done} of ${RV.list.length} checked`;
+ if(v){const next=[...document.querySelectorAll('#rg .rc')].find(x=>+x.dataset.i>i&&!RV.list[+x.dataset.i].v);
+  document.querySelectorAll('#rg .cur').forEach(x=>x.classList.remove('cur'));if(next){next.classList.add('cur');RV.i=+next.dataset.i;next.scrollIntoView({block:'nearest',behavior:'smooth'})}
+  rematchSoon()}}
+function rvPlay(i){const g=RV.list[i];play(g.file,Math.max(0,secs(g.start)-1),`${g.person}? @ ${g.start}`)}
+document.addEventListener('keydown',e=>{if(location.hash!=='#review'||$('#player').style.display==='flex'||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
+ const g=RV.list&&RV.list[RV.i];if(!g)return;const k=e.key.toLowerCase();
+ if(k==='y'){rvSet(RV.i,'yes');e.preventDefault()}else if(k==='n'){rvSet(RV.i,'no');e.preventDefault()}else if(k===' '){rvPlay(RV.i);e.preventDefault()}});
 // ---------------------------------------------------------------- Library: browse the videos folder, act on any part
 let LIB={st:{},dates:{},open:new Set(['']),sel:new Set(),q:'',show:'all'};
 async function loadLibrary(){
@@ -2753,7 +2819,7 @@ async function run(n,opts){const r=await post('/api/run/'+n,opts||{});cache={};s
 async function stopJob(n){if(confirm('Stop '+(JOB[n]||n)+'? Finished videos are kept; you can start it again later.')){await post('/api/stop/'+n);setTimeout(refresh,1500)}}
 function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
 const JOB={process:'Processing picked videos',others:'Finding faces to name',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
-const NEXT={process:['Name the faces it found','people'],others:['Name the faces it found','people'],match:['See who was found','people'],
+const NEXT={process:['Name or check the faces it found','people'],others:['Name the faces it found','people'],match:['Check what it found','review'],
  scan:['Process them to find faces','library'],run:['See who was found','people'],reel:['Watch it','reels'],doctor:['Settings','settings'],models:['Settings','settings']};
 function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim());
  const si=L.map(l=>/^== \d\/\d/.test(l)).lastIndexOf(true),step=si>=0?L[si]:null;

@@ -39,6 +39,8 @@ as a way to find footage of Rory's late father.
   for --only/few videos) and saves example crops to `out/others/`. Rows in others.csv have stable ids, and each
   has `<id>.npy` (centroid) and `files`. A --only run replaces only rows from those videos. `match` prunes rows that
   now match someone (`prune_others`). The UI lists them per video, most recently processed first, with one name box.
+- Review tab: segments.csv has peak_at/box/frame_wh for each appearance; /api/crop cuts and caches that face
+  (out/crops/). An appearance is 'checked' when corrections.csv has a ✓/✗ for that person inside it.
 - `scores.csv`: per person per video best score even below the threshold; drives the UI threshold slider.
 - `dates.csv` (`update_dates`): source order is you > name > metadata > file time. File-time dates are
   kept off the timeline.
