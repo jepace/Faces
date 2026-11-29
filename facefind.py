@@ -513,7 +513,8 @@ def cmd_scan(cfg, a):
         try:   # fail here, once, with a clear message, not in every worker against every video
             load_models(cfg.models, cfg.det_score)
         except cv2.error as e:
-            sys.exit(f"OpenCV couldn't load the face models: {e}\nTry deleting {cfg.models} and "
+            sys.exit(OPENCV_NO_PROTOBUF if "Protobuf" in str(e) else
+                     f"OpenCV couldn't load the face models: {e}\nTry deleting {cfg.models} and "
                      f"running again, or make a problem report.")
     print(f"{time.ctime()}  scan on {HOST}: {len(vids)} videos, {len(vids) - len(todo)} done/skipped, "
           f"{len(todo)} to scan, {cfg.workers} workers.\n")
@@ -1327,6 +1328,10 @@ def cmd_doctor(cfg, a):
     say(bool(shutil.which("ffmpeg")), "ffmpeg", "install ffmpeg and make sure it's on PATH")
     bad = missing_models(cfg.models)
     say(not bad, f"face models in {cfg.models}", "python3 facefind.py models")
+    if not bad:
+        e = models_load_error(cfg)
+        say(not e, "OpenCV can load the face models",
+            OPENCV_NO_PROTOBUF.replace("\n", "\n           ") if "Protobuf" in e else e[-300:])
     vok = cfg.videos.is_dir()
     say(vok, f"videos folder {cfg.videos}",
         "check `videos` in the config, and that the share is mounted")
@@ -1804,6 +1809,30 @@ def config_remove_person(path, key):
     Path(path).write_text(txt, encoding="utf-8")
 
 
+_load_ok = {}
+
+
+def models_load_error(cfg):
+    """'' if OpenCV can actually load the face models, else why not (cached per model files)."""
+    if missing_models(cfg.models):
+        return "missing"
+    key = tuple((cfg.models / n).stat().st_mtime for n in MODEL_MIN_BYTES)
+    if key not in _load_ok:
+        try:
+            load_models(cfg.models, 0.7)
+            _load_ok[key] = ""
+        except cv2.error as e:
+            _load_ok[key] = str(e)
+    return _load_ok[key]
+
+
+OPENCV_NO_PROTOBUF = (
+    "This OpenCV was built without Protobuf, so it can't read the face models (.onnx).\n"
+    "On FreeBSD the py312-opencv-python-headless package is built that way. Fix: use the main\n"
+    "opencv package's Python bindings, or build graphics/opencv from ports with Python enabled.\n"
+    "See the README, 'FreeBSD: OpenCV that can read the models'.")
+
+
 def setup_problems(cfg):
     """What stands between this config and a first run, in plain words (for the web page)."""
     out = []
@@ -1811,6 +1840,11 @@ def setup_problems(cfg):
         out.append(("videos", f"Can't see the videos folder ({cfg.videos}). Set it in Settings."))
     if missing_models(cfg.models):
         out.append(("models", "The face models aren't downloaded yet."))
+    else:
+        e = models_load_error(cfg)
+        if e:
+            out.append(("opencv", OPENCV_NO_PROTOBUF if "Protobuf" in e else
+                        f"OpenCV can't load the face models: {e[-300:]}"))
     if not shutil.which("ffmpeg"):
         out.append(("ffmpeg", "ffmpeg isn't installed (or isn't on PATH)."))
     return out

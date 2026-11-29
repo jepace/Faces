@@ -217,6 +217,17 @@ python3.12 -c "import cv2; cv2.FaceDetectorYN; print(cv2.__version__)"   # must 
 pkg install whisper.cpp || (cd /usr/ports/audio/whisper.cpp && make install clean)
 ```
 
+**FreeBSD: OpenCV that can read the models.** The `py312-opencv-python-headless` package is built
+without Protobuf, so it can't load the face models (`doctor` says so). Use one built with it:
+```sh
+pkg info -l opencv | grep -i cv2        # does the main opencv package include Python bindings?
+#   yes -> pkg delete py312-opencv-python-headless && pkg install opencv
+#   no  -> build it from ports (about an hour), with PYTHON (and PROTOBUF, if listed) ticked:
+cd /usr/ports/graphics/opencv && make config && make install clean
+python3.12 facefind.py doctor           # look for "ok  OpenCV can load the face models"
+```
+Or skip it: run `scan` on the Mac or Windows box against the share (their pip OpenCV works), and use Tigger for the rest.
+
 **Mac (Apple Silicon)**: the best machine for transcripts, since whisper.cpp uses the GPU via Metal
 ```sh
 brew install python ffmpeg whisper-cpp
