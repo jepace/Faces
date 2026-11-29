@@ -1207,8 +1207,12 @@ def cmd_transcribe(cfg, a):
     sidecar = bool(tr.get("plex_sidecar", False))
     extra = [str(x) for x in tr.get("extra_args", [])]
     vids = list_videos(cfg)
-    todo = [v for v in vids if not (cfg.subs_dir / (rel(cfg, v) + ".srt")).exists()
-            and (a.retry_errors or cfg.only or not (cfg.subs_dir / (rel(cfg, v) + ".err")).exists())]
+    def needs(v):
+        srt = cfg.subs_dir / (rel(cfg, v) + ".srt")
+        if srt.exists():   # redo transcripts where whisper got stuck repeating itself (once)
+            return srt_loops(srt) and not srt.with_name(srt.name + ".redone").exists()
+        return a.retry_errors or cfg.only or not (cfg.subs_dir / (rel(cfg, v) + ".err")).exists()
+    todo = [v for v in vids if needs(v)]
     if a.limit:
         todo = todo[:a.limit]
     print(f"{time.ctime()}  transcribe on {HOST}: {len(vids)} videos, {len(todo)} to transcribe.\n")
@@ -1217,6 +1221,10 @@ def cmd_transcribe(cfg, a):
         r = rel(cfg, v)
         dest = cfg.subs_dir / (r + ".srt")
         err = dest.with_name(dest.name[:-4] + ".err")
+        if dest.exists() and srt_loops(dest):
+            dest.with_name(dest.name + ".redone").write_text("re-transcribed after a loop\n")
+            dest.unlink()
+            print(f"   redoing {r}: its transcript was stuck repeating one line")
         if dest.exists() or not claim(dest):   # another machine got to it first
             busy += 1
             continue
@@ -1275,20 +1283,43 @@ def transcribe_one(cfg, v, dest, exe, threads, lang, extra):
             return "no audio: " + (p.stderr or "no audio track")
         dur = (os.path.getsize(wav) - 44) / 32000
         base = os.path.join(td, "out")
-        try:
-            p = subprocess.run([exe, "-m", cfg.tr["model"], "-f", wav, "-l", lang, "-t", threads,
-                                "-osrt", "-of", base, "-np"] + extra,
-                               capture_output=True, text=True, timeout=cfg.timeout)
-        except subprocess.TimeoutExpired:
-            return f"whisper took over {cfg.timeout / 3600:.0f}h"
-        if not os.path.exists(base + ".srt"):
-            return "whisper failed: " + p.stderr[-2000:]
+        # -mc 0: don't feed whisper its own previous text, which is what makes it loop
+        # ("Don't make this happen." x 25 over a noisy party); -bs 5: search harder
+        tries = [["-mc", "0", "-bs", "5"], ["-mc", "0", "-bs", "5", "-et", "2.8", "-tp", "0.4"]]
+        for n, flags in enumerate(tries):
+            try:
+                p = subprocess.run([exe, "-m", cfg.tr["model"], "-f", wav, "-l", lang, "-t", threads,
+                                    "-osrt", "-of", base, "-np"] + flags + extra,
+                                   capture_output=True, text=True, timeout=cfg.timeout)
+            except subprocess.TimeoutExpired:
+                return f"whisper took over {cfg.timeout / 3600:.0f}h"
+            if not os.path.exists(base + ".srt"):
+                return "whisper failed: " + p.stderr[-2000:]
+            if not srt_loops(base + ".srt"):
+                break
+            if n + 1 < len(tries):
+                print("   (whisper got stuck repeating itself; trying again more carefully)")
+            else:
+                print("   (whisper still repeats itself on this one; the repeats are hidden in search)")
         part = dest.with_name(dest.name + ".part")
         shutil.copyfile(base + ".srt", part)
         os.replace(part, dest)    # only complete transcripts count as done
     return dur
 
 # ======================================================================= index
+
+
+def srt_loops(path):
+    """True if whisper got stuck: one line makes up a big share of a transcript."""
+    lines = []
+    for block in re.split(r"\n\s*\n", Path(path).read_text(encoding="utf-8", errors="replace").strip()):
+        b = block.strip().splitlines()
+        if len(b) >= 3:
+            lines.append(" ".join(b[2:]).strip().lower())
+    if len(lines) < 6:
+        return False
+    top = max(lines.count(x) for x in set(lines))
+    return top >= 5 and top / len(lines) >= 0.35
 
 
 def parse_srt(path):
@@ -1298,7 +1329,7 @@ def parse_srt(path):
     - on long quiet stretches it can repeat one line over and over: keep the first."""
     txt = Path(path).read_text(encoding="utf-8", errors="replace")
     ts = r"(\d+):(\d+):(\d+)[,.](\d+)"
-    last, repeats = None, 0
+    seen = {}   # text -> recent start times
     for block in re.split(r"\n\s*\n", txt.strip()):
         lines = block.strip().splitlines()
         for k, line in enumerate(lines):
@@ -1309,9 +1340,10 @@ def parse_srt(path):
                 e = g[4] * 3600 + g[5] * 60 + g[6] + g[7] / 1000
                 text = " ".join(lines[k + 1:]).strip()
                 if text:
-                    repeats = repeats + 1 if text == last else 0
-                    last = text
-                    if repeats < 2:
+                    key = text.lower()
+                    recent = [x for x in seen.get(key, []) if s - x < 60]
+                    seen[key] = recent + [s]
+                    if len(recent) < 2:   # a third time within a minute is whisper looping
                         yield s, min(e, s + min(12.0, 2.0 + len(text.split()) / 3)), text
                 break
 
@@ -1496,7 +1528,8 @@ def whisper_selftest(cfg, exe):
         t0 = time.time()
         try:
             p = subprocess.run([exe, "-m", cfg.tr["model"], "-f", wav, "-l", cfg.tr.get("language", "en"),
-                                "-osrt", "-of", base, "-np"], capture_output=True, text=True, timeout=300)
+                                "-osrt", "-of", base, "-np", "-mc", "0", "-bs", "5", "-et", "2.8", "-tp", "0.4"],
+                               capture_output=True, text=True, timeout=300)   # same options real runs use
         except subprocess.TimeoutExpired:
             return "whisper.cpp took over 5 minutes for 5 seconds of sound"
         except OSError as e:

@@ -19,7 +19,9 @@ as a way to find footage of Rory's late father.
 - `match`: the fast pass. Compares the saved embeddings to `refs/<person>/` photos, then
   rewrites the CSVs (summary, segments, matrix, hits) and the thumbnails.
 - `transcribe`: whisper.cpp writes `.srt` files to `out/transcripts/`, plus an optional
-  `<video>.en.srt` Plex sidecar.
+  `<video>.en.srt` Plex sidecar. Runs with `-mc 0 -bs 5` (no previous-text context: it stops the
+  repetition loops); if `srt_loops()` still sees one, it retries with `-et 2.8 -tp 0.4`. Existing looping .srt files
+  are redone once (`.redone` marker). `parse_srt` caps how long a line is shown and hides 3rd+ repeats within 60 s.
 - `index`: merges segments and transcript lines into `index.csv`.
 - `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV.
 - Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
