@@ -120,9 +120,31 @@ class Cfg:
         self.subs_dir = self.out / "transcripts"
 
 
-def list_videos(cfg):
+def list_videos(cfg, everything=False):
     return [p for p in sorted(cfg.videos.rglob("*"))
-            if p.suffix.lower() in VIDEO_EXTS and p.is_file() and not p.name.startswith("._")]
+            if p.suffix.lower() in VIDEO_EXTS and p.is_file() and not p.name.startswith("._")
+            and (everything or wanted(cfg, rel(cfg, p)))]
+
+
+def set_only(cfg, paths):
+    """--only: limit work to some videos or folders (absolute, or relative to `videos`)."""
+    cfg.only = []
+    for x in paths or []:
+        q = Path(x).expanduser()
+        q = q.resolve() if q.is_absolute() or q.exists() else (cfg.videos / x).resolve()
+        try:
+            r = q.relative_to(cfg.videos.resolve()).as_posix()
+        except ValueError:
+            sys.exit(f"{x} isn't inside your videos folder ({cfg.videos}).\n"
+                     f"Either move it there, or point `videos` in the config at its folder.")
+        if not q.exists():
+            sys.exit(f"Can't find {q}")
+        cfg.only.append("" if r == "." else r)
+
+
+def wanted(cfg, r):
+    only = getattr(cfg, "only", None)
+    return not only or any(o == "" or r == o or r.startswith(o + "/") for o in only)
 
 
 def rel(cfg, p):
@@ -760,7 +782,7 @@ def cmd_match(cfg, a):
     thr = np.array([cfg.people[k]["threshold"] for k in keys], np.float32)
     R = np.concatenate([refs[k] for k in keys])
     owner = np.concatenate([[i] * len(refs[k]) for i, k in enumerate(keys)])
-    vids = {rel(cfg, v): v for v in list_videos(cfg)}
+    vids = {rel(cfg, v): v for v in list_videos(cfg, everything=True)}   # match is always whole-library
     hits_rows, seg_rows, sum_rows, matrix, near_rows = [], [], [], [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
     dates = update_dates(cfg, sorted(set(vids) | {n.relative_to(cfg.faces_dir).as_posix()[:-4]
@@ -884,6 +906,8 @@ def cmd_others(cfg, a):
     F, META = [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
     print(f"\nCollecting unmatched faces from {len(scanned)} videos...")
+    scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])]
+    min_v = a.min_videos if a.min_videos is not None else (1 if cfg.only else 3)
     for npz in scanned:
         r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
         d = np.load(npz)
@@ -937,7 +961,7 @@ def cmd_others(cfg, a):
     for j in range(len(C)):
         mem = np.flatnonzero(lab == j)
         vids_ = {META[i][0] for i in mem}
-        if len(vids_) < max(2, a.min_videos) or len(mem) < 4:
+        if len(vids_) < min_v or len(mem) < 4:
             continue
         if len(ignored) and (ignored @ C[j]).max() >= same:
             continue
@@ -949,15 +973,16 @@ def cmd_others(cfg, a):
         f.unlink()
     rows, cents_out = [], []
     vids = {rel(cfg, v): v for v in list_videos(cfg)}
-    print(f"  {len(groups)} people turn up in {max(2, a.min_videos)}+ videos. Saving examples...")
+    print(f"  {len(groups)} people turn up in {min_v}+ video{'s' if min_v > 1 else ''}. Saving examples...")
     for gi, (nv, nf, j, mem) in enumerate(groups, 1):
         order = mem[np.argsort(-(F[mem] @ C[j]))]   # most typical first, one per video
         ex, seen = [], set()
         for i in order:
             r, t, box, wh = META[i]
-            if r in seen or r not in vids:
+            k = r if nv >= 6 else (r, int(t // 5))   # few videos: several moments from each
+            if k in seen or r not in vids:
                 continue
-            seen.add(r)
+            seen.add(k)
             dest = odir / f"g{gi:03d}_{len(ex) + 1}.jpg"
             if grab_face(cfg, vids[r], t, box, wh, dest):
                 ex.append((r, t, dest.name))
@@ -1449,7 +1474,7 @@ def cmd_run(cfg, a):
     """Every step that still has work, in order. With --watch it never stops:
     a crash in one step is logged, and the loop carries on after a pause."""
     a.redo_thumbs = a.dry_run = a.force = False
-    a.quiet_notify, a.top, a.min_videos = True, 40, 3
+    a.quiet_notify, a.top, a.min_videos = True, 40, None
     while True:
         t0, problems = time.time(), []
         steps = [("scan", cmd_scan), ("match", cmd_match)]
@@ -2054,22 +2079,29 @@ def main():
     cmd("status", "show how far along everything is")
     cmd("refs", "pull reference photos from a Google Takeout").add_argument(
         "--force", action="store_true", help="redo Takeout refs")
+    ONLY = dict(action="append", metavar="PATH",
+                help="just this video or folder (absolute, or inside `videos`); can repeat")
     p = cmd("scan", "SLOW: find every face in every video (run once, resumable)")
+    p.add_argument("--only", **ONLY)
     p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
     p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
     cmd("match", "FAST: who is in which video -> spreadsheets").add_argument(
         "--redo-thumbs", action="store_true", help="regenerate thumbnails")
     p = cmd("transcribe", "SLOW: whisper.cpp subtitles for every video")
+    p.add_argument("--only", **ONLY)
     p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
     p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
     cmd("index", "one master spreadsheet: who's on screen + what was said")
     p = cmd("others", "who else is in here? group the faces that don't match anyone")
+    p.add_argument("--only", **ONLY)
     p.add_argument("--top", type=int, default=40, help="how many groups to show (40)")
-    p.add_argument("--min-videos", type=int, default=3, help="only people in this many videos (3)")
+    p.add_argument("--min-videos", type=int, default=None,
+                   help="only people in at least this many videos (3; 1 with --only)")
     cmd("plex", "add a Plex collection per person (Dad, Rory...) to each video").add_argument(
         "--dry-run", action="store_true", help="show what would change, change nothing")
     cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
+    p.add_argument("--only", **ONLY)
     p.add_argument("--watch", type=float, default=0, metavar="HOURS",
                    help="keep going: check for new videos every HOURS")
     p.add_argument("--retry-errors", action="store_true")
@@ -2103,6 +2135,7 @@ def main():
     if a.command == "init":
         return cmd_init(a)
     cfg = Cfg(a.config)
+    set_only(cfg, getattr(a, "only", None))
     cfg.out.mkdir(parents=True, exist_ok=True)
     if a.command in ("scan", "transcribe", "match", "run", "plex", "refs"):
         sys.stdout = Tee(sys.stdout, cfg.out / "facefind.log")

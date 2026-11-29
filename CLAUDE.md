@@ -48,6 +48,8 @@ as a way to find footage of Rory's late father.
   the person's other photos is highest. Photos below `ref_agree` are set aside (`refs_report.csv`).
 - `refs`: harvests reference photos from Google Takeout. The user won't do a full Takeout, so
   the main path is reference photos downloaded by hand (Shift+D from Google Photos).
+- `--only PATH` (scan/transcribe/others/run) → `cfg.only` prefixes, applied by `list_videos`/`wanted`.
+  `match` always uses the whole library (`list_videos(everything=True)`).
 - Paths in outputs are relative to `videos`, so different machines can share one `out/`.
 
 ## Conventions

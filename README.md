@@ -16,6 +16,21 @@ Every command reads `facefind.toml` in the current folder unless you give
 another config path, e.g. `python3 facefind.py scan tigger.toml`.
 `python3 facefind.py <command> -h` lists each command's options.
 
+## No photos? Start from a video
+There's no training step: the face models come pre-trained, and you only tell facefind who's who.
+You don't need any reference photos to start.
+```sh
+python3 facefind.py scan   --only "tapes/1999/picnic.mp4"   # one video (or a folder, nested is fine)
+python3 facefind.py others --only "tapes/1999/picnic.mp4"   # group the faces it found
+python3 facefind.py ui                                       # People tab → name each face
+python3 facefind.py scan                                     # then the whole library
+python3 facefind.py match
+```
+`--only` works on `scan`, `transcribe`, `others` and `run`. It takes a video or folder, either inside `videos`
+or given relative to it, and you can repeat it. `match` always covers everything scanned.
+With `--only`, `others` shows faces seen in even one video. Without it, it only shows faces in 3 or more
+(`--min-videos` changes that).
+
 ## The web page
 ```sh
 python3 facefind.py ui                    # then open http://localhost:8765
