@@ -65,7 +65,11 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   - **How strict?**: a slider. It lists the videos you'd gain or lose at each setting *before* you save,
     with play buttons, so you can check them.
   - **Videos**: every video they're in, with a ▶ for each appearance.
-- **Videos**: every video and person, filterable and sortable.
+- **Videos**: one card per processed video, with everyone in it (click a name to jump to them).
+  Filter by person (or "Nobody named yet"), year, when it was processed, and words in the name or folder.
+  Sort by **Recently processed** (the default, so what you just did is on top), newest or oldest filmed,
+  screen time, or name. Every list (Videos, a person's page, Library, Search) has the same sorts and filters,
+  and remembers your choices in this browser.
 - **Search**: see below.
 - **Highlight reels**: make and watch them.
 - Long lists are split into pages: 24 videos or 100 search results per page.

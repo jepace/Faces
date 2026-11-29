@@ -939,6 +939,7 @@ def cmd_match(cfg, a):
         secs = sum(m[2 + j] for m in matrix)
         print(f"  {n:20s} {vc:5d} videos  {fmt_t(secs)} on screen")
     print(f"\nWrote summary.csv, segments.csv, matrix.csv, hits.csv, dates.csv to {o}")
+    cmd_index(cfg, a)   # keep Search in step with who was found (it takes a second)
 
 # ======================================================================= others (who else is in here?)
 
@@ -1977,6 +1978,7 @@ def cmd_ui(cfg, a):
             e1, e2 = Path(str(fz) + ".err"), cfg.subs_dir / (r + ".err")
             st[r] = dict(
                 s=1 if fz.exists() else -1 if e1.exists() else 2 if Path(str(fz) + ".lock").exists() else 0,
+                m=int(fz.stat().st_mtime) if fz.exists() else 0,   # when it was processed
                 t=1 if tz.exists() else -1 if e2.exists() else 2 if Path(str(tz) + ".lock").exists() else 0,
                 se=e1.read_text(errors="replace")[-200:] if e1.exists() else "",
                 te=e2.read_text(errors="replace")[-200:] if e2.exists() else "")
@@ -2338,10 +2340,11 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 <main>
 <section id="home"></section>
 <section id="people"></section>
-<section id="videos"><div class="card bar2"><select id="vp"></select><select id="vs"><option value="time">Most screen time</option><option value="date">Oldest first</option><option value="file">By file name</option></select><input id="vq" placeholder="filter by file name"><span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div></section>
+<section id="videos"></section>
 <section id="search"><div class="card"><input id="sq" placeholder='what was said: birthday   cake or candles   "happy birthday"   -grandma' style="width:100%">
 <div class="bar2" style="margin-top:10px"><span class="mut">Who:</span><span id="spp" class="chips"></span>
 <select id="sm"><option value="together">on screen together</option><option value="video">in the same video</option><option value="any">any of them</option></select>
+<select id="ss"><option value="name">In file order</option><option value="recent">Recently processed first</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
 <span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
 <section id="library"></section>
@@ -2378,8 +2381,33 @@ function vcard(r,segs){const th=thumbOf(r),d=dateOf(r);
  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(r.person)} @ ${r.best_at}')">`:''}
  <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen${d?' · '+d:''}<br><span class="mut">${esc(r.file)}</span>
  ${segs?`<div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=12?'hidden':''} onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>12?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-12} more</span>`:''}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
-function sortRows(rows,how){const k={time:(a,b)=>b.seconds_on_screen-a.seconds_on_screen,date:(a,b)=>(dateOf(a)||'9').localeCompare(dateOf(b)||'9')||a.file.localeCompare(b.file),file:(a,b)=>a.file.localeCompare(b.file)}[how];return rows.slice().sort(k)}
-const SORT='<option value="time">Most screen time</option><option value="date">Oldest first</option><option value="file">By file name</option>';
+// ---- sorting and filtering, the same everywhere; choices are remembered in this browser
+const pref=(k,d)=>{try{return localStorage.getItem('ff.'+k)??d}catch(e){return d}};
+const setPref=(k,v)=>{try{localStorage.setItem('ff.'+k,v)}catch(e){}};
+async function libData(){return cache.lib??=await (await fetch('/api/library')).json()}
+const procT=f=>(cache.lib&&cache.lib[f]&&cache.lib[f].m)||0;
+const realDate=r=>r.date_from==='file time'?'':(dateOf(r)||'');
+const SORTS=[['recent','Recently processed'],['newest','Newest first'],['oldest','Oldest first'],['time','Most screen time'],['name','Name A–Z']];
+const sortSel=(id,key,def,skip=[])=>`<select id="${id}" title="Sort order">${SORTS.filter(([k])=>!skip.includes(k)).map(([k,v])=>`<option value="${k}" ${pref(key,def)===k?'selected':''}>${v}</option>`).join('')}</select>`;
+const byName=(a,b)=>a.file.localeCompare(b.file,undefined,{numeric:true});
+function sortRows(rows,how){const D=realDate;
+ const k={recent:(a,b)=>procT(b.file)-procT(a.file)||byName(a,b),
+  newest:(a,b)=>(!D(a))-(!D(b))||D(b).localeCompare(D(a))||byName(a,b),     // undated at the end
+  oldest:(a,b)=>(!D(a))-(!D(b))||D(a).localeCompare(D(b))||byName(a,b),
+  time:(a,b)=>(+b.seconds_on_screen||0)-(+a.seconds_on_screen||0)||byName(a,b),name:byName}[how]||byName;
+ return rows.slice().sort(k)}
+const WHEN=[['any','Processed any time'],['today','Processed today'],['week','Processed this week'],['month','Processed this month']];
+const whenSel=(id,key)=>`<select id="${id}">${WHEN.map(([k,v])=>`<option value="${k}" ${pref(key,'any')===k?'selected':''}>${v}</option>`).join('')}</select>`;
+const whenOk=(f,w)=>{if(w==='any')return true;const t=procT(f)*1000;if(!t)return false;const d=new Date();
+ if(w==='today')return t>=new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();return Date.now()-t<=(w==='week'?7:31)*864e5};
+const yearSel=(id,key,rows)=>{const ys=[...new Set(rows.map(r=>realDate(r).slice(0,4)).filter(Boolean))].sort().reverse(),v=pref(key,'');
+ return `<select id="${id}"><option value="">All years</option>${ys.map(y=>`<option ${v===y?'selected':''}>${y}</option>`).join('')}<option value="?" ${v==='?'?'selected':''}>No date</option></select>`};
+const yearOk=(r,y)=>!y||(y==='?'?!realDate(r):realDate(r).startsWith(y));
+const textOk=(r,q)=>!q||q.toLowerCase().split(/\s+/).every(w=>r.file.toLowerCase().includes(w));   // every word, anywhere in the path
+function ago(t){if(!t)return '';const s=(Date.now()/1000-t);return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<129600?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago'}
+// wire a filter bar: ids -> pref keys; any change redraws from page 1 and is remembered
+function wire(map,draw){for(const [id,key] of Object.entries(map)){const el=$('#'+id);if(!el)continue;
+ if(el.tagName==='INPUT')el.value=pref(key,'');el[el.tagName==='INPUT'?'oninput':'onchange']=()=>{setPref(key,el.value);draw(1)}}}
 function avatar(p){const f=p.faces.find(f=>!f.startsWith('NOT_USED'));return f?`<img class="av" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`:'<div class="av"></div>'}
 const fmt=t=>{t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60);return h?`${h}h ${m}m`:m?`${m}m ${t%60}s`:`${t}s`};
 const rematch=msg=>`<span class="mut">${msg}</span> <button class="go" onclick="run('match');this.disabled=true;this.textContent='Re-matching… (see Home)'">Re-match now</button>`;
@@ -2412,7 +2440,7 @@ async function nameGroup(g){const c=$('#og'+g),key=c.querySelector('select').val
 async function ignoreGroup(g){if((await post(`/api/others/${g}/ignore`)).ok)$('#og'+g).remove()}
 
 // ---------------------------------------------------------------- People: one person
-async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');
+async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();
  const [sum,seg,sc,cor]=await Promise.all([csv('summary'),csv('segments'),csv('scores'),csv('corrections')]);
  const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
  const used=p.photos.filter(x=>x.used).length,aside=p.photos.filter(x=>!x.used&&x.crop).length;
@@ -2439,16 +2467,16 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
   <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
- <div class="card bar2"><select id="pps">${SORT}</select><input id="ppq" placeholder="filter by file name"><span id="ppy"></span><span id="ppn" class="mut"></span></div>
+ <div class="card bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$('#ppq').value.toLowerCase(),per=24,
-   f=sortRows(mine.filter(r=>r.file.toLowerCase().includes(q)&&(!yr||(dateOf(r)||'').startsWith(yr))),$('#pps').value);
+   f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))),$('#pps').value);
   $('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
   $('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
   $('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r,segsBy[r.file])).join('');
   for(const el of [$('#ppt'),$('#ppb')])pager(el,f.length,per,page,draw)};
- $('#pps').onchange=$('#ppq').oninput=()=>draw(1);draw(1);
+ await libData();wire({pps:'p.sort',ppq:'p.q'},draw);draw(1);
  $('#ppy').addEventListener('clr',()=>{yr='';draw(1)});
  document.querySelectorAll('.tl div').forEach(d=>d.onclick=()=>{yr=d.dataset.y;draw(1);$('#ppn').scrollIntoView({block:'center'})});
  // upload
@@ -2485,13 +2513,18 @@ async function loadLibrary(){
  $('#library').innerHTML=`<div class="card"><p style="margin-top:0">Everything under <b>${esc(S.videos_dir)}</b>. Tick videos or folders, then pick what to do.
   Nothing here changes your videos; it only reads them.</p>
   <div class="bar2"><input id="lq" placeholder="filter by name" value="${esc(LIB.q)}"><select id="ls">
-  <option value="all">All videos</option><option value="todo">Not scanned yet</option><option value="fail">Couldn't be read</option><option value="done">Scanned</option><option value="notr">Not transcribed</option></select>
+  <option value="all">All videos</option><option value="todo">Not processed yet</option><option value="fail">Couldn't be read</option><option value="done">Processed</option><option value="notr">Not transcribed</option></select>
+  <select id="lv"><option value="tree">As folders</option><option value="recent">Recently processed first</option><option value="newest">Newest first (date filmed)</option><option value="oldest">Oldest first (date filmed)</option><option value="name">All, A–Z</option></select>
+  ${whenSel('lw','l.when')}
   <span id="lc" class="mut"></span></div></div>
   <div class="card" id="ltree"></div>
   <div class="card actions" id="lact"></div>`;
- $('#ls').value=LIB.show;$('#lq').oninput=e=>{LIB.q=e.target.value.toLowerCase();drawLib()};$('#ls').onchange=e=>{LIB.show=e.target.value;drawLib()};
+ $('#ls').value=LIB.show;$('#lv').value=pref('l.view','tree');
+ $('#lq').oninput=e=>{LIB.q=e.target.value.toLowerCase();drawLib()};$('#ls').onchange=e=>{LIB.show=e.target.value;drawLib()};
+ $('#lv').onchange=e=>{setPref('l.view',e.target.value);drawLib()};$('#lw').onchange=e=>{setPref('l.when',e.target.value);drawLib()};
+ cache.lib=st;
  drawLib()}
-const libOk=(r,x)=>(!LIB.q||r.toLowerCase().includes(LIB.q))&&({all:1,todo:x.s===0,fail:x.s===-1||x.t===-1,done:x.s===1,notr:x.t!==1}[LIB.show]);
+const libOk=(r,x)=>textOk({file:r},LIB.q)&&whenOk(r,pref('l.when','any'))&&({all:1,todo:x.s===0,fail:x.s===-1||x.t===-1,done:x.s===1,notr:x.t!==1}[LIB.show]);
 const PILL={1:['✓','ok'],0:['–','no'],'-1':['✗','bad'],2:['…','busy']};
 function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r])).sort();
  // build a folder tree
@@ -2503,19 +2536,26 @@ function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r]))
     <span class="click" onclick="tog('${esc(q1(p))}')">${open?'▾':'▸'} 📁 <b>${esc(k)}</b></span><span class="mut">${b} of ${a} scanned${c?` · <span class="warn">${c} failed</span>`:''}</span></div>`);
    if(open)walk(n.d[k],p,depth+1)}
   const shown=n.f.slice(0,LIB.more?.[path]||200);
-  for(const r of shown){const x=LIB.st[r],d=LIB.dates[r],nm=r.split('/').pop();
-   rows.push(`<div class="lrow" style="padding-left:${depth*18}px"><input type="checkbox" data-p="${esc(r)}" ${LIB.sel.has(r)?'checked':''}>
-    <span class="click" title="play" onclick="play('${esc(q1(r))}',0,'${esc(q1(r))}')">▶ ${esc(nm)}</span>
-    <span class="pill ${PILL[x.s][1]}" title="faces: ${x.s===1?'scanned':x.s===-1?'couldn\'t be read':x.s===2?'being scanned':'not scanned yet'}">faces ${PILL[x.s][0]}</span>
-    <span class="pill ${PILL[x.t][1]}" title="transcript">words ${PILL[x.t][0]}</span>
-    <span class="click mut" title="click to fix the date" onclick="editDate('${esc(q1(r))}')">${d&&d.source!=='file time'?esc(d.date):'date?'}${d&&d.source==='you'?' ✎':''}</span>
-    ${x.se?`<div class="warn small" style="padding-left:24px">${esc(x.se.trim().split('\n').pop())}</div>`:''}</div>`)}
+  for(const r of shown)rows.push(libRow(r,depth,false));
   if(n.f.length>shown.length)rows.push(`<div class="lrow" style="padding-left:${depth*18}px"><a href="javascript:void 0" onclick="(LIB.more??={})['${esc(q1(path))}']=${shown.length+500};drawLib()">show ${Math.min(500,n.f.length-shown.length)} more…</a></div>`)};
- walk(tree,'',0);
+ const view=pref('l.view','tree');
+ if(view==='tree')walk(tree,'',0);
+ else{const D=LIB.dates,objs=files.map(f=>({file:f,date:(D[f]||{}).date||'',date_from:(D[f]||{}).source||''}));
+  const sorted=sortRows(objs,view).map(o=>o.file),per=200,pg=Math.min(LIB.page||1,Math.ceil(sorted.length/per)||1);LIB.page=pg;
+  rows.push('<div id="lpt"></div>');for(const r of sorted.slice((pg-1)*per,pg*per))rows.push(libRow(r,0,true));rows.push('<div id="lpb"></div>');
+  setTimeout(()=>{for(const el of [$('#lpt'),$('#lpb')])if(el)pager(el,sorted.length,per,pg,p=>{LIB.page=p;drawLib()})})}
  $('#lc').textContent=`${files.length} videos`;
  $('#ltree').innerHTML=rows.join('')||'<p class="mut">No videos here. Check the videos folder in Settings.</p>';
  $('#ltree').querySelectorAll('input[type=checkbox]').forEach(c=>c.onchange=()=>{c.checked?LIB.sel.add(c.dataset.p):LIB.sel.delete(c.dataset.p);drawAct()});
  drawAct()}
+function libRow(r,depth,full){const x=LIB.st[r],d=LIB.dates[r],nm=full?r:r.split('/').pop();
+ return `<div class="lrow" style="padding-left:${depth*18}px"><input type="checkbox" data-p="${esc(r)}" ${LIB.sel.has(r)?'checked':''}>
+    <span class="click" title="play" onclick="play('${esc(q1(r))}',0,'${esc(q1(r))}')">▶ ${esc(nm)}</span>
+    <span class="pill ${PILL[x.s][1]}" title="faces: ${x.s===1?'scanned':x.s===-1?'couldn\'t be read':x.s===2?'being scanned':'not scanned yet'}">faces ${PILL[x.s][0]}</span>
+    <span class="pill ${PILL[x.t][1]}" title="transcript">words ${PILL[x.t][0]}</span>
+    <span class="click mut" title="click to fix the date" onclick="editDate('${esc(q1(r))}')">${d&&d.source!=='file time'?esc(d.date):'date?'}${d&&d.source==='you'?' ✎':''}</span>
+    ${x.m?`<span class="mut small" style="width:auto">processed ${ago(x.m)}</span>`:''}
+    ${x.se?`<div class="warn small" style="padding-left:24px">${esc(x.se.trim().split('\n').pop())}</div>`:''}</div>`}
 function tog(p){LIB.open.has(p)?LIB.open.delete(p):LIB.open.add(p);drawLib()}
 function drawAct(){const n=LIB.sel.size,a=$('#lact'),all=Object.values(LIB.st),
   fails=all.filter(x=>x.s===-1).length,todo=all.filter(x=>x.s===0).length;
@@ -2664,20 +2704,33 @@ async function refresh(){
  setH($('#hold'),old.length?`<details class="card"><summary class="mut">Earlier jobs (${old.length})</summary>${old.map(j=>
   `<p><b>${JOB[j]||j}</b> <span class="mut">${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
- if(!$('#vp').options.length)$('#vp').innerHTML=opts;
  if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
  {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video.</p>`+
   S.people.map(p=>`<button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
   S.reels.map(r=>`<div class="card"><b>${esc(r)}</b><video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}"></video></div>`).join('');
  if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}}
 }
-async function loadVideos(){const rows=await csv('summary');
- const draw=page=>{const p=$('#vp').value,q=$('#vq').value.toLowerCase(),per=24;
-  const f=sortRows(rows.filter(r=>(!p||r.person===p)&&r.file.toLowerCase().includes(q)),$('#vs').value);
-  $('#vn').textContent=`${f.length} results`+(rows.length?'':' — run Match faces first');
-  $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r)).join('');
+async function loadVideos(){const [sum,lib,dates]=await Promise.all([csv('summary'),libData(),csv('dates')]);
+ const D=Object.fromEntries(dates.map(d=>[d.file,d])),by={};for(const r of sum)(by[r.file]??=[]).push(r);
+ const all=Object.keys(lib).filter(f=>lib[f].s===1).map(f=>{const ps=(by[f]||[]).sort((a,b)=>b.seconds_on_screen-a.seconds_on_screen),d=D[f]||{};
+  return {file:f,people:ps,seconds_on_screen:ps.reduce((a,r)=>a+ +r.seconds_on_screen,0),date:d.date||'',date_from:d.source||'',thumbnail:ps[0]&&ps[0].thumbnail,best_at:ps[0]&&ps[0].best_at}});
+ $('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
+  ${yearSel('vy','v.year',all)}${whenSel('vw','v.when')}${sortSel('vs','v.sort','recent')}<input id="vq" placeholder="search names and folders">
+  <span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
+ $('#vp').value=pref('v.who','');
+ const draw=page=>{const p=$('#vp').value,per=24;
+  const f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:r.people.some(x=>x.person===p)))&&yearOk(r,$('#vy').value)&&whenOk(r.file,$('#vw').value)&&textOk(r,$('#vq').value)),$('#vs').value);
+  $('#vn').textContent=`${f.length} of ${all.length} processed videos`;
+  $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(vidCard).join('')||'<p class="mut">Nothing matches. Loosen a filter, or process some videos in Library.</p>';
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
- $('#vp').onchange=$('#vq').oninput=$('#vs').onchange=()=>draw(1);draw(1)}
+ wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q'},draw);draw(1)}
+function vidCard(r){const th=thumbOf(r),d=realDate(r),f=esc(q1(r.file)),parts=r.file.split('/'),name=parts.pop();
+ return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${f}',${secs(r.best_at)},'${f}')">`:
+  `<div class="thumb noimg" style="aspect-ratio:4/3;cursor:pointer" onclick="play('${f}',0,'${f}')">▶ play</div>`}
+  <b title="${esc(r.file)}">${esc(name)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span><br>
+  <span class="mut">${d||'no date'} · processed ${ago(procT(r.file))}</span>
+  <div class="chips">${r.people.map(x=>`<span onclick="play('${f}',${secs(x.best_at)},'${esc(x.person)} @ ${x.best_at}')">${esc(x.person)} ${fmt(+x.seconds_on_screen)}</span>`).join('')||
+   '<span class="mut" style="border:0;cursor:default">nobody named yet — <a href="#people">name faces</a></span>'}</div></div>`}
 // ---- output boxes: click one, then Ctrl-A (Cmd-A) selects just its text
 document.addEventListener('keydown',e=>{const pre=document.activeElement;
  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'&&pre&&pre.tagName==='PRE'){e.preventDefault();
@@ -2724,7 +2777,10 @@ async function loadSearch(){const rows=await csv('index');
    f=rows.filter(r=>r.type==='speech'&&by[r.file]&&hit(alts,r.said)&&by[r.file].some(([a,b])=>secs(r.start)<=b+SLACK&&secs(r.end)>=a-SLACK))
     .map(r=>({file:r.file,t:secs(r.start),when:r.start,what:'“'+esc(r.said)+'”'}))}
  }else if(alts.length)f=rows.filter(r=>r.type==='speech'&&hit(alts,r.said)).map(r=>({file:r.file,t:secs(r.start),when:r.start,what:'“'+esc(r.said)+'”'}));
- f.sort((a,b)=>a.file.localeCompare(b.file)||a.t-b.t);
+ await libData();const DT=Object.fromEntries((await csv('dates')).map(d=>[d.file,d]));
+ for(const x of f){const d=DT[x.file]||{};x.date=d.date||'';x.date_from=d.source||''}
+ const order=sortRows([...new Map(f.map(x=>[x.file,x])).values()],$('#ss').value).map(x=>x.file),rank=new Map(order.map((k,i)=>[k,i]));
+ f.sort((a,b)=>rank.get(a.file)-rank.get(b.file)||a.t-b.t);
  $('#sn').textContent=!rows.length?'— run Build index first':(alts.length||P.length)?`${f.length} matches`+(P.length>1&&mode==='video'?` (${f.length} videos)`:''):'type words, pick people, or both';
  const draw=page=>{const per=100;
   $('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+f.slice((page-1)*per,page*per).map(r=>
@@ -2732,7 +2788,7 @@ async function loadSearch(){const rows=await csv('index');
   for(const el of [$('#stp'),$('#sbp')])pager(el,f.length,per,page,draw)};
  draw(1)}
 $('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch()}};
-$('#sm').onchange=loadSearch;
+$('#sm').onchange=loadSearch;$('#ss').value=pref('s.sort','name');$('#ss').onchange=()=>{setPref('s.sort',$('#ss').value);loadSearch()};
 $('#sq').oninput=loadSearch;
 const ready=refresh();setInterval(()=>{if(!busyReading())refresh()},5000);
 window.onhashchange=()=>show(location.hash.slice(1)||'home');
