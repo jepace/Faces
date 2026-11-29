@@ -34,7 +34,8 @@ as a way to find footage of Rory's late father.
 - Fault tolerance: `claim()`/`release()` `.lock` files (host-stamped, heartbeat, 12h stale) let
   machines share work; per-video timeouts; retries; scan rebuilds the pool on `BrokenProcessPool`;
   log tee to `out/facefind.log`.
-- Corrections: player ✓/✗ → `out/corrections.csv` (file, seconds, person, verdict). In `match`,
+- Corrections: player ✓/✗ → `out/corrections.csv` (file, seconds, person, verdict, box). `box` is set when the user
+  picked an exact face (player 'Name the faces here' via /api/faces_at); then that face is used, not a guess. In `match`,
   `correction_faces` resolves each to the nearest face embedding: ✓ is added to refs, and ✗ vetoes faces
   closer to it than to any ref.
 - `others`: leader-clusters unmatched faces (≥48px; a sample per video for a big library, all of them

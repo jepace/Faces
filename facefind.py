@@ -730,7 +730,7 @@ def no_refs_exit():
              "(run `python3 facefind.py status` to see which folders).")
 
 
-CORR_HEADER = ["file", "seconds", "time", "person", "verdict", "added"]
+CORR_HEADER = ["file", "seconds", "time", "person", "verdict", "added", "box"]
 
 
 def read_corrections(cfg):
@@ -741,15 +741,21 @@ def read_corrections(cfg):
         return [r for r in csv.DictReader(fh) if r.get("verdict") in ("yes", "no")]
 
 
-def add_correction(cfg, file, seconds, person, verdict):
+def add_correction(cfg, file, seconds, person, verdict, box=""):
+    """box: "x y w h" of the exact face (from the scan) when the user picked one."""
     f = cfg.out / "corrections.csv"
+    if f.exists():   # files from before the box column: add it once
+        head = f.read_text(encoding="utf-8").split("\n", 1)[0]
+        if "box" not in head.split(","):
+            rows = list(csv.DictReader(open(f, encoding="utf-8")))
+            write_csv(f, CORR_HEADER, [[r.get(k, "") for k in CORR_HEADER] for r in rows])
     new = not f.exists()
     with open(f, "a", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         if new:
             w.writerow(CORR_HEADER)
         w.writerow([file, round(float(seconds), 1), fmt_t(float(seconds)), person, verdict,
-                    time.strftime("%Y-%m-%d %H:%M")])
+                    time.strftime("%Y-%m-%d %H:%M"), box])
 
 
 def correction_faces(cfg, refs, corr):
@@ -775,7 +781,12 @@ def correction_faces(cfg, refs, corr):
         E = d["emb"][near].astype(np.float32)
         E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
         R = refs.get(key)
-        e = E[int(np.argmax((E @ R.T).max(1)))] if R is not None else E[0]
+        if c.get("box"):   # the user pointed at this exact face
+            bx = np.array([float(v) for v in c["box"].split()])
+            B = d["box"][near]
+            e = E[int(np.argmin(np.abs(B - bx).sum(1)))]
+        else:              # otherwise: the face at that moment that looks most like them
+            e = E[int(np.argmax((E @ R.T).max(1)))] if R is not None else E[0]
         (yes if c["verdict"] == "yes" else no).setdefault(key, []).append(e)
     if missing:
         print(f"  ({missing} corrections point at videos that haven't been scanned)")
@@ -2267,6 +2278,18 @@ def cmd_ui(cfg, a):
                         st = converting[r] = {"state": "converting", "pct": 0}
                         make_playable(cfg, src, dest, st)
                     return self.send(st)
+                if path == "/api/faces_at":   # every face the scan saw nearest this moment
+                    d = np.load(cfg.faces_dir / (inside(cfg.videos, qs["file"]).relative_to(
+                        cfg.videos.resolve()).as_posix() + ".npz"))
+                    if not len(d["t"]):
+                        return self.send([])
+                    t0 = float(qs["t"])
+                    tt = d["t"][int(np.argmin(np.abs(d["t"] - t0)))]
+                    idx = np.flatnonzero((d["t"] == tt) & (np.minimum(d["box"][:, 2], d["box"][:, 3]) >= 24))
+                    idx = idx[np.argsort(d["box"][idx, 0])]   # left to right, as on screen
+                    wh = " ".join(str(int(x)) for x in d["frame_wh"])
+                    return self.send([{"t": float(tt), "box": " ".join(str(int(v)) for v in d["box"][i]),
+                                       "wh": wh} for i in idx])
                 if path == "/api/crop":   # one face, cut from a video frame, cached
                     import hashlib
                     src = inside(cfg.videos, qs["file"])
@@ -2322,7 +2345,7 @@ def cmd_ui(cfg, a):
                 if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no"):
                     raise ValueError("unknown person")
                 inside(cfg.videos, j["file"])
-                add_correction(cfg, j["file"], float(j["t"]), j["person"], j["verdict"])
+                add_correction(cfg, j["file"], float(j["t"]), j["person"], j["verdict"], j.get("box", ""))
                 return self.send({"ok": True})
             if path == "/api/person":
                 name = json.loads(self.body())["name"].strip()[:60]
@@ -2503,7 +2526,9 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 .pctl button:hover{background:#ffffff44}
 .fixp{display:flex;flex-direction:column;gap:4px;width:100%}.prow{display:grid;grid-template-columns:14px minmax(120px,180px) auto auto 1fr;gap:8px;align-items:center;padding:3px 6px;border-radius:8px;min-height:34px}
 .prow .dot{width:10px;height:10px;border-radius:50%;background:#ffffff33}.prow.now{background:#ffffff1a}.prow.now .dot{background:#6cc1ae}
-.prow select{max-width:180px}#pmsg{min-height:1.4em}.pctl select{padding:4px 6px}.pctl .chips span{color:#fff;border-color:#fff5}.mut2{color:#bbb}
+.prow select{max-width:180px}#pmsg{min-height:1.4em}
+#player .fhere{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0;width:100%}#player .fh{display:flex;flex-direction:column;gap:4px;width:120px;max-width:120px}
+.fh img{width:120px;height:120px;object-fit:cover;border-radius:8px;background:#333}.fh input{width:100%;padding:4px 6px}.fh button{background:#ffffff22;color:#fff;border:1px solid #fff5;border-radius:6px}.pctl select{padding:4px 6px}.pctl .chips span{color:#fff;border-color:#fff5}.mut2{color:#bbb}
 .tl{display:flex;align-items:flex-end;gap:2px;height:110px;margin-top:10px}.tl div{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;cursor:pointer;min-width:6px}
 .tl i{display:block;background:var(--acc);border-radius:3px 3px 0 0}.tl div:hover i{opacity:.7}.tl span{font-size:11px;color:var(--mut);text-align:center;height:16px;overflow:visible;white-space:nowrap}
 .drop{border:2px dashed var(--line);border-radius:12px;padding:18px;text-align:center;margin:10px 0;color:var(--mut)}.drop.over{border-color:var(--acc);color:var(--acc)}
@@ -2910,7 +2935,7 @@ async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};
  const I=S.interval||2,seg=await csv('segments');
  PL.apps=seg.filter(g=>g.file===file).map(g=>({who:g.person,s:secs(g.start),e:secs(g.end)+I})).sort((a,b)=>a.s-b.s);
  $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');
- v.ontimeupdate=fixbar;buildFix()}
+ v.ontimeupdate=fixbar;buildFix();PL.faces=[]}
 async function showFail(file,code,label,me){const info=(await (await fetch('/api/probe/'+enc(file))).json()).info;
  $('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
  clog({video_error:code,file,info,msg:me&&me.message})}
@@ -2923,10 +2948,8 @@ function buildFix(){const seen=[];for(const a of PL.apps)if(!seen.includes(a.who
  $('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b>${esc(p.name)}</b>
    <button onclick="fix('${p.key}','yes')">✓ That's ${esc(p.name)}</button><button onclick="fix('${p.key}','no')">✗ Not ${esc(p.name)}</button><span class="pst mut2"></span></div>`).join('')}
   <div class="prow"><span class="dot" style="visibility:hidden"></span><b>Someone missed?</b>
-   <input id="pfs" list="plnames" placeholder="name (new or existing)" style="padding:4px 8px" onkeydown="if(event.key==='Enter')fixNamed()">
-   <button onclick="fixNamed()">✓ is here</button></div></div>
-  <datalist id="plnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>
-  <p class="mut2" style="margin:4px 0 0">Pause on the face, then click. ✓/✗ apply to the moment shown on the video.</p>`;fixbar()}
+   <button onclick="facesHere()">Name the faces here…</button><span class="mut2">pause first; shows every face at this moment</span></div></div>
+  <div id="pfaces"></div><datalist id="plnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>  <p class="mut2" style="margin:4px 0 0">Pause on the face, then click. ✓/✗ apply to the moment shown on the video.</p>`;fixbar()}
 function fixbar(){const c=$('#pv').currentTime||0;
  for(const r of document.querySelectorAll('#pfix .prow[data-k]')){const p=S.people.find(x=>x.key===r.dataset.k);
   r.classList.toggle('now',!!p&&PL.apps.some(a=>a.who===p.name&&c>=a.s-1&&c<=a.e+1))}}
@@ -2934,11 +2957,20 @@ let rematchTimer=null,rematchWanted=false,needRedraw=false;
 function rematchSoon(){clearTimeout(rematchTimer);rematchTimer=setTimeout(async()=>{rematchWanted=true;
  const st=await (await fetch('/api/status')).json();if(st.jobs.match&&st.jobs.match.running)return;   // it reruns when that one ends
  rematchWanted=false;await post('/api/run/match',{});setTimeout(refresh,800)},4000)}
-async function fixNamed(){const el=$('#pfs'),name=el.value.trim();if(!name)return el.focus();
+async function facesHere(){const v=$('#pv');v.pause();const t=v.currentTime,box=$('#pfaces');
+ const fs=await (await fetch(`/api/faces_at?file=${encodeURIComponent(PL.file)}&t=${t}`)).json();
+ if(!fs.length){box.innerHTML='<p class="mut2">No faces were seen right here. Try a moment where faces are clearer.</p>';return}
+ box.innerHTML=`<div class="fhere">${fs.map((f,i)=>`<div class="fh" data-i="${i}"><img src="/api/crop?file=${encodeURIComponent(PL.file)}&t=${f.t}&box=${encodeURIComponent(f.box)}&wh=${encodeURIComponent(f.wh)}">
+  <input list="plnames" placeholder="who?" onkeydown="if(event.key==='Enter')nameFace(${i})"><button onclick="nameFace(${i})">✓</button></div>`).join('')}</div>
+  <p class="mut2" style="margin:2px 0">Name any of them (new names are created); leave the rest.</p>`;
+ PL.faces=fs;box.querySelector('input').focus()}
+async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`),name=el.querySelector('input').value.trim();if(!name)return;
  let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
- if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
- await fix(p.key,'yes');el.value='';
- const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('')}
+ if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames();
+  const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('')}
+ const r=await post('/api/correct',{file:PL.file,t:f.t,person:p.key,verdict:'yes',box:f.box});
+ if(r.ok){el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(p.name)}</b>`;
+  const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}}
 async function fix(key,verdict){const v=$('#pv'),t=v.currentTime;v.pause();const p=S.people.find(x=>x.key===key);
  const j=await post('/api/correct',{file:PL.file,t,person:key,verdict});if(!j.ok)return;
  if(verdict==='no'){   // take it off the list right away; the re-match makes it permanent
