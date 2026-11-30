@@ -64,7 +64,8 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   and faces are re-matched automatically.
 - **People**: everyone, sorted A–Z by first or last name, by screen time, or by number of videos. Add a
   person with the **Add a person** box. Below that is **Faces to name**: the faces that don't match anyone yet,
-  one video at a time, starting with the video you processed last (pick any other video, or "All videos").
+  from all videos, newest first (or pick one video). Look-alikes sit next to each other. Tick several cards, or click
+  **select N similar** on one, and name them all in one go from the bar at the bottom.
   Type a name in one box. An existing name (it suggests them as you type) adds the face to that person, and a
   new name creates them. **Ignore** hides strangers for good. Named cards stay where they are, marked ✓. Faces are
   re-matched automatically, and any waiting face that now matches someone disappears from the list.

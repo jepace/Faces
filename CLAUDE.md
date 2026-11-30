@@ -45,7 +45,8 @@ as a way to find footage of Rory's late father.
 - `others`: leader-clusters unmatched faces (≥48px; a sample per video for a big library, all of them
   for --only/few videos) and saves example crops to `out/others/`. Rows in others.csv have stable ids, and each
   has `<id>.npy` (centroid) and `files`. A --only run replaces only rows from those videos. `match` prunes rows that
-  now match someone (`prune_others`). The UI lists them per video, most recently processed first, with one name box.
+  now match someone (`prune_others`). The UI shows all videos by default, newest first; /api/others_similar groups look-alike groups
+  (centroid sim ≥ 0.42) into families that sit together, with checkboxes / 'select similar' to name many at once.
   Each example crop has a `.npy` fingerprint (its embedding) that travels with it into refs/; `load_refs` uses
   that directly instead of re-detecting a face in a small, soft crop. Old crops without one get a looser,
   centre-biased detection. `load_refs` prints a short summary; details are in refs_report.csv.

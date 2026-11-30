@@ -2317,6 +2317,34 @@ def cmd_ui(cfg, a):
                         st = converting[r] = {"state": "converting", "pct": 0}
                         make_playable(cfg, src, dest, st)
                     return self.send(st)
+                if path == "/api/others_similar":   # which waiting faces look like the same person
+                    rows = read_others(cfg)
+                    ids, C = [], []
+                    for r in rows:
+                        f = cfg.out / "others" / f"{r['group']}.npy"
+                        if f.exists():
+                            c = np.load(f).astype(np.float32).reshape(128)
+                            ids.append(r["group"])
+                            C.append(c / (np.linalg.norm(c) + 1e-9))
+                    if not ids:
+                        return self.send({"sim": {}, "fam": {}})
+                    M = np.stack(C) @ np.stack(C).T
+                    near = M >= 0.42
+                    fam, n = {}, 0
+                    for i in range(len(ids)):   # families: groups connected by looking alike
+                        if ids[i] in fam:
+                            continue
+                        stack = [i]
+                        while stack:
+                            k = stack.pop()
+                            if ids[k] in fam:
+                                continue
+                            fam[ids[k]] = n
+                            stack += [int(x) for x in np.flatnonzero(near[k]) if ids[x] not in fam]
+                        n += 1
+                    sim = {ids[i]: [ids[k] for k in np.argsort(-M[i]) if k != i and near[i, k]]
+                           for i in range(len(ids))}
+                    return self.send({"sim": sim, "fam": fam})
                 if path == "/api/faces_at":   # every face the scan saw nearest this moment
                     d = np.load(cfg.faces_dir / (inside(cfg.videos, qs["file"]).relative_to(
                         cfg.videos.resolve()).as_posix() + ".npz"))
@@ -2572,7 +2600,7 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
 .chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}.chips span.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.rc.cur{outline:3px solid var(--acc)}.rc.rv-yes{border-color:var(--acc);opacity:.75}.rc.rv-no{border-color:var(--warn);opacity:.6}
+.rc.cur{outline:3px solid var(--acc)}.ocard.picked{outline:3px solid var(--acc)}.otick{float:right;font-size:13px;color:var(--mut);cursor:pointer}.rc.rv-yes{border-color:var(--acc);opacity:.75}.rc.rv-no{border-color:var(--warn);opacity:.6}
 .lrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line)}.lrow .click{cursor:pointer}.small{font-size:12px;width:100%}
 .pill{font-size:12px;border-radius:10px;padding:0 7px;border:1px solid var(--line)}.pill.ok{color:var(--acc);border-color:var(--acc)}.pill.bad{color:var(--warn);border-color:var(--warn)}.pill.busy{color:var(--ink)}.pill.no{color:var(--mut)}
 .actions{position:sticky;bottom:8px;box-shadow:0 2px 12px #0002}
@@ -2690,32 +2718,55 @@ async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]
   return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b><br>
   <span class="mut">${mine.length} videos · ${fmt(t)} on screen</span></div></div>`}).join('')+
   `<div class="card"><b>Add a person</b><div class="bar2" style="margin-top:8px"><input id="np" placeholder="Name, e.g. Tom" onkeydown="if(event.key==='Enter')addPerson()"><button class="go" onclick="addPerson()">Add</button></div></div></div>`;
- h+=`<h2 style="margin:22px 0 6px">Faces to name</h2><p class="mut" style="margin-top:0">Faces that don't match anyone yet, video by video —
-  the one you processed last comes first. Type a name: an existing one adds the face to that person, a new one creates them.
+ h+=`<h2 style="margin:22px 0 6px">Faces to name</h2><p class="mut" style="margin-top:0">Faces that don't match anyone yet, newest videos first (pick one video
+  from the menu if you like). Look-alikes sit next to each other. Type a name on a card, or tick several (or “select similar”) and name them all at once.
+  An existing name adds the faces to that person; a new one creates them.
   (Adding a face to someone you already have is how you find Dad in footage older than his photos.)</p><div id="otherz"></div>`;
  $('#people').innerHTML=h;$('#pps2').onchange=e=>{setPref('pp.sort',e.target.value);loadPeople()};drawOthers(oth)}
 async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
  if(!oth.length){box.innerHTML=`<div class="card">No unnamed faces right now. Process a video in <a href="#library">Library</a> and its faces show up here.
   <button class="go" style="background:var(--mut)" onclick="run('others')">Look across all processed videos</button></div>`;return}
+ const SIM=await (await fetch('/api/others_similar')).json();OTH.sim=SIM.sim;OTH.sel=new Set();
  const per={};for(const g of oth)for(const f of g.files.split(';').filter(Boolean))(per[f]??=[]).push(g);
  const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
- let cur=pref('o.video','');if(cur&&cur!=='*'&&!per[cur])cur='';cur=cur||vids[0];
- box.innerHTML=`<div class="card bar2"><select id="ov">${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${per[f].length} to name · processed ${ago(procT(f))}</option>`).join('')}
-  <option value="*" ${cur==='*'?'selected':''}>All videos (most frequent faces first)</option></select>
-  <span class="mut">${oth.length} faces to name across ${vids.length} video${vids.length>1?'s':''}</span></div>
-  <datalist id="pnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="ogrid"></div>`;
- const draw=()=>{const v=$('#ov').value,list=(v==='*'?oth.slice().sort((a,b)=>b.videos-a.videos||b.faces-a.faces):per[v].slice().sort((a,b)=>b.faces-a.faces));
-  $('#ogrid').innerHTML=list.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';');
-   return `<div class="card" id="og${g.group}" data-g="${g.group}"><div class="faces">${ims.map((im,i)=>{const [f,t]=(ex[i]||'').split(/@(?=[\d.]+$)/);
+ const latest=g=>Math.max(0,...g.files.split(';').filter(Boolean).map(procT));
+ let cur=pref('o.video','*');if(cur!=='*'&&!per[cur])cur='*';
+ box.innerHTML=`<div class="card bar2"><select id="ov"><option value="*" ${cur==='*'?'selected':''}>All videos (${oth.length} faces, newest first)</option>
+  ${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${per[f].length} to name · processed ${ago(procT(f))}</option>`).join('')}</select>
+  <span class="mut">Look-alikes sit together. Tick several (or “select similar”) to name them all at once.</span></div>
+  <datalist id="pnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="ogrid"></div>
+  <div class="card actions" id="obar" hidden></div>`;
+ const draw=()=>{const v=$('#ov').value,base=v==='*'?oth:per[v];
+  // families of look-alikes stay together; the family with the newest video first
+  const famT={};for(const g of base){const k=SIM.fam[g.group]??g.group;famT[k]=Math.max(famT[k]||0,latest(g))}
+  const list=base.slice().sort((a,b)=>{const fa=SIM.fam[a.group]??a.group,fb=SIM.fam[b.group]??b.group;
+   return famT[fb]-famT[fa]||String(fa).localeCompare(String(fb))||b.faces-a.faces});
+  const shown=new Set(list.map(g=>g.group));
+  $('#ogrid').innerHTML=list.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';'),sims=(SIM.sim[g.group]||[]).filter(x=>shown.has(x));
+   return `<div class="card ocard" id="og${g.group}" data-g="${g.group}"><label class="otick"><input type="checkbox" onchange="oTick('${g.group}',this.checked)"> pick</label>
+    <div class="faces">${ims.map((im,i)=>{const [f,t]=(ex[i]||'').split(/@(?=[\d.]+$)/);
     return `<img loading="lazy" src="/out/others/${encodeURIComponent(im)}" title="play this moment" style="cursor:pointer" onclick="play('${esc(q1(f))}',${(+t||0)},'${esc(f)}')">`}).join('')}</div>
     <span class="mut">seen ${g.faces} times${+g.videos>1?` in ${g.videos} videos`:''}</span>
+    ${sims.length?` · <a href="javascript:void 0" onclick="oSimilar('${g.group}')">select ${sims.length} similar</a>`:''}
     <div class="bar2" style="margin-top:8px"><input list="pnames" placeholder="Who is this?" style="flex:1;min-width:140px" onkeydown="if(event.key==='Enter')nameGroup('${g.group}')">
-    <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not someone to track (a stranger, a poster...)" onclick="ignoreGroup('${g.group}')">Ignore</button></div></div>`}).join('')};
+    <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not someone to track (a stranger, a poster...)" onclick="ignoreGroup('${g.group}')">Ignore</button></div></div>`}).join('');
+  OTH.sel.clear();oBar()};
  $('#ov').onchange=()=>{setPref('o.video',$('#ov').value);draw()};draw()}
-
+let OTH={sel:new Set(),sim:{}};
+function oTick(g,on){on?OTH.sel.add(g):OTH.sel.delete(g);const c=$('#og'+g);if(c)c.classList.toggle('picked',on);oBar()}
+function oSimilar(g){for(const x of [g,...(OTH.sim[g]||[])]){const c=$('#og'+x);if(!c)continue;const cb=c.querySelector('.otick input');if(cb&&!cb.checked){cb.checked=true;oTick(x,true)}}}
+function oBar(){const n=OTH.sel.size,bar=$('#obar');if(!bar)return;bar.hidden=!n;if(!n)return;
+ if(!bar.querySelector('input'))bar.innerHTML=`<div class="bar2"><b id="obn"></b><input id="obname" list="pnames" placeholder="Who are they all?" style="flex:1;min-width:160px" onkeydown="if(event.key==='Enter')oNameAll()">
+  <button class="go" onclick="oNameAll()">Save to all</button><button class="go" style="background:var(--mut)" onclick="oIgnoreAll()">Ignore all</button>
+  <button class="go" style="background:var(--mut)" onclick="for(const g of [...OTH.sel]){const c=$('#og'+g);if(c)c.querySelector('.otick input').checked=false;oTick(g,false)}">Clear</button></div>`;
+ $('#obn').textContent=`${n} picked`}
+async function oNameAll(){const name=$('#obname').value.trim();if(!name)return $('#obname').focus();
+ for(const g of [...OTH.sel]){const c=$('#og'+g);if(!c)continue;c.querySelector('.bar2 input').value=name;await nameGroup(g);OTH.sel.delete(g)}
+ $('#obname').value='';oBar()}
+async function oIgnoreAll(){for(const g of [...OTH.sel]){await ignoreGroup(g);OTH.sel.delete(g)}oBar()}
 async function addPerson(){const n=$('#np').value.trim();if(!n)return;const j=await post('/api/person',{name:n});if(j.ok){cache={};await refresh();show('people/'+j.key)}}
-async function nameGroup(g){const c=$('#og'+g),name=c.querySelector('input').value.trim();
- if(!name)return c.querySelector('input').focus();
+async function nameGroup(g){const c=$('#og'+g),inp=c.querySelector('.bar2 input'),name=inp?inp.value.trim():'';
+ if(!name)return inp&&inp.focus();OTH.sel.delete(g);
  const images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
  const j=await post(`/api/others/${g}/name`,{name,images});
  if(!j.ok){cache={};return loadPeople()}
