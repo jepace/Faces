@@ -50,6 +50,10 @@ as a way to find footage of Rory's late father.
   Each example crop has a `.npy` fingerprint (its embedding) that travels with it into refs/; `load_refs` uses
   that directly instead of re-detecting a face in a small, soft crop. Old crops without one get a looser,
   centre-biased detection. `load_refs` prints a short summary; details are in refs_report.csv.
+- Review is grouped by default: `review_groups` takes unchecked segments, gets each peak face's embedding from
+  the .npz, and leader-clusters (0.5) them per guessed person; /api/correct_many answers a group at once.
+- `excluded.csv` ("nobody we know is in here"): match and others skip those videos. Library and Review set it.
+- `[people.x] born = YYYY`: match won't assign that person in videos dated (not by file time) before it.
 - Review tab: segments.csv has peak_at/box/frame_wh for each appearance; /api/crop cuts and caches that face
   (out/crops/). An appearance is 'checked' when corrections.csv has a ✓/✗ for that person inside it.
 - `scores.csv`: per person per video best score even below the threshold; drives the UI threshold slider.

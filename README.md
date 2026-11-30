@@ -54,7 +54,11 @@ python3 facefind.py ui                    # then open http://localhost:8765
 python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at home
 ```
 - **Home**: progress, plus buttons to start each step. A job started here keeps running after you close the page.
-- **Review**: check what facefind matched by itself, before you trust it. Every automatic appearance gets a card
+- **Review**: check what facefind matched by itself, before you trust it. It starts **Grouped**: look-alike faces
+  guessed as the same person come as one card ("Ethan? 37 faces in 12 videos") with **Yes to all** / **No to all**
+  (then name them, or "Strangers / don't know") / **Show them** to go one by one. **All videos** is the default.
+  **Nobody we know is in this video** (on a single video) stops all guessing in it: for a yearbook,
+  a school play, a stranger's wedding. Undo that in Library ("Look in these again"). Every automatic appearance gets a card
   with the face it matched, the name it guessed, when, and how sure it was. **✓ Yes** or **✗ No**, or use
   the keyboard: **Y** / **N**, and **Space** to play that moment. It opens on the video you processed last and
   shows "12 of 30 checked". Sort by video order or **least sure first**. **All the rest are right** finishes
@@ -62,6 +66,8 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   a new name creates the person) and press Enter, or press Esc / **Don't know**. Either way "not them" is kept.
   Answers are saved as corrections (✓ strengthens that person, ✗ teaches it otherwise),
   and faces are re-matched automatically.
+- **Born** (on a person's page): facefind won't guess someone in a video filmed before they were born. That
+  clears most false guesses of your kids in older footage (it uses the dates in `dates.csv`).
 - **People**: everyone, sorted A–Z by first or last name, by screen time, or by number of videos. Add a
   person with the **Add a person** box. Below that is **Faces to name**: the faces that don't match anyone yet,
   from all videos, newest first (or pick one video). Look-alikes sit next to each other. Tick several cards, or click

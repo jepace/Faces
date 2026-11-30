@@ -109,7 +109,8 @@ class Cfg:
                 name=p.get("name", key),
                 refs=P(p.get("refs", f"refs/{key}")),
                 google_name=p.get("google_name"),
-                threshold=float(p.get("threshold", self.threshold)))
+                threshold=float(p.get("threshold", self.threshold)),
+                born=int(p["born"]) if str(p.get("born", "")).isdigit() else None)
         self.takeout = c.get("takeout", {})
         if self.takeout.get("path"):
             self.takeout["path"] = P(self.takeout["path"])
@@ -738,6 +739,79 @@ def no_refs_exit():
 CORR_HEADER = ["file", "seconds", "time", "person", "verdict", "added", "box"]
 
 
+def excluded(cfg):
+    """Videos marked 'nobody we know is in here' (a yearbook, a school play...): skipped for faces."""
+    f = cfg.out / "excluded.csv"
+    if not f.exists():
+        return set()
+    with open(f, encoding="utf-8") as fh:
+        return {r["file"] for r in csv.DictReader(fh)}
+
+
+def set_excluded(cfg, files, on):
+    cur = excluded(cfg)
+    cur = (cur | set(files)) if on else (cur - set(files))
+    write_csv(cfg.out / "excluded.csv", ["file"], [[f] for f in sorted(cur)])
+
+
+def review_groups(cfg, only_file=None):
+    """Unchecked automatic matches, grouped by guessed person and look-alike faces, so a stack
+    of strangers mistaken for Ethan can be answered in one click."""
+    f = cfg.out / "segments.csv"
+    if not f.exists():
+        return []
+    segs = [r for r in csv.DictReader(open(f, encoding="utf-8"))
+            if (not only_file or r["file"] == only_file) and r.get("box")]
+    corr = read_corrections(cfg)
+    names = {p["name"]: k for k, p in cfg.people.items()}
+    by = {}
+    for c in corr:
+        by.setdefault(c["file"], []).append(c)
+
+    def checked(g):
+        k, a, b = names.get(g["person"]), hms_to_s(g["start"]) - 1, hms_to_s(g["end"]) + cfg.interval + 1
+        return any(c["person"] in (k, g["person"]) and a <= float(c["seconds"]) <= b for c in by.get(g["file"], []))
+    todo = [g for g in segs if not checked(g)]
+    cache, items = {}, {}
+    for g in todo:   # each appearance's face fingerprint, from the scan
+        npz = cfg.faces_dir / (g["file"] + ".npz")
+        if g["file"] not in cache:
+            cache[g["file"]] = np.load(npz) if npz.exists() else None
+        d = cache[g["file"]]
+        if d is None or not len(d["t"]):
+            continue
+        t0 = float(g["peak_at"] or 0)
+        bx = np.array([float(v) for v in g["box"].split()])
+        cand = np.flatnonzero(np.abs(d["t"] - t0) < 0.01)
+        if not len(cand):
+            continue
+        i = cand[int(np.argmin(np.abs(d["box"][cand] - bx).sum(1)))]
+        e = d["emb"][i].astype(np.float32)
+        items.setdefault(g["person"], []).append((g, e / (np.linalg.norm(e) + 1e-9)))
+    groups = []
+    for person, lst in items.items():
+        cents, members = [], []
+        for g, e in sorted(lst, key=lambda x: -float(x[0]["peak_score"])):
+            if cents:
+                sims = np.stack(cents) @ e
+                j = int(np.argmax(sims))
+                if sims[j] >= 0.5:
+                    members[j].append(g)
+                    continue
+            cents.append(e)
+            members.append([g])
+        for m in members:
+            groups.append(dict(person=person, items=m, videos=len({g["file"] for g in m}),
+                               score=round(float(np.mean([float(g["peak_score"]) for g in m])), 3)))
+    groups.sort(key=lambda x: -len(x["items"]))
+    return groups
+
+
+def hms_to_s(t):
+    h, m, s = map(int, t.split(":"))
+    return h * 3600 + m * 60 + s
+
+
 def read_corrections(cfg):
     f = cfg.out / "corrections.csv"
     if not f.exists():
@@ -906,10 +980,16 @@ def cmd_match(cfg, a):
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
     dates = update_dates(cfg, sorted(set(vids) | {n.relative_to(cfg.faces_dir).as_posix()[:-4]
                                                  for n in scanned}))
-    print(f"\nMatching {len(scanned)} scanned videos...")
+    skip = excluded(cfg)
+    born = np.array([cfg.people[k]["born"] or 0 for k in keys])
+    print(f"\nMatching {len(scanned)} scanned videos" + (f" ({len(skip)} marked 'nobody we know')" if skip else "") + "...")
     for i, npz in enumerate(scanned, 1):
         r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
+        if r in skip:
+            continue
         d = np.load(npz)
+        dt, dsrc = dates.get(r, ("", ""))
+        vyear = int(dt[:4]) if dt[:4].isdigit() and dsrc != "file time" else None
         dur, interval = float(d["duration"]), float(d["interval"])
         row = [r, fmt_t(dur)] + [0] * len(keys)
         if len(d["t"]):
@@ -920,6 +1000,8 @@ def cmd_match(cfg, a):
             sim = E @ R.T                                       # faces x all refs
             per = np.full((len(E), len(keys)), -1.0, np.float32)
             for j in range(len(keys)):
+                if vyear and born[j] and vyear < born[j]:
+                    continue                                     # filmed before they were born
                 per[:, j] = sim[:, owner == j].max(1)
             best = per.argmax(1)                                # each face -> one person
             bscore = per[np.arange(len(E)), best]
@@ -1071,7 +1153,9 @@ def cmd_others(cfg, a):
     min_faces = 2 if cfg.only else 3 if few else 4
     F, META = [], []
     scanned = sorted(cfg.faces_dir.rglob("*.npz"))
-    scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])]
+    skip = excluded(cfg)
+    scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])
+               and n.relative_to(cfg.faces_dir).as_posix()[:-4] not in skip]
     print(f"\nCollecting unmatched faces from {len(scanned)} video{'s' if len(scanned) != 1 else ''}...")
     min_v = a.min_videos if a.min_videos is not None else (1 if few else 3)
     for npz in scanned:
@@ -2177,7 +2261,7 @@ def cmd_ui(cfg, a):
                 os.kill(pid, signal.SIGTERM)
 
     def library():
-        st = {}
+        st, skipped = {}, excluded(cfg)
         for v in list_videos(cfg, everything=True) if cfg.videos.is_dir() else []:
             r = rel(cfg, v)
             fz, tz = cfg.faces_dir / (r + ".npz"), cfg.subs_dir / (r + ".srt")
@@ -2185,6 +2269,7 @@ def cmd_ui(cfg, a):
             st[r] = dict(
                 s=1 if fz.exists() else -1 if e1.exists() else 2 if Path(str(fz) + ".lock").exists() else 0,
                 m=int(fz.stat().st_mtime) if fz.exists() else 0,   # when it was processed
+                x=1 if r in skipped else 0,
                 t=1 if tz.exists() else -1 if e2.exists() else 2 if Path(str(tz) + ".lock").exists() else 0,
                 se=e1.read_text(errors="replace")[-200:] if e1.exists() else "",
                 te=e2.read_text(errors="replace")[-200:] if e2.exists() else "")
@@ -2210,7 +2295,7 @@ def cmd_ui(cfg, a):
                     crop = f"{f.stem}.jpg" if used else f"NOT_USED_{f.stem}.jpg" \
                         if (chk / f"NOT_USED_{f.stem}.jpg").exists() else ""
                     photos.append(dict(photo=f.name, crop=crop, used=used))
-            people.append(dict(key=k, name=p["name"], refs_dir=str(p["refs"]), photos=photos,
+            people.append(dict(key=k, name=p["name"], refs_dir=str(p["refs"]), photos=photos, born=p["born"],
                                threshold=p["threshold"],
                                faces=sorted(f.name for f in chk.glob("*.jpg")) if chk.is_dir() else []))
         return dict(
@@ -2317,6 +2402,8 @@ def cmd_ui(cfg, a):
                         st = converting[r] = {"state": "converting", "pct": 0}
                         make_playable(cfg, src, dest, st)
                     return self.send(st)
+                if path == "/api/review_groups":
+                    return self.send(review_groups(cfg, qs.get("file") or None))
                 if path == "/api/others_similar":   # which waiting faces look like the same person
                     rows = read_others(cfg)
                     ids, C = [], []
@@ -2426,6 +2513,29 @@ def cmd_ui(cfg, a):
                 shutil.copyfile(src, d / f"from_player_{fid}.jpg")
                 shutil.copyfile(src.with_suffix(".npy"), d / f"from_player_{fid}.npy")
                 return self.send({"ok": True, "key": key, "name": cfg.people[key]["name"]})
+            if path == "/api/correct_many":   # answer a whole group at once
+                j = json.loads(self.body())
+                for it in j["items"]:
+                    if it["person"] in cfg.people and it["verdict"] in ("yes", "no"):
+                        add_correction(cfg, it["file"], float(it["t"]), it["person"], it["verdict"], it.get("box", ""))
+                return self.send({"ok": True, "n": len(j["items"])})
+            if path == "/api/exclude":   # "nobody we know is in here"
+                j = json.loads(self.body())
+                for f in j["files"]:
+                    inside(cfg.videos, f)
+                set_excluded(cfg, j["files"], bool(j.get("on", True)))
+                if j.get("on", True):   # their faces stop waiting to be named too
+                    gone = set(j["files"])
+                    write_others(cfg, [r for r in read_others(cfg)
+                                       if not set(filter(None, r["files"].split(";"))) <= gone])
+                return self.send({"ok": True})
+            if path.startswith("/api/born/"):
+                key = path[10:]
+                y = qs.get("y", "").strip()
+                if key not in cfg.people or (y and not (y.isdigit() and 1900 <= int(y) <= 2100)):
+                    raise ValueError("a year like 1999, or empty")
+                config_set_person(cfg.path, key, "born", int(y) if y else 0)
+                return self.send({"ok": True})
             if path == "/api/correct":
                 j = json.loads(self.body())
                 if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no"):
@@ -2790,6 +2900,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  <div class="card pcard big" style="cursor:default">${avatar(p)}<div><b style="font-size:22px">${esc(p.name)}</b><br>
  <span class="mut">${mine.length} videos · ${fmt(t)} on screen · ${seg.filter(g=>g.person===p.name).length} appearances${ys.length?` · ${y0}–${y1}`:''}</span><br>
  <button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>alert('Making the reel — it will appear under Highlight reels.'))">Make highlight reel</button>
+ <label class="mut" title="facefind won't guess them in videos filmed before this year">Born <input id="pborn" value="${p.born||''}" placeholder="year" style="width:70px;padding:4px 6px"></label>
  <button class="go" style="background:var(--mut)" onclick="renameP('${p.key}')">Rename</button>
  <button class="go" style="background:var(--mut)" onclick="removeP('${p.key}')">Remove</button></div></div>
  ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
@@ -2807,6 +2918,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
  <div class="card bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
+ $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$('#ppq').value.toLowerCase(),per=24,
    f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))),$('#pps').value);
@@ -2865,11 +2977,13 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  const per={};for(const g of seg)(per[g.file]??=[]).push({...g,v:verdict(g)});
  const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
  if(!vids.length){$('#review').innerHTML='<div class="card">Nothing to check yet. Process a video in <a href="#library">Library</a> and name a few faces on <a href="#people">People</a>; the matches it then makes show up here.</div>';return}
- let cur=pref('r.video','');if(!per[cur])cur=vids[0];
+ per['*']=Object.values(per).flat();
+ let cur=pref('r.video','*');if(!per[cur])cur='*';
  const todo=f=>per[f].filter(g=>!g.v).length;
+ if(pref('r.mode','groups')==='groups')return loadReviewGroups(vids,cur,todo);
  $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself. Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>Space</b> = play that moment.
    Answers are saved as corrections, so it learns from each one.</p>
-  <div class="bar2"><select id="rv">${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${todo(f)?todo(f)+' to check':'all checked ✓'} · processed ${ago(procT(f))}</option>`).join('')}</select>
+  <div class="bar2">${rvHead(vids,cur,todo)}
   <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>
   <label class="mut"><input type="checkbox" id="rh" ${pref('r.hide','1')==='1'?'checked':''}> hide checked</label><span id="rn" class="mut"></span>
   <button class="go" style="background:var(--mut)" id="rall">✓ All the rest are right</button></div></div><div class="grid" id="rg"></div>
@@ -2885,11 +2999,59 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
     <div class="bar2 rbtn">${g.v?rvDone(i,g):rvBtns(i)}</div></div>`}).join('')||
    '<p class="mut">Everything in this video has been checked. ✓ Pick another video above.</p>';
   const first=$('#rg .rc:not(.rv-yes):not(.rv-no)');if(first){first.classList.add('cur');RV.i=+first.dataset.i}};
- for(const [id,k] of [['rv','r.video'],['ro','r.order']])$('#'+id).onchange=e=>{setPref(k,e.target.value);draw()};
+ for(const [id,k] of [['rv','r.video'],['ro','r.order']])$('#'+id).onchange=e=>{setPref(k,e.target.value);if(id==='rv')return loadReview();draw()};
+ rvWire();
  $('#rh').onchange=e=>{setPref('r.hide',e.target.checked?'1':'0');draw()};
  $('#rall').onclick=async()=>{const rest=RV.list.filter(g=>!g.v);if(!rest.length||!confirm(`Mark the ${rest.length} unchecked appearance${rest.length>1?'s':''} in this video as right?`))return;
   for(const g of rest)await rvSave(g,'yes');draw();rematchSoon()};
  draw()}
+function rvHead(vids,cur,todo){
+ return `<select id="rmode" title="How to show them"><option value="groups">Grouped (look-alikes together)</option><option value="one">One by one</option></select>
+  <select id="rv"><option value="*" ${cur==='*'?'selected':''}>All videos — ${todo('*')} to check</option>${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${todo(f)?todo(f)+' to check':'all checked ✓'} · processed ${ago(procT(f))}</option>`).join('')}</select>
+  ${cur!=='*'?`<button class="go" style="background:var(--mut)" title="A yearbook, a school play… stop guessing in this video" onclick="rvExclude('${esc(q1(cur))}')">Nobody we know is in this video</button>`:''}`}
+function rvWire(){$('#rmode').value=pref('r.mode','groups');$('#rmode').onchange=e=>{setPref('r.mode',e.target.value);loadReview()}}
+async function rvExclude(f){if(!confirm(`Stop looking for people in ${f}? Its guesses and its faces-to-name go away. (Undo it in Library.)`))return;
+ if((await post('/api/exclude',{files:[f],on:true})).ok){setPref('r.video','*');rematchSoon();
+  $('#review').innerHTML='<div class="card">Done. Updating the matches… this page refreshes by itself.</div>';
+  const wait=async()=>{const st=await getStatus();if(st.jobs.match&&st.jobs.match.running||rematchWanted)return setTimeout(wait,2000);cache={};loadReview()};setTimeout(wait,6000)}}
+async function loadReviewGroups(vids,cur,todo){
+ const gs=await (await fetch('/api/review_groups'+(cur!=='*'?'?file='+encodeURIComponent(cur):''))).json();
+ $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together.
+   <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. Each answer teaches it.</p>
+  <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces</span></div></div>
+  <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="rgg"></div>`;
+ rvWire();$('#rv').onchange=e=>{setPref('r.video',e.target.value);loadReview()};
+ RV.groups=gs;
+ $('#rgg').innerHTML=gs.map((g,i)=>`<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,12).map(x=>`<img loading="lazy" title="${esc(x.file)} @ ${x.start}" style="cursor:pointer"
+   src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}" onclick="play('${esc(q1(x.file))}',${Math.max(0,secs(x.start)-1)},'${esc(g.person)}? @ ${x.start}')">`).join('')}</div>
+   <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
+   <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button>
+   ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}</div></div>`).join('')||
+  '<p class="mut">Nothing left to check here. ✓</p>'}
+async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.person)||{}).key,c=$('#rgc'+i);if(!k)return;
+ const items=g.items.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));
+ if(!(await post('/api/correct_many',{items})).ok)return;cache.corrections=undefined;rematchSoon();
+ if(v==='yes'){c.querySelector('.rgb').innerHTML=`<b>✓ All ${g.items.length} are ${esc(g.person)}</b>`;c.style.opacity=.7;return}
+ c.querySelector('.rgb').innerHTML=`<span>✗ Not ${esc(g.person)}. Who are they?</span><input list="rnames" placeholder="name, or leave empty" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')rgWho(${i},this.value)">
+  <button class="go" onclick="rgWho(${i},this.previousElementSibling.value)">Save</button><button class="go" style="background:var(--mut)" onclick="rgWho(${i},'')">Strangers / don't know</button>`;
+ c.querySelector('input').focus()}
+async function rgWho(i,name){const g=RV.groups[i],c=$('#rgc'+i);name=(name||'').trim();
+ if(name){let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
+  if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
+  await post('/api/correct_many',{items:g.items.map(x=>({file:x.file,t:+x.peak_at,person:p.key,verdict:'yes',box:x.box}))});rematchSoon();
+  c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)} — they're ${esc(p.name)}</b>`}
+ else c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)}</b>`;
+ c.style.opacity=.6}
+function rgShow(i){const g=RV.groups[i];setPref('r.mode','one');
+ // one by one, just this group
+ $('#review').innerHTML=`<div class="card bar2"><a href="javascript:void 0" onclick="setPref('r.mode','groups');loadReview()">‹ Back to groups</a>
+  <span class="mut">${g.items.length} faces guessed as ${esc(g.person)}. <b>Y</b> / <b>N</b> / <b>Space</b> work here too.</span><span id="rn" class="mut"></span></div>
+  <div class="grid" id="rg"></div><datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
+ RV.list=g.items.map(x=>({...x,v:''}));RV.i=0;
+ $('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:cover" onclick="rvPlay(${j})"
+   src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}">
+   <div style="margin:6px 0"><b style="font-size:17px">${esc(x.person)}?</b> <span class="mut">${esc(x.file.split('/').pop())} ${x.start}</span></div><div class="bar2 rbtn">${rvBtns(j)}</div></div>`).join('');
+ $('#rn').textContent=`0 of ${RV.list.length} checked`}
 async function rvSave(g,v){const k=(S.people.find(p=>p.name===g.person)||{}).key;if(!k)return;
  const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:k,verdict:v});if(r.ok){g.v=v;cache.corrections=undefined}}
 const rvBtns=i=>`<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
@@ -2966,6 +3128,7 @@ function libRow(r,depth,full){const x=LIB.st[r],d=LIB.dates[r],nm=full?r:r.split
     <span class="pill ${PILL[x.s][1]}" title="faces: ${x.s===1?'scanned':x.s===-1?'couldn\'t be read':x.s===2?'being scanned':'not scanned yet'}">faces ${PILL[x.s][0]}</span>
     <span class="pill ${PILL[x.t][1]}" title="transcript">words ${PILL[x.t][0]}</span>
     <span class="click mut" title="click to fix the date" onclick="editDate('${esc(q1(r))}')">${d&&d.source!=='file time'?esc(d.date):'date?'}${d&&d.source==='you'?' ✎':''}</span>
+    ${x.x?`<span class="pill no" title="marked 'nobody we know is in here'">skipped</span>`:''}
     ${x.m?`<span class="mut small" style="width:auto">processed ${ago(x.m)}</span>`:''}
     ${x.se?`<div class="warn small" style="padding-left:24px">${esc(x.se.trim().split('\n').pop())}</div>`:''}</div>`}
 function tog(p){LIB.open.has(p)?LIB.open.delete(p):LIB.open.add(p);drawLib()}
@@ -2977,7 +3140,12 @@ function drawAct(){const n=LIB.sel.size,a=$('#lact'),all=Object.values(LIB.st),
  a.innerHTML=`<b>${n} picked</b> <button class="go" style="font-size:16px;padding:10px 18px" onclick="libRun('process')">Process ${n===1?'it':'these'}</button>
   <span class="mut">Finds every face, spots people you've named, and groups new faces for you to name. Transcribes too, once that's set up.</span>
   <button class="go" style="background:var(--mut)" title="Scan again from scratch, e.g. after raising 'Face detection sensitivity' in Settings" onclick="libRun('process',undefined,{rescan:true})">Re-scan</button>
+  <button class="go" style="background:var(--mut)" title="A yearbook, a school play… don't look for people in these" onclick="libExclude(true)">Nobody we know in these</button>
+  ${[...LIB.sel].some(p=>Object.keys(LIB.st).some(r=>(r===p||r.startsWith(p))&&LIB.st[r].x))?`<button class="go" style="background:var(--mut)" onclick="libExclude(false)">Look in these again</button>`:''}
   <button class="go" style="background:var(--mut)" onclick="LIB.sel.clear();drawLib()">Clear</button>`}
+async function libExclude(on){const files=Object.keys(LIB.st).filter(r=>[...LIB.sel].some(p=>r===p||r.startsWith(p)));
+ if(!files.length)return;if(on&&!confirm(`Stop looking for people in ${files.length} video${files.length>1?'s':''}?`))return;
+ if((await post('/api/exclude',{files,on})).ok){LIB.sel.clear();rematchSoon();cache.lib=undefined;loadLibrary()}}
 async function libRun(job,only,extra){only=only??[...LIB.sel].map(p=>p.replace(/\/$/,''));
  const r=await run(job,{only,...(extra||{})});if(!r.ok)return;
  $('#lact').innerHTML=`<b>Started.</b> ${job==='others'||job==='process'?'When it finishes, the faces it found are on the People tab under “Who else is in here?”.':''} <a href="#home">See progress on Home</a>`;
