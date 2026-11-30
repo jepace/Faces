@@ -56,13 +56,14 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
 - **Home**: progress, plus buttons to start each step. A job started here keeps running after you close the page.
 - **Review**: check what facefind matched by itself, before you trust it. It starts **Grouped**: look-alike faces
   guessed as the same person come as one card ("Ethan? 37 faces in 12 videos") with **Yes to all** / **No to all**
-  (then name them, or "Strangers / don't know") / **Show them** to go one by one. **All videos** is the default.
+  (then name them, or "Strangers / don't know") / **Not faces** (a shadow or pattern it mistook for a face) /
+  **Show them** to go one by one. **All videos** is the default.
   **Nobody we know is in this video** (on a single video) stops all guessing in it: for a yearbook,
   a school play, a stranger's wedding. Undo that in Library ("Look in these again"). Every automatic appearance gets a card
   with the face it matched, the name it guessed, when, and how sure it was. **✓ Yes** or **✗ No**, or use
-  the keyboard: **Y** / **N**, and **Space** to play that moment. It opens on the video you processed last and
-  shows "12 of 30 checked". Sort by video order or **least sure first**. **All the rest are right** finishes
-  a video in one click. After **✗ No** it asks **"Who is it, then?"**: type a name (it suggests existing ones;
+  the keyboard: **Y** / **N**, **X** for "not a face at all", and **Space** to play that moment. Anything that looks
+  like something you marked "not a face" is dropped everywhere: no guesses, and not offered for naming. It opens on the video you processed last and
+  shows "12 of 30 checked". Sort by video order or **least sure first**. After **✗ No** it asks **"Who is it, then?"**: type a name (it suggests existing ones;
   a new name creates the person) and press Enter, or press Esc / **Don't know**. Either way "not them" is kept.
   Answers are saved as corrections (✓ strengthens that person, ✗ teaches it otherwise),
   and faces are re-matched automatically.

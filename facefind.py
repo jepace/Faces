@@ -817,7 +817,7 @@ def read_corrections(cfg):
     if not f.exists():
         return []
     with open(f, encoding="utf-8") as fh:
-        return [r for r in csv.DictReader(fh) if r.get("verdict") in ("yes", "no")]
+        return [r for r in csv.DictReader(fh) if r.get("verdict") in ("yes", "no", "noface")]
 
 
 def add_correction(cfg, file, seconds, person, verdict, box=""):
@@ -840,7 +840,7 @@ def add_correction(cfg, file, seconds, person, verdict, box=""):
 def correction_faces(cfg, refs, corr):
     """Turn each ✓/✗ (video, time, person) into the face embedding it points at:
     the face seen nearest that moment that looks most like the person."""
-    yes, no, missing = {}, {}, 0
+    yes, no, missing, junk = {}, {}, 0, []
     cache = {}
     for c in corr:
         key = next((k for k, p in cfg.people.items() if c["person"] in (k, p["name"])), None)
@@ -866,9 +866,13 @@ def correction_faces(cfg, refs, corr):
             e = E[int(np.argmin(np.abs(B - bx).sum(1)))]
         else:              # otherwise: the face at that moment that looks most like them
             e = E[int(np.argmax((E @ R.T).max(1)))] if R is not None else E[0]
-        (yes if c["verdict"] == "yes" else no).setdefault(key, []).append(e)
+        if c["verdict"] == "noface":   # not a face at all (a pattern, a shadow): drop it for everyone
+            junk.append(e)
+        else:
+            (yes if c["verdict"] == "yes" else no).setdefault(key, []).append(e)
     if missing:
         print(f"  ({missing} corrections point at videos that haven't been scanned)")
+    correction_faces.junk = np.stack(junk) if junk else None
     return ({k: np.stack(v) for k, v in yes.items()}, {k: np.stack(v) for k, v in no.items()})
 
 
@@ -962,6 +966,7 @@ def cmd_match(cfg, a):
     refs = load_refs(cfg)
     corr = read_corrections(cfg)
     yes, no = correction_faces(cfg, refs, corr) if corr else ({}, {})
+    JUNK = getattr(correction_faces, "junk", None) if corr else None
     for k, e in yes.items():   # a ✓ in the player = that exact face is a reference
         refs[k] = np.concatenate([refs[k], e]) if k in refs else e
     if corr:
@@ -1005,6 +1010,8 @@ def cmd_match(cfg, a):
                 per[:, j] = sim[:, owner == j].max(1)
             best = per.argmax(1)                                # each face -> one person
             bscore = per[np.arange(len(E)), best]
+            if JUNK is not None:   # looks like something you marked "not a face"
+                bscore[(E @ JUNK.T).max(1) >= 0.5] = -1
             for j in range(len(keys)):   # closer to a face you marked ✗ than to any ref: not them
                 if NEG[j] is not None:
                     m = best == j
@@ -1140,8 +1147,10 @@ def cmd_others(cfg, a):
         cmd_scan(cfg, a)
     refs = load_refs(cfg, quiet=True) if cfg.people else {}
     corr = read_corrections(cfg)
+    junk = None
     if corr and refs:
         yes, _ = correction_faces(cfg, refs, corr)
+        junk = getattr(correction_faces, "junk", None)
         for k, e in yes.items():
             refs[k] = np.concatenate([refs[k], e]) if k in refs else e
     R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
@@ -1171,6 +1180,9 @@ def cmd_others(cfg, a):
         E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
         if len(R):
             keep = (E @ R.T).max(1) < lo - 0.03    # clearly not anyone we know
+            idx, E = idx[keep], E[keep]
+        if junk is not None and len(E):            # not things you marked "not a face"
+            keep = (E @ junk.T).max(1) < 0.5
             idx, E = idx[keep], E[keep]
         if not len(idx):
             continue
@@ -2516,7 +2528,7 @@ def cmd_ui(cfg, a):
             if path == "/api/correct_many":   # answer a whole group at once
                 j = json.loads(self.body())
                 for it in j["items"]:
-                    if it["person"] in cfg.people and it["verdict"] in ("yes", "no"):
+                    if it["person"] in cfg.people and it["verdict"] in ("yes", "no", "noface"):
                         add_correction(cfg, it["file"], float(it["t"]), it["person"], it["verdict"], it.get("box", ""))
                 return self.send({"ok": True, "n": len(j["items"])})
             if path == "/api/exclude":   # "nobody we know is in here"
@@ -2538,7 +2550,7 @@ def cmd_ui(cfg, a):
                 return self.send({"ok": True})
             if path == "/api/correct":
                 j = json.loads(self.body())
-                if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no"):
+                if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no", "noface"):
                     raise ValueError("unknown person")
                 inside(cfg.videos, j["file"])
                 add_correction(cfg, j["file"], float(j["t"]), j["person"], j["verdict"], j.get("box", ""))
@@ -2981,12 +2993,11 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  let cur=pref('r.video','*');if(!per[cur])cur='*';
  const todo=f=>per[f].filter(g=>!g.v).length;
  if(pref('r.mode','groups')==='groups')return loadReviewGroups(vids,cur,todo);
- $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself. Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>Space</b> = play that moment.
+ $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself. Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>X</b> = not a face at all, <b>Space</b> = play that moment.
    Answers are saved as corrections, so it learns from each one.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}
   <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>
-  <label class="mut"><input type="checkbox" id="rh" ${pref('r.hide','1')==='1'?'checked':''}> hide checked</label><span id="rn" class="mut"></span>
-  <button class="go" style="background:var(--mut)" id="rall">✓ All the rest are right</button></div></div><div class="grid" id="rg"></div>
+  <label class="mut"><input type="checkbox" id="rh" ${pref('r.hide','1')==='1'?'checked':''}> hide checked</label><span id="rn" class="mut"></span></div></div><div class="grid" id="rg"></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
  $('#ro').value=pref('r.order','time');
  const draw=()=>{const f=$('#rv').value,list=per[f].slice().sort($('#ro').value==='unsure'?(a,b)=>a.peak_score-b.peak_score:(a,b)=>secs(a.start)-secs(b.start));
@@ -3002,8 +3013,6 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  for(const [id,k] of [['rv','r.video'],['ro','r.order']])$('#'+id).onchange=e=>{setPref(k,e.target.value);if(id==='rv')return loadReview();draw()};
  rvWire();
  $('#rh').onchange=e=>{setPref('r.hide',e.target.checked?'1':'0');draw()};
- $('#rall').onclick=async()=>{const rest=RV.list.filter(g=>!g.v);if(!rest.length||!confirm(`Mark the ${rest.length} unchecked appearance${rest.length>1?'s':''} in this video as right?`))return;
-  for(const g of rest)await rvSave(g,'yes');draw();rematchSoon()};
  draw()}
 function rvHead(vids,cur,todo){
  return `<select id="rmode" title="How to show them"><option value="groups">Grouped (look-alikes together)</option><option value="one">One by one</option></select>
@@ -3017,7 +3026,7 @@ async function rvExclude(f){if(!confirm(`Stop looking for people in ${f}? Its gu
 async function loadReviewGroups(vids,cur,todo){
  const gs=await (await fetch('/api/review_groups'+(cur!=='*'?'?file='+encodeURIComponent(cur):''))).json();
  $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together.
-   <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. Each answer teaches it.</p>
+   <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. <b>Not faces</b> for shadows and patterns it mistook for a face. Each answer teaches it.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces</span></div></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="rgg"></div>`;
  rvWire();$('#rv').onchange=e=>{setPref('r.video',e.target.value);loadReview()};
@@ -3025,13 +3034,14 @@ async function loadReviewGroups(vids,cur,todo){
  $('#rgg').innerHTML=gs.map((g,i)=>`<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,12).map(x=>`<img loading="lazy" title="${esc(x.file)} @ ${x.start}" style="cursor:pointer"
    src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}" onclick="play('${esc(q1(x.file))}',${Math.max(0,secs(x.start)-1)},'${esc(g.person)}? @ ${x.start}')">`).join('')}</div>
    <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
-   <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button>
+   <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button><button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button>
    ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}</div></div>`).join('')||
   '<p class="mut">Nothing left to check here. ✓</p>'}
 async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.person)||{}).key,c=$('#rgc'+i);if(!k)return;
  const items=g.items.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));
  if(!(await post('/api/correct_many',{items})).ok)return;cache.corrections=undefined;rematchSoon();
  if(v==='yes'){c.querySelector('.rgb').innerHTML=`<b>✓ All ${g.items.length} are ${esc(g.person)}</b>`;c.style.opacity=.7;return}
+ if(v==='noface'){c.querySelector('.rgb').innerHTML=`<b>Not faces — they won't come up again</b>`;c.style.opacity=.5;return}
  c.querySelector('.rgb').innerHTML=`<span>✗ Not ${esc(g.person)}. Who are they?</span><input list="rnames" placeholder="name, or leave empty" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')rgWho(${i},this.value)">
   <button class="go" onclick="rgWho(${i},this.previousElementSibling.value)">Save</button><button class="go" style="background:var(--mut)" onclick="rgWho(${i},'')">Strangers / don't know</button>`;
  c.querySelector('input').focus()}
@@ -3054,10 +3064,10 @@ function rgShow(i){const g=RV.groups[i];setPref('r.mode','one');
  $('#rn').textContent=`0 of ${RV.list.length} checked`}
 async function rvSave(g,v){const k=(S.people.find(p=>p.name===g.person)||{}).key;if(!k)return;
  const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:k,verdict:v});if(r.ok){g.v=v;cache.corrections=undefined}}
-const rvBtns=i=>`<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
-function rvDone(i,g){return `<b>${g.v==='yes'?'✓ Yes':'✗ Not '+esc(g.person)}</b>${g.who?` — it's <b>${esc(g.who)}</b>`:''} <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`}
+const rvBtns=i=>`<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" title="key X" onclick="rvSet(${i},'noface')">Not a face</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
+function rvDone(i,g){return `<b>${g.v==='yes'?'✓ Yes':g.v==='noface'?'Not a face':'✗ Not '+esc(g.person)}</b>${g.who?` — it's <b>${esc(g.who)}</b>`:''} <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`}
 async function rvSet(i,v){const g=RV.list[i];if(!v){g.v='';g.who=''}else await rvSave(g,v);
- const c=$(`#rg .rc[data-i="${i}"]`);c.classList.remove('rv-yes','rv-no','cur');if(g.v)c.classList.add('rv-'+g.v);
+ const c=$(`#rg .rc[data-i="${i}"]`);c.classList.remove('rv-yes','rv-no','rv-noface','cur');if(g.v)c.classList.add('rv-'+(g.v==='noface'?'no':g.v));
  const done=RV.list.filter(g=>g.v).length;$('#rn').textContent=`${done} of ${RV.list.length} checked`;
  if(v==='no'){   // then who is it? (the face isn't lost either way: "not them" is remembered)
   c.querySelector('.rbtn').innerHTML=`<span>✗ Not ${esc(g.person)}. Who is it, then?</span>
@@ -3078,7 +3088,7 @@ function refreshNames(){for(const id of ['pnames','rnames']){const dl=$('#'+id);
 function rvPlay(i){const g=RV.list[i];play(g.file,Math.max(0,secs(g.start)-1),`${g.person}? @ ${g.start}`)}
 document.addEventListener('keydown',e=>{if(location.hash!=='#review'||$('#player').style.display==='flex'||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
  const g=RV.list&&RV.list[RV.i];if(!g)return;const k=e.key.toLowerCase();
- if(k==='y'){rvSet(RV.i,'yes');e.preventDefault()}else if(k==='n'){rvSet(RV.i,'no');e.preventDefault()}else if(k===' '){rvPlay(RV.i);e.preventDefault()}});
+ if(k==='y'){rvSet(RV.i,'yes');e.preventDefault()}else if(k==='n'){rvSet(RV.i,'no');e.preventDefault()}else if(k==='x'){rvSet(RV.i,'noface');e.preventDefault()}else if(k===' '){rvPlay(RV.i);e.preventDefault()}});
 // ---------------------------------------------------------------- Library: browse the videos folder, act on any part
 let LIB={st:{},dates:{},open:new Set(['']),sel:new Set(),q:'',show:'all'};
 async function loadLibrary(){

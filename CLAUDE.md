@@ -52,6 +52,8 @@ as a way to find footage of Rory's late father.
   centre-biased detection. `load_refs` prints a short summary; details are in refs_report.csv.
 - Review is grouped by default: `review_groups` takes unchecked segments, gets each peak face's embedding from
   the .npz, and leader-clusters (0.5) them per guessed person; /api/correct_many answers a group at once.
+- Verdict `noface` (Review: X / 'Not faces'): `correction_faces.junk` holds those embeddings; match drops faces
+  with sim ≥ 0.5 to any of them, and others skips them.
 - `excluded.csv` ("nobody we know is in here"): match and others skip those videos. Library and Review set it.
 - `[people.x] born = YYYY`: match won't assign that person in videos dated (not by file time) before it.
 - Review tab: segments.csv has peak_at/box/frame_wh for each appearance; /api/crop cuts and caches that face
