@@ -1080,8 +1080,10 @@ def cmd_match(cfg, a):
 # ======================================================================= others (who else is in here?)
 
 
-def grab_face(cfg, video, t, box, frame_wh, dest):
-    """Save a crop around one face (with margin, so it still works as a reference photo)."""
+def grab_face(cfg, video, t, box, frame_wh, dest, mark=False):
+    """Save a crop around one face (with margin, so it still works as a reference photo).
+    mark=True draws a box around that face, for showing a person which face is meant (never
+    for crops that become reference photos)."""
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         f = os.path.join(td, "f.jpg")
         subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{t:.2f}", "-i",
@@ -1095,12 +1097,18 @@ def grab_face(cfg, video, t, box, frame_wh, dest):
     m = 0.8 * max(w, h)
     x0, y0 = int(max(0, x - m)), int(max(0, y - m))
     x1, y1 = int(min(img.shape[1], x + w + m)), int(min(img.shape[0], y + h + m))
-    crop = img[y0:y1, x0:x1]
+    crop = img[y0:y1, x0:x1].copy()
     if crop.size == 0:
         return False
-    if max(crop.shape[:2]) < 240:   # small faces: enlarge so the detector finds them again
-        k = 240 / max(crop.shape[:2])
+    k = 240 / max(crop.shape[:2]) if max(crop.shape[:2]) < 240 else 1.0
+    if k > 1:   # small faces: enlarge so the detector finds them again
         crop = cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+    if mark:   # which face we mean, when others are in the picture too
+        p0 = (int((x - x0) * k), int((y - y0) * k))
+        p1 = (int((x + w - x0) * k), int((y + h - y0) * k))
+        lw = max(2, crop.shape[1] // 90)
+        cv2.rectangle(crop, p0, p1, (0, 0, 0), lw + 2)
+        cv2.rectangle(crop, p0, p1, (60, 230, 255), lw)   # yellow, with a dark edge: visible on anything
     dest.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(dest), crop)
     return True
@@ -2459,12 +2467,12 @@ def cmd_ui(cfg, a):
                 if path == "/api/crop":   # one face, cut from a video frame, cached
                     import hashlib
                     src = inside(cfg.videos, qs["file"])
-                    key = hashlib.sha1(f"{qs['file']}|{qs['t']}|{qs['box']}".encode()).hexdigest()[:20]
+                    key = hashlib.sha1(f"{qs['file']}|{qs['t']}|{qs['box']}|marked".encode()).hexdigest()[:20]
                     dest = cfg.out / "crops" / f"{key}.jpg"
                     if not dest.exists():
                         box = [float(x) for x in qs["box"].split()]
                         wh = [int(x) for x in qs["wh"].split()]
-                        if not grab_face(cfg, src, float(qs["t"]), box, wh, dest):
+                        if not grab_face(cfg, src, float(qs["t"]), box, wh, dest, mark=True):
                             return self.send("no frame", "text/plain", 404)
                     return self.send_file(dest)
                 if path.startswith("/api/probe/"):
@@ -2993,7 +3001,7 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  let cur=pref('r.video','*');if(!per[cur])cur='*';
  const todo=f=>per[f].filter(g=>!g.v).length;
  if(pref('r.mode','groups')==='groups')return loadReviewGroups(vids,cur,todo);
- $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself. Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>X</b> = not a face at all, <b>Space</b> = play that moment.
+ $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself (the face it means is boxed in yellow). Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>X</b> = not a face at all, <b>Space</b> = play that moment.
    Answers are saved as corrections, so it learns from each one.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}
   <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>
@@ -3005,7 +3013,7 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   $('#rn').textContent=`${done} of ${list.length} checked`;
   RV={file:f,list:shown,i:0};
   $('#rg').innerHTML=shown.map((g,i)=>{const t=+g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
-   return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb" loading="lazy" src="${img}" style="aspect-ratio:1;object-fit:cover" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
+   return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb" loading="lazy" src="${img}" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
     <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
     <div class="bar2 rbtn">${g.v?rvDone(i,g):rvBtns(i)}</div></div>`}).join('')||
    '<p class="mut">Everything in this video has been checked. ✓ Pick another video above.</p>';
@@ -3025,7 +3033,7 @@ async function rvExclude(f){if(!confirm(`Stop looking for people in ${f}? Its gu
   const wait=async()=>{const st=await getStatus();if(st.jobs.match&&st.jobs.match.running||rematchWanted)return setTimeout(wait,2000);cache={};loadReview()};setTimeout(wait,6000)}}
 async function loadReviewGroups(vids,cur,todo){
  const gs=await (await fetch('/api/review_groups'+(cur!=='*'?'?file='+encodeURIComponent(cur):''))).json();
- $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together.
+ $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together. The face it means is boxed in yellow.
    <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. <b>Not faces</b> for shadows and patterns it mistook for a face. Each answer teaches it.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces</span></div></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="rgg"></div>`;
@@ -3058,7 +3066,7 @@ function rgShow(i){const g=RV.groups[i];setPref('r.mode','one');
   <span class="mut">${g.items.length} faces guessed as ${esc(g.person)}. <b>Y</b> / <b>N</b> / <b>Space</b> work here too.</span><span id="rn" class="mut"></span></div>
   <div class="grid" id="rg"></div><datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
  RV.list=g.items.map(x=>({...x,v:''}));RV.i=0;
- $('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:cover" onclick="rvPlay(${j})"
+ $('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${j})"
    src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}">
    <div style="margin:6px 0"><b style="font-size:17px">${esc(x.person)}?</b> <span class="mut">${esc(x.file.split('/').pop())} ${x.start}</span></div><div class="bar2 rbtn">${rvBtns(j)}</div></div>`).join('');
  $('#rn').textContent=`0 of ${RV.list.length} checked`}

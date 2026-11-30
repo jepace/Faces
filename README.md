@@ -60,7 +60,7 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   **Show them** to go one by one. **All videos** is the default.
   **Nobody we know is in this video** (on a single video) stops all guessing in it: for a yearbook,
   a school play, a stranger's wedding. Undo that in Library ("Look in these again"). Every automatic appearance gets a card
-  with the face it matched, the name it guessed, when, and how sure it was. **✓ Yes** or **✗ No**, or use
+  with the face it matched (boxed in yellow, in case others are in the picture), the name it guessed, when, and how sure it was. **✓ Yes** or **✗ No**, or use
   the keyboard: **Y** / **N**, **X** for "not a face at all", and **Space** to play that moment. Anything that looks
   like something you marked "not a face" is dropped everywhere: no guesses, and not offered for naming. It opens on the video you processed last and
   shows "12 of 30 checked". Sort by video order or **least sure first**. After **✗ No** it asks **"Who is it, then?"**: type a name (it suggests existing ones;
