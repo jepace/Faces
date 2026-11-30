@@ -38,6 +38,10 @@ python3 facefind.py ui --host 0.0.0.0     # makes facefind.toml if there isn't o
 ```
 - **Settings**: point it at your videos folder, download the models, run the setup check, and fill in Plex
   and notifications (with test buttons). Everything is saved into `facefind.toml`.
+- **Transcripts run as their own job**: Process finishes when the faces are done, and transcription carries on
+  in the background (its own card and Stop button on Home, at low priority). On a CPU it's the slowest part:
+  Home shows its speed. If it's too slow, download the **base** model in Settings (about 3× faster) and point
+  "Whisper model file" at it, or run `transcribe` on the Mac, where whisper uses the GPU.
 - **Library**: browse the videos folder (nested folders are fine), with ✓/✗ for faces and words on every video
   and the reason for any failure. Tick videos or folders and click **Process**. That does everything for
   them: finds every face, spots people you've named, groups new faces for you to name, and transcribes

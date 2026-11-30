@@ -65,6 +65,7 @@ MODEL_URLS = {DET_MODEL: _ZOO + "face_detection_yunet/" + DET_MODEL,
               REC_MODEL: _ZOO + "face_recognition_sface/" + REC_MODEL}
 MODEL_MIN_BYTES = {DET_MODEL: 100_000, REC_MODEL: 30_000_000}   # smaller = failed download
 WHISPER_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
+WHISPER_SIZES = {"tiny.en": 75, "base.en": 142, "small.en": 466, "medium.en": 1500}   # MB; bigger = better, slower
 DEFAULT_CONFIG = "facefind.toml"
 
 # ======================================================================= config
@@ -1462,10 +1463,12 @@ def transcribe_one(cfg, v, dest, exe, threads, lang, extra):
         base = os.path.join(td, "out")
         # -mc 0: don't feed whisper its own previous text, which is what makes it loop
         # ("Don't make this happen." x 25 over a noisy party); -bs 5: search harder
-        tries = [["-mc", "0", "-bs", "5"], ["-mc", "0", "-bs", "5", "-et", "2.8", "-tp", "0.4"]]
+        # first try: fast (one reading at a time). Only if it loops: the careful, ~3x slower settings.
+        tries = [["-mc", "0", "-bs", "1"], ["-mc", "0", "-bs", "5", "-et", "2.8", "-tp", "0.4"]]
+        nice = ["nice", "-n", "10"] if shutil.which("nice") else []   # leave the machine responsive
         for n, flags in enumerate(tries):
             try:
-                p = subprocess.run([exe, "-m", cfg.tr["model"], "-f", wav, "-l", lang, "-t", threads,
+                p = subprocess.run(nice + [exe, "-m", cfg.tr["model"], "-f", wav, "-l", lang, "-t", threads,
                                     "-osrt", "-of", base, "-np"] + flags + extra,
                                    capture_output=True, text=True, timeout=cfg.timeout)
             except subprocess.TimeoutExpired:
@@ -1596,7 +1599,9 @@ def get_models(cfg, whisper=False):
     cfg.models.mkdir(parents=True, exist_ok=True)
     want = dict(MODEL_URLS)
     if whisper:
-        want[Path(WHISPER_URL).name] = WHISPER_URL
+        size = whisper if isinstance(whisper, str) else "small.en"
+        url = WHISPER_URL.replace("small.en", size)
+        want[Path(url).name] = url
     ok = True
     for name, url in want.items():
         f = cfg.models / name
@@ -1976,6 +1981,32 @@ def cmd_run(cfg, a):
         except KeyboardInterrupt:
             return
 
+def start_background(cfg, name, args):
+    """Start a facefind job that outlives this one, logged where the web page shows jobs.
+    If that job is already running, leave it (it will pick these videos up too)."""
+    logs = cfg.out / "ui_logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    pidf = logs / f"{name}.pid"
+    try:
+        os.kill(int(pidf.read_text()), 0)
+        print(f"   ({name} is already running; it will get to these too)")
+        return
+    except (OSError, ValueError):
+        pass
+    log = logs / f"{name}.log"
+    if log.exists():
+        hist = logs / "history"
+        hist.mkdir(exist_ok=True)
+        os.replace(log, hist / f"{name}-{time.strftime('%Y%m%d-%H%M%S', time.localtime(log.stat().st_mtime))}.log")
+    fh = open(log, "w", encoding="utf-8")
+    fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} started: facefind {' '.join(args)}\n")
+    fh.flush()
+    p = subprocess.Popen([sys.executable, "-u", str(Path(__file__).resolve())] + args, stdout=fh,
+                         stderr=subprocess.STDOUT, start_new_session=True,
+                         env={**os.environ, "PYTHONIOENCODING": "utf-8", "OPENCV_LOG_LEVEL": "ERROR"})
+    pidf.write_text(str(p.pid))
+
+
 def cmd_process(cfg, a):
     """Everything for the videos you picked: faces, who's who, new faces to name, transcript."""
     a.limit, a.retry_errors, a.quiet_notify, a.redo_thumbs = 0, True, True, False
@@ -1997,9 +2028,10 @@ def cmd_process(cfg, a):
     cmd_others(cfg, a)
     exe = cfg.tr.get("whisper", "whisper-cli")
     if cfg.tr.get("model") and Path(cfg.tr["model"]).exists() and (shutil.which(exe) or Path(exe).exists()):
-        print("\n== 4/4  Transcribing what was said")
-        cmd_transcribe(cfg, a)
+        print("\n== 4/4  Transcripts: started as their own job (see 'Transcribe' on Home)")
         cmd_index(cfg, a)
+        start_background(cfg, "transcribe", ["transcribe", str(cfg.path)] +
+                         [x for o in cfg.only for x in ("--only", o)])
     else:
         print("\n== 4/4  (transcripts aren't set up yet, skipping; see Settings → Transcripts)")
         if (cfg.out / "segments.csv").exists():
@@ -2636,7 +2668,7 @@ def cmd_ui(cfg, a):
                 if j.get("dry_run") and name == "plex":
                     args.append("--dry-run")
                 if j.get("whisper") and name == "models":
-                    args.append("--whisper")
+                    args += ["--whisper", j["whisper"] if j["whisper"] in WHISPER_SIZES else "small.en"]
                 start(name, args)
                 return self.send({"ok": True})
             if path.startswith("/api/reel/"):   # older page versions
@@ -3183,7 +3215,7 @@ const SET=[
  ['Matching',[['match','threshold','Default strictness','number','0.36. Each person can have their own (slider on their page).'],
    ['match','min_face','Smallest face (pixels)','number','Smaller faces are ignored when matching.'],['match','ref_agree','Reference photo agreement','number','Photos that agree less than this with the rest are not used. 0.30.'],
    ['match','thumbnails','Make thumbnails','checkbox','']]],
- ['Transcripts',[['transcribe','whisper','whisper.cpp program','text','whisper-cli, or its full path.'],['transcribe','model','Whisper model file','text','Download it below.'],
+ ['Transcripts',[['transcribe','whisper','whisper.cpp program','text','whisper-cli, or its full path.'],['transcribe','model','Whisper model file','text','models/ggml-small.en.bin (best) or models/ggml-base.en.bin (about 3× faster, a little less accurate). Download them above.'],
    ['transcribe','language','Language','text','en'],['transcribe','plex_sidecar','Also put subtitles next to each video for Plex','checkbox','Leave off if the videos folder is read-only.']]],
  ['Plex',[['plex','url','Plex address','text','e.g. http://tigger:32400'],['plex','token','Plex token','password','support.plex.tv/articles/204059436'],
    ['plex','library','Library name','text','e.g. Home Videos'],['plex','min_seconds','Only tag people on screen at least (s)','number','']]],
@@ -3194,7 +3226,8 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
  const val=(sec,k)=>sec?(c[sec]||{})[k]:c[k];
  let h=`<div class="card"><b>Setup check</b>${S.setup.length?`<ul>${S.setup.map(x=>`<li class="warn">${esc(x[1])}</li>`).join('')}</ul>`:'<p>Everything needed for scanning is in place. ✓</p>'}
   <button class="go" onclick="jobHere('models',{})">Download face models</button>
-  <button class="go" onclick="jobHere('models',{whisper:true})">Download transcript model (470 MB)</button>
+  <button class="go" onclick="jobHere('models',{whisper:'small.en'})">Download transcript model: small (466 MB, best)</button>
+  <button class="go" onclick="jobHere('models',{whisper:'base.en'})">…or base (142 MB, ~3× faster)</button>
   <button class="go" onclick="jobHere('doctor',{})">Run full check</button>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><pre id="jobout" hidden></pre></div>`;
  for(const [title,fields] of SET){h+=`<div class="card"><b>${title}</b><div class="form">`+fields.map(([sec,k,label,type,help])=>{const v=val(sec,k);
@@ -3297,7 +3330,8 @@ function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim()
  const si=L.map(l=>/^== \d\/\d/.test(l)).lastIndexOf(true),step=si>=0?L[si]:null;
  const prog=[...L.slice(si+1)].reverse().find(l=>/^\[\d+\/\d+\]/.test(l));
  if(running){let s=step?step.replace(/^== /,'Step '):'Working…';const m=prog&&prog.match(/^\[(\d+)\/(\d+)\]\s*(.*?)\s*(\||$)/);
-  if(m)s+=` — video ${m[1]} of ${m[2]}: ${m[3]}`;const eta=prog&&prog.match(/ETA ([\d:]+)/);if(eta&&m&&m[1]!==m[2])s+=` (about ${eta[1]} left)`;return s}
+  if(m)s+=` — video ${m[1]} of ${m[2]}: ${m[3]}`;const eta=prog&&prog.match(/ETA ([\d:]+)/),rt=prog&&prog.match(/([\d.]+)x realtime/);
+  if(rt)s+=` · ${rt[1]}× real time`;if(eta&&m&&m[1]!==m[2])s+=` (about ${eta[1]} left)`;return s}
  const bad=L.find(l=>/Traceback|^\[\d+\/\d+\] ERROR|Couldn't download|couldn't load|hit an error/.test(l));const last=L[L.length-1]||'';
  return (bad&&!/Done\./.test(last)?'⚠ '+bad.slice(0,160)+' — ':'')+last.slice(0,220)}
 function homeSkeleton(){if($('#hjobs'))return;
@@ -3526,7 +3560,8 @@ def main():
         return p
     cmd("init", "create facefind.toml and the reference photo folders")
     cmd("models", "download the face models").add_argument(
-        "--whisper", action="store_true", help="also get the whisper model for transcripts")
+        "--whisper", nargs="?", const="small.en", choices=list(WHISPER_SIZES),
+        help="also get a whisper model for transcripts (small.en; base.en is ~3x faster)")
     cmd("doctor", "check that everything is set up, and say how to fix what isn't")
     cmd("status", "show how far along everything is")
     cmd("refs", "pull reference photos from a Google Takeout").add_argument(
