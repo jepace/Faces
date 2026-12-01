@@ -1062,6 +1062,19 @@ def cmd_thumbs(cfg, a):
         print("\nStopped. Pictures already cut are kept.")
 
 
+def drop_rejected(cfg, refs, no, say=False):
+    """✗ beats ✓: a reference (photo or ✓ face) that is one of that person's ✗ faces stops counting."""
+    for k, n in no.items():
+        if k in refs:
+            keep = (refs[k] @ n.T).max(1) < 0.9
+            if not keep.all():
+                if say:
+                    print(f"  {cfg.people[k]['name']}: {int((~keep).sum())} reference face(s) dropped (you said ✗ on them)")
+                refs[k] = refs[k][keep]
+                if not len(refs[k]):
+                    del refs[k]
+
+
 def review_clusters(seg_emb, same=0.5):
     """Group appearances guessed as the same person by how alike their faces are -> 'j-k' labels."""
     out, by = [""] * len(seg_emb), {}
@@ -1273,14 +1286,7 @@ def cmd_match(cfg, a):
     JUNK = getattr(correction_faces, "junk", None) if corr else None
     for k, e in yes.items():   # a ✓ in the player = that exact face is a reference
         refs[k] = np.concatenate([refs[k], e]) if k in refs else e
-    for k, n in no.items():    # ✗ beats ✓: a face you said is NOT them stops being one of their references
-        if k in refs:
-            keep = (refs[k] @ n.T).max(1) < 0.9
-            if not keep.all():
-                print(f"  {cfg.people[k]['name']}: {int((~keep).sum())} reference face(s) dropped (you said ✗ on them)")
-                refs[k] = refs[k][keep]
-                if not len(refs[k]):
-                    del refs[k]
+    drop_rejected(cfg, refs, no, say=True)   # ✗ beats ✓
     if corr:
         print(f"  + your corrections: {sum(len(v) for v in yes.values())} ✓ (used as references), "
               f"{sum(len(v) for v in no.values())} ✗ (faces that are NOT that person)")
@@ -1319,16 +1325,13 @@ def cmd_match(cfg, a):
                 if vyear and born[j] and vyear < born[j]:
                     continue                                     # filmed before they were born
                 per[:, j] = sim[:, owner == j].max(1)
+            for j in range(len(keys)):   # closer to a face you marked ✗ than to their refs: not them,
+                if NEG[j] is not None:     # so it falls to whoever it looks like next (or to nobody)
+                    per[(E @ NEG[j].T).max(1) >= per[:, j], j] = -1
             best = per.argmax(1)                                # each face -> one person
             bscore = per[np.arange(len(E)), best]
             if JUNK is not None:   # looks like something you marked "not a face"
                 bscore[(E @ JUNK.T).max(1) >= 0.5] = -1
-            for j in range(len(keys)):   # closer to a face you marked ✗ than to any ref: not them
-                if NEG[j] is not None:
-                    m = best == j
-                    if m.any():
-                        veto = (E[m] @ NEG[j].T).max(1) >= bscore[m]
-                        bscore[np.flatnonzero(m)[veto]] = -1
             matched = bscore >= thr[best]
             for j, key in enumerate(keys):   # best score per video, even below threshold (slider)
                 m = (best == j) & (bscore >= 0.15)
@@ -1393,6 +1396,12 @@ def cmd_match(cfg, a):
     print(f"\nWrote summary.csv, segments.csv, matrix.csv, hits.csv, dates.csv to {o}")
     prune_others(cfg, R, owner, thr)
     cmd_index(cfg, a)   # keep Search in step with who was found (it takes a second)
+    if getattr(a, "then_others", False):   # after your answers: faces now nobody's go to "Faces to name"
+        a.top, a.min_videos, a.scanned = getattr(a, "top", 40), None, True
+        try:
+            cmd_others(cfg, a)
+        except SystemExit:
+            pass
     if seg_rows and not getattr(a, "no_thumbs", False):   # Review's pictures, ready before you look
         start_background(cfg, "thumbs", ["thumbs", str(cfg.path)])
 
@@ -1474,14 +1483,30 @@ def cmd_others(cfg, a):
         cmd_scan(cfg, a)
     refs = load_refs(cfg, quiet=True) if cfg.people else {}
     corr = read_corrections(cfg)
-    junk = None
+    junk, no = None, {}
     if corr and refs:
-        yes, _ = correction_faces(cfg, refs, corr)
+        yes, no = correction_faces(cfg, refs, corr)
         junk = getattr(correction_faces, "junk", None)
         for k, e in yes.items():
             refs[k] = np.concatenate([refs[k], e]) if k in refs else e
+        drop_rejected(cfg, refs, no)
+    NO = np.concatenate(list(no.values())) if no else None   # faces you said aren't who we guessed
     R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
-    lo = min([p["threshold"] for p in cfg.people.values()] or [cfg.threshold])
+    rkeys = list(refs)
+    owner = np.concatenate([[i] * len(refs[k]) for i, k in enumerate(rkeys)]) if refs else np.zeros(0, int)
+    rthr = np.array([cfg.people[k]["threshold"] for k in rkeys], np.float32)
+
+    def known(E):
+        """Faces match would give to someone (same rules: ✗ answers, best person only)."""
+        if not len(R):
+            return np.zeros(len(E), bool)
+        sim = E @ R.T
+        per = np.stack([sim[:, owner == j].max(1) for j in range(len(rkeys))], 1)
+        for j, k in enumerate(rkeys):
+            if k in no:
+                per[(E @ no[k].T).max(1) >= per[:, j], j] = -1
+        best = per.argmax(1)
+        return per[np.arange(len(E)), best] >= rthr[best] - 0.03   # a little margin: borderline counts as known
     # a big library: a sample per video is plenty. Picked or few videos: use every face.
     db = FaceDB.sync(cfg, quiet=True)
     n_scanned = len(db.names())
@@ -1504,7 +1529,7 @@ def cmd_others(cfg, a):
         E = d["emb"][idx].astype(np.float32)
         E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
         if len(R):
-            keep = (E @ R.T).max(1) < lo - 0.03    # clearly not anyone we know
+            keep = ~known(E)                       # not anyone we know (a ✗'d face counts as unknown)
             idx, E = idx[keep], E[keep]
         if junk is not None and len(E):            # not things you marked "not a face"
             keep = (E @ junk.T).max(1) < 0.5
@@ -1548,7 +1573,8 @@ def cmd_others(cfg, a):
     for j in range(len(C)):
         mem = np.flatnonzero(lab == j)
         vids_ = {META[i][0] for i in mem}
-        if len(vids_) < min_v or len(mem) < min_faces:
+        rejected = NO is not None and (F[mem] @ NO.T).max() >= 0.9   # you said ✗: always ask who it is
+        if not rejected and (len(vids_) < min_v or len(mem) < min_faces):
             continue
         if len(ignored) and (ignored @ C[j]).max() >= same:
             continue
@@ -3105,6 +3131,8 @@ def cmd_ui(cfg, a):
                     args.append("--retry-errors")
                 if j.get("rescan") and name in ("scan", "process") and j.get("only"):
                     args.append("--rescan")
+                if j.get("others") and name == "match":
+                    args.append("--then-others")
                 if j.get("dry_run") and name == "plex":
                     args.append("--dry-run")
                 if j.get("whisper") and name == "models":
@@ -3805,7 +3833,7 @@ function fixbar(){const c=$('#pv').currentTime||0;
 let rematchTimer=null,rematchWanted=false,needRedraw=false;
 function rematchSoon(){clearTimeout(rematchTimer);rematchTimer=setTimeout(async()=>{rematchWanted=true;
  const st=await (await fetch('/api/status')).json();if(st.jobs.match&&st.jobs.match.running)return;   // it reruns when that one ends
- rematchWanted=false;await post('/api/run/match',{});setTimeout(refresh,800)},4000)}
+ rematchWanted=false;await post('/api/run/match',{others:true});setTimeout(refresh,800)},4000)}
 async function facesHere(){const v=$('#pv');v.pause();const t=v.currentTime,box=$('#pfaces');
  box.innerHTML='<p class="mut2">Looking closely at this frame…</p>';
  const r=await post('/api/detect_at',{file:PL.file,t});if(!r.ok)return;
@@ -3858,7 +3886,7 @@ async function refresh(){
  const was=S.jobs||{};S=await getStatus();
  // a job just finished: its results are new, so forget what this page had loaded
  if(Object.keys(S.jobs).some(k=>was[k]&&was[k].running&&!S.jobs[k].running)){cache={};
-  if(typeof rematchWanted!=='undefined'&&rematchWanted&&!(S.jobs.match&&S.jobs.match.running)){rematchWanted=false;post('/api/run/match',{})}
+  if(typeof rematchWanted!=='undefined'&&rematchWanted&&!(S.jobs.match&&S.jobs.match.running)){rematchWanted=false;post('/api/run/match',{others:true})}
   const t=location.hash.slice(1);
   if(was.match&&was.match.running&&!S.jobs.match.running&&$('#player').style.display==='flex')$('#pmsg').textContent='Updated. Your corrections are in effect everywhere.';
   const typing=[...document.querySelectorAll('#people input')].some(i=>i.value||i===document.activeElement);
@@ -4073,8 +4101,9 @@ def main():
     p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")
     p.add_argument("--retry-errors", action="store_true", help="retry videos that failed")
     p.add_argument("--rescan", action="store_true", help="scan --only videos again (e.g. after making it more sensitive)")
-    cmd("match", "FAST: who is in which video -> spreadsheets").add_argument(
-        "--redo-thumbs", action="store_true", help="regenerate thumbnails")
+    p = cmd("match", "FAST: who is in which video -> spreadsheets")
+    p.add_argument("--redo-thumbs", action="store_true", help="regenerate thumbnails")
+    p.add_argument("--then-others", action="store_true", help="then refresh 'Faces to name'")
     p = cmd("transcribe", "SLOW: whisper.cpp subtitles for every video")
     p.add_argument("--only", **ONLY)
     p.add_argument("--limit", type=int, default=0, help="only do N videos (test run)")

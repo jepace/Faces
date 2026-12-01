@@ -91,6 +91,8 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   pictures, grouped by when you answered ("41 faces · confirmed Dec 1, 18:07"). Click a face's ✕ to remove it,
   or **Remove all** to take back a hasty "Yes to all". Your ✗ answers are listed there too, with Undo. Saying ✗ on a
   face also removes any earlier ✓ of that same face, and any of their reference photos that is that face.
+- **Nothing you reject is lost.** A face you ✗ (or remove) goes back into play: if it looks like someone else
+  you've named, it comes back in Review as their guess; if it looks like nobody, it appears in **Faces to name**.
 - **Born** (on a person's page): facefind won't guess someone in a video filmed before they were born. That
   clears most false guesses of your kids in older footage (it uses the dates in `dates.csv`).
 - **People**: everyone, sorted A–Z by first or last name, by screen time, or by number of videos. Add a
