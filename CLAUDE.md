@@ -64,6 +64,8 @@ as a way to find footage of Rory's late father.
   out/others/later/ (later.csv, <id>.npy) and drops it from others.csv; `later_faces` (+ old ignored.npy) keeps
   others from asking again. The shelf ('Set aside for later', /api/later) brings groups back (`bring_back` deletes the
   shelf entry, then runs others, which finds them again). Nothing is lost.
+- Review 'Later': review_later.csv (file, person, seconds) = not answered, just out of the way; review_groups skips
+  segments containing one (later=1 shows only those, with Bring back). Not a ✓ or ✗; match ignores it.
 - Review is grouped by default: `review_groups` takes unchecked segments, gets each peak face's embedding from
   the .npz, and leader-clusters (0.5) them per guessed person; /api/correct_many answers a group at once.
 - A ✗'d face isn't dropped: match vetoes that person for it (per[:, j] = -1) so it falls to the next-best person or

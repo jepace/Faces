@@ -1407,7 +1407,12 @@ def review_clusters(seg_emb, same=0.5):
     return out
 
 
-def review_groups(cfg, only_file=None):
+def read_review_later(cfg):
+    f = cfg.out / "review_later.csv"
+    return list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
+
+
+def review_groups(cfg, only_file=None, later=False):
     """Unchecked automatic matches, by the look-alike groups match already worked out
     (segments.csv 'rgroup'), so a stack of strangers mistaken for Ethan is one click."""
     f = cfg.out / "segments.csv"
@@ -1423,9 +1428,17 @@ def review_groups(cfg, only_file=None):
     def checked(g):
         k, a, b = names.get(g["person"]), hms_to_s(g["start"]) - 1, hms_to_s(g["end"]) + cfg.interval + 1
         return any(c["person"] in (k, g["person"]) and a <= float(c["seconds"]) <= b for c in by.get(g["file"], []))
+    # 'Later': you didn't want to answer these now (not a yes or a no); they wait on their own list
+    lat = {}
+    for c in read_review_later(cfg):
+        lat.setdefault((c["file"], c["person"]), []).append(float(c["seconds"]))
+
+    def put_off(g):
+        a, b = hms_to_s(g["start"]) - 1, hms_to_s(g["end"]) + cfg.interval + 1
+        return any(a <= t <= b for t in lat.get((g["file"], g["person"]), []))
     grp = {}
     for g in segs:
-        if not checked(g):
+        if not checked(g) and put_off(g) == later:
             grp.setdefault(g.get("rgroup") or f"{g['person']}|{g['file']}|{g['start']}", []).append(g)
     groups = []
     for m in grp.values():
@@ -3420,9 +3433,10 @@ def cmd_ui(cfg, a):
                 if path == "/api/review_groups":   # slow on a big library: keep it until something changes
                     def mt(f):
                         return f.stat().st_mtime if f.exists() else 0
-                    key = (qs.get("file", ""), mt(cfg.out / "segments.csv"), mt(cfg.out / "corrections.csv"))
+                    key = (qs.get("file", ""), qs.get("later", ""), mt(cfg.out / "segments.csv"),
+                           mt(cfg.out / "corrections.csv"), mt(cfg.out / "review_later.csv"))
                     if rg_cache.get("key") != key:
-                        rg_cache.update(key=key, val=review_groups(cfg, qs.get("file") or None))
+                        rg_cache.update(key=key, val=review_groups(cfg, qs.get("file") or None, bool(qs.get("later"))))
                     return self.send(rg_cache["val"])
                 if path == "/api/others_similar":   # which waiting faces look like the same person
                     rows = read_others(cfg)
@@ -3644,6 +3658,19 @@ def cmd_ui(cfg, a):
                 if key not in cfg.people or not 0.1 <= v <= 0.9:
                     raise ValueError("bad threshold")
                 config_set_person(cfg.path, key, "threshold", v)
+                return self.send({"ok": True})
+            if path == "/api/review_later":   # Review: not now / bring back
+                j = json.loads(self.body())
+                rows = read_review_later(cfg)
+                its = [(i["file"], i["person"], f"{float(i['t']):.1f}") for i in j.get("items", [])]
+                if j.get("on", True):
+                    rows += [dict(file=f, person=pn, seconds=t, added=time.strftime("%Y-%m-%d")) for f, pn, t in its]
+                else:
+                    fp = {(f, pn) for f, pn, _ in its}
+                    rows = [x for x in rows if (x["file"], x["person"]) not in fp] if j.get("all_of_them") else \
+                        [x for x in rows if (x["file"], x["person"], x["seconds"]) not in set(its)]
+                write_csv(cfg.out / "review_later.csv", ["file", "person", "seconds", "added"],
+                          [[x["file"], x["person"], x["seconds"], x.get("added", "")] for x in rows])
                 return self.send({"ok": True})
             if path == "/api/later_back":   # off the shelf, back into 'Faces to name'
                 bring_back(cfg, json.loads(self.body()).get("ids") or [])
@@ -4266,13 +4293,14 @@ async function rvExclude(f){if(!confirm(`Stop looking for people in ${f}? Its gu
   const wait=async()=>{const st=await getStatus();if(st.jobs.match&&st.jobs.match.running||rematchWanted)return setTimeout(wait,2000);cache={};loadReview()};setTimeout(wait,6000)}}
 async function loadReviewGroups(vids,cur,todo){
  let gs;
- if(RV.keep&&RV.gkey===cur&&RV.groups){gs=RV.groups}   // back from "Show them": same groups, instantly
+ if(RV.keep&&RV.gkey===cur+(RV.later?'|later':'')&&RV.groups){gs=RV.groups}   // back from "Show them": same groups, instantly
  else{$('#review').innerHTML='<div class="card">Loading groups… <span class="mut">(sorting thousands of faces into look-alike groups can take a little while)</span></div>';
-  gs=await (await fetch('/api/review_groups'+(cur!=='*'?'?file='+encodeURIComponent(cur):''))).json();RV.gkey=cur;RV.page=1}
+  gs=await (await fetch('/api/review_groups?later='+(RV.later?1:'')+(cur!=='*'?'&file='+encodeURIComponent(cur):''))).json();RV.gkey=cur+(RV.later?'|later':'');RV.page=1}
  const startPage=RV.keep?(RV.page||1):1,startY=RV.keep?(RV.y||0):0;RV.keep=false;
  $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together. The face it means is boxed in yellow.
    <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. <b>Not faces</b> for shadows and patterns it mistook for a face. Each answer teaches it.</p>
-  <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces</span></div></div>
+  <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces${RV.later?' set aside for later':''}</span>
+  <a href="javascript:void 0" onclick="RV.later=!RV.later;RV.gkey=null;loadReview()">${RV.later?'‹ back to the faces to check':'Set aside for later ›'}</a></div></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="rgg"></div>`;
  rvWire();$('#rv').onchange=e=>{setPref('r.video',e.target.value);loadReview()};
  RV.groups=gs;
@@ -4280,7 +4308,8 @@ async function loadReviewGroups(vids,cur,todo){
   $('#rgg').innerHTML=slice.map((g,k)=>{const i=(page-1)*per+k;return `<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,6).map(x=>faceImg(x,g.person)).join('')}${g.items.length>6?`<span class="mut" style="align-self:center">+${g.items.length-6}</span>`:''}</div>
    <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
    <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button><button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button>
-   ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}</div></div>`}).join('')||'<p class="mut">Nothing left to check here. ✓</p>';
+   ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}
+   ${RV.later?`<button class="go" onclick="rgLater(${i},false)">Bring back</button>`:`<button class="go" style="background:var(--mut)" title="Not now: no answer, just out of the way. Bring back any time." onclick="rgLater(${i},true)">Later</button>`}</div></div>`}).join('')||`<p class="mut">${RV.later?'Nothing set aside.':'Nothing left to check here. ✓'}</p>`;
   for(const el of [$('#rgt'),$('#rgb2')])pager(el,gs.length,per,page,p=>{drawPage(p);scrollTo(0,0)});faceProgress('#rgg');
   slice.forEach((g,k)=>{if(g.done){const i=(page-1)*per+k,c=$('#rgc'+i),left=g.items.length-g.done;if(!c)return;
    if(!left){c.querySelector('.rgb').innerHTML=`<b>✓ All ${g.items.length} checked one by one</b>`;c.style.opacity=.6;return}
@@ -4298,6 +4327,10 @@ function faceTick(){const all=document.querySelectorAll((RV.fsel||'#rgg')+' img.
  if(!el)return;el.textContent=done<all.length?`Cutting faces out of the videos: ${done} of ${all.length} done… (the first time takes a while; they're kept after that)`:'';}
 async function faceFail(img){img.classList.add('bad');img.removeAttribute('onerror');const why=await fetch(img.src).then(r=>r.text()).catch(()=>'no answer from Tigger');
  const d=document.createElement('div');d.className='fimg bad';d.title=why;d.textContent='no picture';img.replaceWith(d);faceTick()}
+async function rgLater(i,on){const g=RV.groups[i],c=$('#rgc'+i);
+ const items=g.items.filter(x=>!x.v).map(x=>({file:x.file,person:g.person,t:+x.peak_at}));
+ if(!(await post('/api/review_later',{items,on})).ok)return;g.items.forEach(x=>x.v='later');
+ c.querySelector('.rgb').innerHTML=on?'<b class="mut">Set aside for later — find it under “Set aside for later”</b>':'<b>Back in the faces to check</b>';c.style.opacity=.5}
 async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.person)||{}).key,c=$('#rgc'+i);if(!k)return;
  const rest=g.items.filter(x=>!x.v);   // faces you already answered one by one keep your answer
  const items=rest.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));if(!items.length)return;
