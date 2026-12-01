@@ -895,8 +895,8 @@ def load_refs(cfg, quiet=False):
     few_txt = ", ".join("%s %d" % (cfg.people[k]["name"], len(v)) for k, v in few)
     print(f"  {len(refs)} people, {n} reference faces" + (f" (fewest: {few_txt})" if len(refs) > 3 else ""))
     if aside:
-        print(f"  {len(aside)} photo{'s' if len(aside) > 1 else ''} set aside because they don't look like the "
-              f"rest of that person's (see their People page)")
+        print(f"  {len(aside)} photo{'s' if len(aside) > 1 else ''} not used because they don't look like the "
+              f"rest of that person's (outlined on their People page)")
     if unread:
         print(f"  {len(unread)} photo{'s' if len(unread) > 1 else ''} with no face found (listed in refs_report.csv)")
     if empty and not quiet:
@@ -3084,10 +3084,10 @@ def cmd_ui(cfg, a):
             if path.startswith("/api/setaside/"):
                 key = path[14:]
                 src = inside(cfg.people[key]["refs"], Path(qs["photo"]).name)
-                (src.parent / "set_aside").mkdir(exist_ok=True)
-                os.replace(src, src.parent / "set_aside" / src.name)
+                (src.parent / "removed").mkdir(exist_ok=True)
+                os.replace(src, src.parent / "removed" / src.name)
                 if src.with_suffix(".npy").exists():
-                    os.replace(src.with_suffix(".npy"), src.parent / "set_aside" / src.with_suffix(".npy").name)
+                    os.replace(src.with_suffix(".npy"), src.parent / "removed" / src.with_suffix(".npy").name)
                 return self.send({"ok": True})
             if path.startswith("/api/threshold/"):
                 key, v = path[15:], round(float(qs["v"]), 3)
@@ -3248,7 +3248,8 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .rc.cur{outline:3px solid var(--acc)}
 .tf{position:relative;display:inline-block}.tf button{position:absolute;top:2px;right:2px;border:0;border-radius:50%;width:22px;height:22px;background:#000a;color:#fff;cursor:pointer;line-height:22px;padding:0}
-.tf button:hover{background:var(--warn)}
+.tf button:hover{background:var(--warn)}.tf .tk{position:absolute;left:3px;bottom:3px;font-size:10px;font-style:normal;background:#000a;color:#fff;border-radius:4px;padding:0 4px}
+.tf.bad img{outline:3px solid var(--warn);opacity:.6}.tf .fimg{width:72px;height:72px;object-fit:cover;border-radius:8px;margin:2px}
 img.fimg:not(.ok),div.fimg{background:var(--line);color:var(--mut);font-size:11px;display:inline-flex;align-items:center;justify-content:center;min-width:72px;min-height:72px}
 div.fimg.bad{color:var(--warn);border-radius:8px;width:72px;height:72px}.ocard.picked{outline:3px solid var(--acc)}.otick{float:right;font-size:13px;color:var(--mut);cursor:pointer}.rc.rv-yes{border-color:var(--acc);opacity:.75}.rc.rv-no{border-color:var(--warn);opacity:.6}
 .lrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line)}.lrow .click{cursor:pointer}.small{font-size:12px;width:100%}
@@ -3457,15 +3458,13 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
    `<div data-y="${y}" title="${y}: ${fmt(years[y]||0)}"><i style="height:${years[y]?Math.max(4,100*years[y]/ymax):0}%"></i><span>${(y1-y0>12&&y%5)?'':y}</span></div>`).join('')}</div>
    ${undated?`<p class="mut">${undated} more video${undated>1?'s have':' has'} no date in the file name or the video itself, so ${undated>1?'they\'re':'it\'s'} not shown here. Add dates in dates.csv (set source to “you”).</p>`:''}</div>`:''}
- <details class="card" ${p.photos.length<3?'open':''}><summary><b>Reference photos</b> <span class="mut">(${used} used${aside?`, <span class="warn">${aside} don't look like the others</span>`:''}${myc.length?` · ${myc.filter(c=>c.verdict==='yes').length} ✓ and ${myc.filter(c=>c.verdict==='no').length} ✗ from your corrections`:''})</span></summary>
-  <div class="drop" id="drop">Drop photos of ${esc(p.name)} here, or <label><u>choose files</u><input type="file" multiple accept="image/*" hidden id="upf"></label>. Group photos are fine.</div><div id="upm"></div>
-  <div class="photos">${p.photos.map(x=>`<div class="${x.used?'':'bad'}">${x.crop?`<img loading="lazy" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="noimg">not checked yet</div>'}
-   <span title="${esc(x.photo)}">${esc(x.photo)}</span>${x.crop&&!x.used?'<em class="warn">not used</em>':''}<button onclick="setAside('${p.key}','${esc(q1(x.photo))}',this)">set aside</button></div>`).join('')}</div>
-  <p class="mut">Photos live in ${esc(p.refs_dir)}. “Set aside” moves a photo into its set_aside folder; nothing is deleted.</p>
-</details>
- <details class="card" id="teachc" ${myc.length?'open':''}><summary><b>What facefind learned about ${esc(p.name)}</b> <span class="mut">(${myc.filter(c=>c.verdict==='yes').length} faces you confirmed, ${myc.filter(c=>c.verdict!=='yes').length} you said weren't)</span></summary>
-  <p class="mut">Every face you've said is ${esc(p.name)}, grouped by when you said it. If one isn't, click its ✕. If a whole “Yes to all” was hasty, <b>Remove all</b>.
-   Removed faces stop teaching facefind; it re-matches by itself.</p><div id="teach"><p class="mut">Loading…</p></div></details>
+ <div class="card" id="refc"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">How facefind recognizes ${esc(p.name)}</b>
+   <label class="go" style="cursor:pointer;display:inline-block">+ Add photos<input type="file" multiple accept="image/*" hidden id="upf"></label></div>
+  <p class="mut" id="refsum" style="margin:4px 0 8px"></p>
+  <div class="drop" id="drop" style="padding:10px">Or drop photos of ${esc(p.name)} here. Best: clear faces from different ages and angles. Group photos are fine; it picks out ${esc(p.name)}.</div><div id="upm"></div>
+  <div id="teach"><p class="mut">Loading…</p></div>
+  <p class="mut" style="margin-top:10px">Everything here teaches facefind what ${esc(p.name)} looks like, and grows as you name and confirm faces.
+   ✕ removes one (a photo is moved to <code>${esc(p.refs_dir)}/removed</code>, never deleted); facefind re-matches by itself.</p></div>
  <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
   <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
@@ -3475,7 +3474,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
    whoever that really is. With few references, expect mistakes in crowds; “Least sure first” puts the doubtful ones on top.</p>
   <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
- $('#teachc').ontoggle=()=>{if($('#teachc').open&&!$('#teach').dataset.done)loadTeach(p)};if($('#teachc').open)loadTeach(p);
+ loadTeach(p);
  $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$('#ppq').value.toLowerCase(),per=24,
@@ -3489,7 +3488,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  document.querySelectorAll('.tl div').forEach(d=>d.onclick=()=>{yr=d.dataset.y;draw(1);$('#ppn').scrollIntoView({block:'center'})});
  // upload
  const up=async files=>{let n=0;$('#upm').textContent='Adding…';for(const f of files){if((await post(`/api/upload/${p.key}?name=${encodeURIComponent(f.name)}`,f)).ok)n++}
-  $('#upm').innerHTML=rematch(`Added ${n} photo${n==1?'':'s'}.`)};
+  $('#upm').innerHTML=`<p class="mut">Added ${n} photo${n==1?'':'s'}. ${n==1?'It shows':'They show'} up above in a few seconds, once facefind has looked at ${n==1?'it':'them'}.</p>`;rematchSoon()};
  $('#upf').onchange=e=>up([...e.target.files]);
  const dz=$('#drop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('over')};dz.ondragleave=()=>dz.classList.remove('over');
  dz.ondrop=e=>{e.preventDefault();dz.classList.remove('over');up([...e.dataTransfer.files].filter(f=>f.type.startsWith('image/')))};
@@ -3507,14 +3506,21 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
 async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const items=await (await fetch('/api/teach/'+p.key)).json();
  const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
- if(!items.length){box.innerHTML='<p class="mut">Nothing yet. Your ✓/✗ answers in Review and the player show up here.</p>';return}
- const batches={};for(const x of yes)(batches[x.added]??=[]).push(x);
+ const kind=x=>/^from_video_/.test(x.photo)?'named from a video':/^from_player_/.test(x.photo)?'named in the player':'photo';
+ const photos=p.photos,nPhoto=photos.filter(x=>kind(x)==='photo').length,nNamed=photos.length-nPhoto,unused=photos.filter(x=>x.crop&&!x.used).length;
+ $('#refsum').innerHTML=`${photos.length+yes.length} faces: ${nPhoto} photo${nPhoto==1?'':'s'}, ${nNamed} named from videos, ${yes.length} you confirmed`+
+  (unused?` · <span class="warn">${unused} not used because they don't look like the rest (outlined) — usually someone else; remove them</span>`:'')+
+  (photos.length+yes.length<10?` · <b>more would help</b>`:'');
  TEACH={p,items};
- box.innerHTML=Object.entries(batches).sort((a,b)=>b[0].localeCompare(a[0])).map(([when,xs],bi)=>`<div class="tb" data-b="${bi}">
-   <div class="bar2" style="margin:10px 0 4px"><b>${xs.length} face${xs.length>1?'s':''}</b><span class="mut">confirmed ${esc(when)}</span>
-   ${xs.length>1?`<button class="go" style="background:var(--warn)" onclick="unteach(${JSON.stringify(xs.map(x=>items.indexOf(x)))},this.closest('.tb'))">Remove all ${xs.length}</button>`:''}</div>
-   <div class="faces">${xs.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tf${i}">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}<button title="not ${esc(p.name)}: remove" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div></div>`).join('')+
-  (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} or not a face</summary>
+ const batches={};for(const x of yes)(batches[x.added]??=[]).push(x);
+ box.innerHTML=`<div class="faces">${photos.map((x,i)=>`<span class="tf ${x.used||!x.crop?'':'bad'}" id="tp${i}" title="${esc(kind(x))}: ${esc(x.photo)}${x.crop&&!x.used?' — not used: doesn\'t look like the rest':''}">
+   ${x.crop?`<img class="fimg ok" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="fimg">not checked yet</div>'}
+   <em class="tk">${kind(x)==='photo'?'photo':'named'}</em><button title="remove" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
+  Object.entries(batches).sort((a,b)=>b[0].localeCompare(a[0])).map(([when,xs])=>`<div class="tb">
+   <div class="bar2" style="margin:10px 0 4px"><span class="mut">${xs.length} confirmed ${esc(when)}</span>
+   ${xs.length>1?`<button class="go" style="background:var(--warn);padding:3px 10px" onclick="unteach(${JSON.stringify(xs.map(x=>items.indexOf(x)))},this.closest('.tb'))">Remove all ${xs.length}</button>`:''}</div>
+   <div class="faces">${xs.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tf${i}" title="confirmed: ${esc(x.file)} @ ${x.time}">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}<em class="tk">✓</em><button title="remove" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div></div>`).join('')+
+  (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
    <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
    <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');
  faceProgress('#teach')}
@@ -3546,7 +3552,8 @@ async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New 
 async function removeP(key){const p=S.people.find(x=>x.key===key);
  if(confirm(`Remove ${p.name}? Their photos stay in ${p.refs_dir}, so you can add them back later.`)&&(await post(`/api/person/${key}/remove`)).ok){S=await getStatus();cache={};run('match');show('people')}}
 async function undoC(file,seconds,person,btn){if((await post('/api/uncorrect',{file,seconds,person})).ok){btn.closest('tr').remove();cache.corrections=undefined}}
-async function setAside(key,photo,btn){if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){btn.parentElement.remove()}}
+async function setAside(key,photo,el){if(!confirm('Remove this photo from '+(S.people.find(x=>x.key===key)||{}).name+'? (It is moved to the "removed" folder, not deleted.)'))return;
+ if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){el.remove();rematchSoon()}}
 
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
 

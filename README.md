@@ -91,9 +91,11 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   how sure it was, and **✓ Yes / ✗ Not them** for the whole video. Sort by **Least sure first** to clean up.
   The references above (photos, named and confirmed faces) are what it guesses *from*; more and more varied
   references mean better guesses.
-- **Undoing mistakes** (on a person's page, "What facefind learned about X"): every face you've confirmed, as
-  pictures, grouped by when you answered ("41 faces · confirmed Dec 1, 18:07"). Click a face's ✕ to remove it,
-  or **Remove all** to take back a hasty "Yes to all". Your ✗ answers are listed there too, with Undo. Saying ✗ on a
+- **How facefind recognizes X** (on a person's page): one list of every face it learns from: photos you added,
+  faces you named from videos, and faces you confirmed (✓), each labelled. It grows as you work. **+ Add photos**
+  (or drop them in). ✕ removes one: photos go to that person's `removed` folder, never deleted. Confirmed faces are
+  grouped by when you answered, with **Remove all** to take back a hasty "Yes to all". Photos that don't look like
+  the rest are outlined and not used (usually someone else). Your ✗ answers are listed there too, with Undo. Saying ✗ on a
   face also removes any earlier ✓ of that same face, and any of their reference photos that is that face.
 - **Nothing you reject is lost.** A face you ✗ (or remove) goes back into play: if it looks like someone else
   you've named, it comes back in Review as their guess; if it looks like nobody, it appears in **Faces to name**.
