@@ -2766,6 +2766,21 @@ def cmd_ui(cfg, a):
             cfg, cfg_mtime[0] = Cfg(cfg.path), m
             vcache["names"] = None
 
+    def pending_answers():
+        """How many answers (✓ ✗ ✕, named faces, added photos) came in after the last match."""
+        sf = cfg.out / "segments.csv"
+        last = sf.stat().st_mtime if sf.exists() else 0
+        n = 0
+        cf = cfg.out / "corrections.csv"
+        if cf.exists() and cf.stat().st_mtime > last:
+            n += sum(1 for r in csv.DictReader(open(cf, encoding="utf-8"))
+                     if time.mktime(time.strptime(r["added"], "%Y-%m-%d %H:%M")) + 60 > last)
+        for p in cfg.people.values():   # photos/faces added or removed since
+            for d in (p["refs"], p["refs"] / "removed"):
+                if d.is_dir() and d.stat().st_mtime > last:
+                    n += sum(1 for f in d.iterdir() if f.suffix.lower() in IMAGE_EXTS and f.stat().st_mtime > last)
+        return n
+
     def status():
         reload()
         rs = video_names()
@@ -2792,6 +2807,7 @@ def cmd_ui(cfg, a):
             transcribed=sum(".srt" in tr.get(r, {}) for r in rs),
             tr_err=sum(".err" in tr.get(r, {}) and ".srt" not in tr.get(r, {}) for r in rs),
             interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(),
+            pending=pending_answers(),
             setup=setup_problems(cfg), config=str(cfg.path), plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
             jobs={n: {"running": alive(n), "t": (logs / f"{n}.log").stat().st_mtime} for n in job_names()})
@@ -3274,7 +3290,7 @@ UI_HTML = r"""<!doctype html><html><head><meta charset="utf-8">
 :root{--bg:#faf8f5;--card:#fff;--ink:#222;--mut:#777;--acc:#2a6f62;--line:#e6e1da;--warn:#b5532b}
 @media (prefers-color-scheme:dark){:root{--bg:#1b1a19;--card:#262523;--ink:#eee;--mut:#999;--acc:#6cc1ae;--line:#3a3835;--warn:#e98a5f}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-header{padding:16px 20px 0}h1{margin:0;font-size:22px}h1 small{color:var(--mut);font-weight:400;font-size:14px}
+header{padding:16px 20px 0}h1{margin:0;font-size:22px}h1 small{color:var(--mut);font-weight:400;font-size:14px}#apply{margin-left:8px}#apply .pill{font-size:12px}
 nav{display:flex;gap:4px;padding:12px 16px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 nav button{border:0;background:none;padding:8px 14px;border-radius:8px;cursor:pointer;color:var(--ink);font-size:15px}
 nav button.on{background:var(--acc);color:#fff}
@@ -3325,7 +3341,7 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 .photos .bad img{outline:3px solid var(--warn);opacity:.6}.photos span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .photos button{font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:2px 6px;cursor:pointer}
 </style></head><body>
-<header><h1>facefind <small id="sub"></small></h1></header>
+<header><h1>facefind <small id="sub"></small> <small id="apply"></small></h1></header>
 <nav id="tabs"></nav>
 <main>
 <section id="home"></section>
@@ -3920,7 +3936,8 @@ function fixbar(){const c=$('#pv').currentTime||0;
  for(const r of document.querySelectorAll('#pfix .prow[data-k]')){const p=S.people.find(x=>x.key===r.dataset.k);
   r.classList.toggle('now',!!p&&PL.apps.some(a=>a.who===p.name&&c>=a.s-1&&c<=a.e+1))}}
 let rematchTimer=null,rematchWanted=false,needRedraw=false;
-function rematchSoon(){clearTimeout(rematchTimer);rematchTimer=setTimeout(async()=>{rematchWanted=true;
+function rematchSoon(){clearTimeout(rematchTimer);window.lastAnswer=Date.now();
+ const ap=$('#apply');if(ap)ap.innerHTML='<span class="pill busy">⟳ applying in a moment…</span>';rematchTimer=setTimeout(async()=>{rematchWanted=true;
  const st=await (await fetch('/api/status')).json();if(st.jobs.match&&st.jobs.match.running)return;   // it reruns when that one ends
  rematchWanted=false;await post('/api/run/match',{others:true});setTimeout(refresh,800)},4000)}
 async function facesHere(){const v=$('#pv');v.pause();const t=v.currentTime,box=$('#pfaces');
@@ -3981,6 +3998,12 @@ async function refresh(){
   const typing=[...document.querySelectorAll('#people input')].some(i=>i.value||i===document.activeElement);
   if(/^(people|videos|search)/.test(t)){if($('#player').style.display==='flex'||(t.startsWith('people')&&typing))needRedraw=true;else show(t,true)}}
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
+ // are your answers in yet?
+ const mj=S.jobs.match,matching=mj&&mj.running,ap=$('#apply');
+ ap.innerHTML=matching?'<span class="pill busy">⟳ applying your answers…</span>':
+  S.pending?`<span class="pill bad">${S.pending} answer${S.pending>1?'s':''} not applied yet</span> <a href="javascript:void 0" onclick="post('/api/run/match',{others:true}).then(()=>setTimeout(refresh,800))">Apply now</a>`:
+  (typeof rematchTimer!=='undefined'&&rematchTimer&&rematchWanted===false&&Date.now()-(window.lastAnswer||0)<6000)?'<span class="pill busy">⟳ applying in a moment…</span>':
+  '<span class="pill ok">✓ up to date</span>';
  homeSkeleton();
  const setH=(el,h)=>{if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}};   // only touch what changed: no jumping
  setH($('#hsetup'),S.setup.length?`<div class="card" style="border-color:var(--warn)"><b>Finish setting up</b><ul>${S.setup.map(x=>`<li>${esc(x[1])}</li>`).join('')}</ul><button class="go" onclick="show('settings')">Open Settings</button></div>`:'');

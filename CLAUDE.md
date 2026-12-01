@@ -75,6 +75,8 @@ as a way to find footage of Rory's late father.
 - Playback: /api/playable/<rel> → `browser_can_play` (ffprobe codecs) ? direct : convert once with
   `make_playable` (thread, ffmpeg H.264/AAC faststart, progress) into out/playable/, LRU-capped by
   [ui] play_cache_gb.
+- Header shows whether answers are applied: status `pending` = corrections/ref files newer than segments.csv
+  (match writes it last); 'Apply now' runs match --then-others.
 - UI status/library are cheap: the video list is cached (`video_names`, refreshed in a background thread every
   2 min, reset on config change) and results are found with one os.walk of out/ (`results`). The page never sits
   blank: getStatus has a 60 s timeout and shows a banner on slowness/failure; status checks never overlap.

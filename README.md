@@ -97,6 +97,9 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   re-guessed or named (Faces to name). Confirmed faces are grouped by when you answered, with **None of these are X**
   to take back a hasty "Yes to all". Photos that don't look like the rest are outlined and not used (usually someone else). Your ✗ answers are listed there too, with Undo. Saying ✗ on a
   face also removes any earlier ✓ of that same face, and any of their reference photos that is that face.
+- **When your answers take effect:** a few seconds after your last click, facefind re-matches everything using all of
+  your answers (no re-scan needed: scanning only finds faces; matching decides who they are). The top of every page
+  says where things stand: "⟳ applying your answers…", "✓ up to date", or "N answers not applied yet · Apply now".
 - **Nothing you reject is lost.** A face you ✗ (or remove) goes back into play: if it looks like someone else
   you've named, it comes back in Review as their guess; if it looks like nobody, it appears in **Faces to name**.
 - **Born** (on a person's page): facefind won't guess someone in a video filmed before they were born. That
