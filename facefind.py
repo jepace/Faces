@@ -285,7 +285,8 @@ def log_error(cfg, where, extra=""):
     try:
         with open(cfg.out / "errors.log", "a", encoding="utf-8") as fh:
             fh.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} {HOST} {where} {extra}\n")
-            fh.write(traceback.format_exc())
+            if sys.exc_info()[0] is not None:
+                fh.write(traceback.format_exc())
     except OSError:
         pass
 
@@ -2573,8 +2574,19 @@ def cmd_ui(cfg, a):
                     if not dest.exists():
                         box = [float(x) for x in qs["box"].split()]
                         wh = [int(x) for x in qs["wh"].split()]
-                        if not grab_face(cfg, src, float(qs["t"]), box, wh, dest, mark=True):
-                            return self.send("no frame", "text/plain", 404)
+                        bad = dest.with_suffix(".failed")
+                        if bad.exists():
+                            return self.send(bad.read_text(), "text/plain", 404)
+                        try:
+                            ok = grab_face(cfg, src, float(qs["t"]), box, wh, dest, mark=True)
+                            why = "" if ok else f"ffmpeg couldn't get a frame at {qs['t']}s: {probe(src)}"
+                        except Exception as e:
+                            ok, why = False, f"{type(e).__name__}: {e}"
+                        if not ok:
+                            log_error(cfg, "face picture", f"{qs['file']} @ {qs['t']}: {why}")
+                            bad.parent.mkdir(parents=True, exist_ok=True)
+                            bad.write_text(why)
+                            return self.send(why, "text/plain", 404)
                     return self.send_file(dest)
                 if path.startswith("/api/probe/"):
                     return self.send({"info": probe(inside_video(cfg, path[11:]))})
@@ -2831,7 +2843,9 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
 .chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}.chips span.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.rc.cur{outline:3px solid var(--acc)}.ocard.picked{outline:3px solid var(--acc)}.otick{float:right;font-size:13px;color:var(--mut);cursor:pointer}.rc.rv-yes{border-color:var(--acc);opacity:.75}.rc.rv-no{border-color:var(--warn);opacity:.6}
+.rc.cur{outline:3px solid var(--acc)}
+img.fimg:not(.ok),div.fimg{background:var(--line);color:var(--mut);font-size:11px;display:inline-flex;align-items:center;justify-content:center;min-width:72px;min-height:72px}
+div.fimg.bad{color:var(--warn);border-radius:8px;width:72px;height:72px}.ocard.picked{outline:3px solid var(--acc)}.otick{float:right;font-size:13px;color:var(--mut);cursor:pointer}.rc.rv-yes{border-color:var(--acc);opacity:.75}.rc.rv-no{border-color:var(--warn);opacity:.6}
 .lrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line)}.lrow .click{cursor:pointer}.small{font-size:12px;width:100%}
 .pill{font-size:12px;border-radius:10px;padding:0 7px;border:1px solid var(--line)}.pill.ok{color:var(--acc);border-color:var(--acc)}.pill.bad{color:var(--warn);border-color:var(--warn)}.pill.busy{color:var(--ink)}.pill.no{color:var(--mut)}
 .actions{position:sticky;bottom:8px;box-shadow:0 2px 12px #0002}
@@ -3113,11 +3127,14 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   const shown=$('#rh').checked?list.filter(g=>!g.v):list,done=list.length-list.filter(g=>!g.v).length;
   $('#rn').textContent=`${done} of ${list.length} checked`;
   RV={file:f,list:shown,i:0};
-  $('#rg').innerHTML=shown.map((g,i)=>{const t=+g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
-   return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb" loading="lazy" src="${img}" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
+  const pg=Math.min(RV.p1||1,Math.max(1,Math.ceil(shown.length/40)));RV.p1=pg;
+  $('#rg').innerHTML=shown.map((g,i)=>{if(i<(pg-1)*40||i>=pg*40)return '';const t=+g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
+   return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb fimg" alt="loading…" src="${img}" style="aspect-ratio:1;object-fit:contain" onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
     <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
     <div class="bar2 rbtn">${g.v?rvDone(i,g):rvBtns(i)}</div></div>`}).join('')||
    '<p class="mut">Everything in this video has been checked. ✓ Pick another video above.</p>';
+  if(!$('#rpg1')){$('#rg').insertAdjacentHTML('beforebegin','<div id="rpg1"></div><div id="rprog" class="mut"></div>')}
+  pager($('#rpg1'),shown.length,40,pg,p=>{RV.p1=p;draw();scrollTo(0,0)});faceProgress('#rg');
   const first=$('#rg .rc:not(.rv-yes):not(.rv-no)');if(first){first.classList.add('cur');RV.i=+first.dataset.i}};
  for(const [id,k] of [['rv','r.video'],['ro','r.order']])$('#'+id).onchange=e=>{setPref(k,e.target.value);if(id==='rv')return loadReview();draw()};
  rvWire();
@@ -3140,12 +3157,23 @@ async function loadReviewGroups(vids,cur,todo){
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="rgg"></div>`;
  rvWire();$('#rv').onchange=e=>{setPref('r.video',e.target.value);loadReview()};
  RV.groups=gs;
- $('#rgg').innerHTML=gs.map((g,i)=>`<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,12).map(x=>`<img loading="lazy" title="${esc(x.file)} @ ${x.start}" style="cursor:pointer"
-   src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}" onclick="play('${esc(q1(x.file))}',${Math.max(0,secs(x.start)-1)},'${esc(g.person)}? @ ${x.start}')">`).join('')}</div>
+ const per=20,drawPage=page=>{RV.page=page;const slice=gs.slice((page-1)*per,page*per);
+  $('#rgg').innerHTML=slice.map((g,k)=>{const i=(page-1)*per+k;return `<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,6).map(x=>faceImg(x,g.person)).join('')}${g.items.length>6?`<span class="mut" style="align-self:center">+${g.items.length-6}</span>`:''}</div>
    <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
    <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button><button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button>
-   ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}</div></div>`).join('')||
-  '<p class="mut">Nothing left to check here. ✓</p>'}
+   ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}</div></div>`}).join('')||'<p class="mut">Nothing left to check here. ✓</p>';
+  for(const el of [$('#rgt'),$('#rgb2')])pager(el,gs.length,per,page,p=>{drawPage(p);scrollTo(0,0)});faceProgress('#rgg')};
+ $('#rgg').insertAdjacentHTML('beforebegin','<div id="rgt"></div><div id="rprog" class="mut" style="margin:0 0 8px"></div>');$('#rgg').insertAdjacentHTML('afterend','<div id="rgb2"></div>');
+ drawPage(1)}
+// a face picture cut from its video (slow the first time, cached after); shows loading / failure plainly
+function faceImg(x,who){return `<img class="fimg" title="${esc(x.file)} @ ${x.start}" style="cursor:pointer" alt="loading…"
+  src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}"
+  onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="play('${esc(q1(x.file))}',${Math.max(0,secs(x.start)-1)},'${esc(who)}? @ ${x.start}')">`}
+function faceProgress(sel){RV.fsel=sel;faceTick()}
+function faceTick(){const all=document.querySelectorAll((RV.fsel||'#rgg')+' img.fimg'),done=[...all].filter(i=>i.classList.contains('ok')||i.classList.contains('bad')).length,el=$('#rprog');
+ if(!el)return;el.textContent=done<all.length?`Cutting faces out of the videos: ${done} of ${all.length} done… (the first time takes a while; they're kept after that)`:'';}
+async function faceFail(img){img.classList.add('bad');img.removeAttribute('onerror');const why=await fetch(img.src).then(r=>r.text()).catch(()=>'no answer from Tigger');
+ const d=document.createElement('div');d.className='fimg bad';d.title=why;d.textContent='no picture';img.replaceWith(d);faceTick()}
 async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.person)||{}).key,c=$('#rgc'+i);if(!k)return;
  const items=g.items.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));
  if(!(await post('/api/correct_many',{items})).ok)return;cache.corrections=undefined;rematchSoon();
