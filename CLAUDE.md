@@ -102,6 +102,12 @@ as a way to find footage of Rory's late father.
   (`more_videos`, cfg.roots) are named `<basename>/...`; always go name→file with `vpath()`/`inside_video()` and
   file→name with `rel()`. `list_videos` skips Live Photo companion clips (a still with the same stem beside it).
 
+## Catalog
+- catalog.csv (file, fp, title, place, tags, notes, favorite, updated): what the user knows about a video; the drive
+  is read-only. `read_catalog(cfg, names)` re-attaches entries whose file moved, by fingerprint. The video page
+  (#videos/<encoded file>, `loadVideoPage`) edits it via /api/video; dates still go to dates.csv (source 'you').
+  Next likely ask: sharing videos (a 'home YouTube') on top of this.
+
 ## Duplicates
 - `find_dupes` (start of match): identical files by `file_fingerprint` (size + 3×256 KB samples; cached in
   fingerprints.csv); same footage by faces moment-by-moment (`same_footage`, both directions, durations within 1%).

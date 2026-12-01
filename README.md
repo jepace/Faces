@@ -72,6 +72,11 @@ Settings → **Also look in these folders**, one per line (or `more_videos = ["/
   One copy is used: the main folder's, or the bigger file. The others are skipped for matching, Review and
   Faces to name. Nothing is deleted. Library → **Duplicates** lists them, with **use this copy instead** and
   **not the same video**. `duplicates.csv` has the full list.
+- **A page for every video** (click a title on Videos, "details" in Library, or the link under the player): give it a
+  title, date, place, tags, notes and a ★; see who's in it (play any appearance) and what was said (searchable).
+  Your video drive stays untouched: this lives in `catalog.csv` (a spreadsheet), tied to each file's fingerprint so
+  it follows a video that's moved or renamed. The Videos search box looks in titles, places, tags and notes too,
+  and "★ Favorites" is a filter.
 - **Folders aren't mixed unless you want them to be:** Videos and Library have an **All folders / each folder** filter.
 
 ## The web page
