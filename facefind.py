@@ -1905,8 +1905,7 @@ def cmd_others(cfg, a):
         C = np.stack([F[lab == j].mean(0) for j in range(k) if (lab == j).any()])
         C /= np.linalg.norm(C, axis=1, keepdims=True) + 1e-9
     lab = np.argmax(F @ C.T, 1)
-    ign_f = cfg.out / "others" / "ignored.npy"
-    ignored = np.load(ign_f) if ign_f.exists() else np.zeros((0, 128), np.float32)
+    ignored = later_faces(cfg)
     groups = []
     for j in range(len(C)):
         mem = np.flatnonzero(lab == j)
@@ -2039,19 +2038,66 @@ def name_group(cfg, group, key, images=None):
     return len(srcs)
 
 
+LATER_COLS = ["id", "set_aside", "videos", "faces", "images", "examples", "files"]
+
+
+def read_later(cfg):
+    f = cfg.out / "others" / "later" / "later.csv"
+    return list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
+
+
+def write_later(cfg, rows):
+    write_csv(cfg.out / "others" / "later" / "later.csv", LATER_COLS, [[r.get(k, "") for k in LATER_COLS] for r in rows])
+
+
+def later_faces(cfg):
+    """What set-aside faces look like (so 'Faces to name' doesn't ask about them), plus the old ignored.npy."""
+    vs = []
+    old = cfg.out / "others" / "ignored.npy"
+    if old.exists():
+        vs.append(np.load(old).reshape(-1, 128))
+    d = cfg.out / "others" / "later"
+    for f in sorted(d.glob("*.npy")) if d.is_dir() else []:
+        vs.append(np.load(f).reshape(-1, 128))
+    return np.concatenate(vs).astype(np.float32) if vs else np.zeros((0, 128), np.float32)
+
+
 def ignore_group(cfg, group, images=()):
-    """Never show this face again (remembered by what it looks like, so it stays ignored)."""
+    """Set a group aside for later: out of 'Faces to name', but kept (pictures and all) on the
+    'Set aside for later' shelf, where it can be brought back any time."""
     rows = read_others(cfg)
     row = next((r for r in rows if r["group"] == str(group)), None) or \
         next((r for r in rows if set(r["images"].split(";")) & set(images)), None)
     if not row:
         return
+    d = cfg.out / "others" / "later"
+    d.mkdir(parents=True, exist_ok=True)
+    lid = f"{time.strftime('%Y%m%d%H%M%S')}_{row['group']}"
     cf = cfg.out / "others" / f"{row['group']}.npy"
     if cf.exists():
-        f = cfg.out / "others" / "ignored.npy"
-        old = np.load(f) if f.exists() else np.zeros((0, 128), np.float32)
-        np.save(f, np.concatenate([old, np.load(cf).reshape(1, 128)]))
+        shutil.copy2(cf, d / f"{lid}.npy")
+    for im in filter(None, row["images"].split(";")):
+        src = cfg.out / "others" / im
+        if src.exists():
+            shutil.copy2(src, d / im)
+            if src.with_suffix(".npy").exists():
+                shutil.copy2(src.with_suffix(".npy"), d / src.with_suffix(".npy").name)
+    write_later(cfg, read_later(cfg) + [dict(row, id=lid, set_aside=time.strftime("%Y-%m-%d"))])
     drop_group_row(cfg, row["images"].split(";"))
+
+
+def bring_back(cfg, ids):
+    """Take groups off the shelf; the next 'others' run finds those faces again."""
+    ids = set(ids)
+    rows = read_later(cfg)
+    d = cfg.out / "others" / "later"
+    for r in rows:
+        if r["id"] in ids:
+            (d / f"{r['id']}.npy").unlink(missing_ok=True)
+            for im in filter(None, r["images"].split(";")):
+                (d / im).unlink(missing_ok=True)
+                (d / im).with_suffix(".npy").unlink(missing_ok=True)
+    write_later(cfg, [r for r in rows if r["id"] not in ids])
 
 # ======================================================================= transcribe
 
@@ -3283,6 +3329,8 @@ def cmd_ui(cfg, a):
                                                   sigf.read_text().strip() != clips_sig(reel_clips(cfg, p["name"])))
                     return self.send({"clips": list(csv.DictReader(open(f, encoding="utf-8"))), "stale": stale,
                                       "name": p["name"]})
+                if path == "/api/later":   # the 'set aside for later' shelf
+                    return self.send(read_later(cfg)[::-1])
                 if path == "/api/video":   # everything about one video, for its page
                     r = qs["file"]
                     src = inside_video(cfg, r)
@@ -3574,6 +3622,9 @@ def cmd_ui(cfg, a):
                 if key not in cfg.people or not 0.1 <= v <= 0.9:
                     raise ValueError("bad threshold")
                 config_set_person(cfg.path, key, "threshold", v)
+                return self.send({"ok": True})
+            if path == "/api/later_back":   # off the shelf, back into 'Faces to name'
+                bring_back(cfg, json.loads(self.body()).get("ids") or [])
                 return self.send({"ok": True})
             m = re.match(r"/api/others/(\w+)/(name|ignore)$", path)
             if m:
@@ -3890,7 +3941,8 @@ async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]
  $('#people').innerHTML=h;$('#pps2').onchange=e=>{setPref('pp.sort',e.target.value);loadPeople()};drawOthers(oth)}
 async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
  if(!oth.length){box.innerHTML=`<div class="card">No unnamed faces right now. Process a video in <a href="#library">Library</a> and its faces show up here.
-  <button class="go" style="background:var(--mut)" onclick="run('others')">Look across all processed videos</button></div>`;return}
+  <button class="go" style="background:var(--mut)" onclick="run('others')">Look across all processed videos</button></div>
+  <details class="card" id="olater" ontoggle="loadLater()" style="margin-top:14px"><summary class="mut">Set aside for later</summary><div id="lbar" style="margin:8px 0"></div><div class="grid lgrid"></div></details>`;loadLater();return}
  const SIM=await (await fetch('/api/others_similar')).json();OTH.sim=SIM.sim;OTH.sel=new Set();
  const per={};for(const g of oth)for(const f of g.files.split(';').filter(Boolean))(per[f]??=[]).push(g);
  const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
@@ -3900,6 +3952,7 @@ async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
   ${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${per[f].length} to name · processed ${ago(procT(f))}</option>`).join('')}</select>
   <span class="mut">Look-alikes sit together. Tick several (or “select similar”) to name them all at once.</span></div>
   <datalist id="pnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="ogrid"></div>
+  <details class="card" id="olater" ontoggle="loadLater()" style="margin-top:14px"><summary class="mut">Set aside for later</summary><div id="lbar" style="margin:8px 0"></div><div class="grid lgrid"></div></details>
   <div class="card actions" id="obar" hidden></div>`;
  const draw=()=>{const v=$('#ov').value,base=v==='*'?oth:per[v];
   // families of look-alikes stay together; the family with the newest video first
@@ -3914,15 +3967,15 @@ async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
     <span class="mut">seen ${g.faces} times${+g.videos>1?` in ${g.videos} videos`:''}</span>
     ${sims.length?` · <a href="javascript:void 0" onclick="oSimilar('${g.group}')">select ${sims.length} similar</a>`:''}
     <div class="bar2" style="margin-top:8px"><input list="pnames" placeholder="Who is this?" style="flex:1;min-width:140px" onkeydown="if(event.key==='Enter')nameGroup('${g.group}')">
-    <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not someone to track (a stranger, a poster...)" onclick="ignoreGroup('${g.group}')">Ignore</button></div></div>`}).join('');
+    <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not now: off this list, nothing deleted. Find it under 'Set aside for later'." onclick="ignoreGroup('${g.group}')">Later</button></div></div>`}).join('');
   OTH.sel.clear();oBar()};
- $('#ov').onchange=()=>{setPref('o.video',$('#ov').value);draw()};draw()}
+ $('#ov').onchange=()=>{setPref('o.video',$('#ov').value);draw()};draw();loadLater()}
 let OTH={sel:new Set(),sim:{}};
 function oTick(g,on){on?OTH.sel.add(g):OTH.sel.delete(g);const c=$('#og'+g);if(c)c.classList.toggle('picked',on);oBar()}
 function oSimilar(g){for(const x of [g,...(OTH.sim[g]||[])]){const c=$('#og'+x);if(!c)continue;const cb=c.querySelector('.otick input');if(cb&&!cb.checked){cb.checked=true;oTick(x,true)}}}
 function oBar(){const n=OTH.sel.size,bar=$('#obar');if(!bar)return;bar.hidden=!n;if(!n)return;
  if(!bar.querySelector('input'))bar.innerHTML=`<div class="bar2"><b id="obn"></b><input id="obname" list="pnames" placeholder="Who are they all?" style="flex:1;min-width:160px" onkeydown="if(event.key==='Enter')oNameAll()">
-  <button class="go" onclick="oNameAll()">Save to all</button><button class="go" style="background:var(--mut)" onclick="oIgnoreAll()">Ignore all</button>
+  <button class="go" onclick="oNameAll()">Save to all</button><button class="go" style="background:var(--mut)" onclick="oIgnoreAll()">Later for all</button>
   <button class="go" style="background:var(--mut)" onclick="for(const g of [...OTH.sel]){const c=$('#og'+g);if(c)c.querySelector('.otick input').checked=false;oTick(g,false)}">Clear</button></div>`;
  $('#obn').textContent=`${n} picked`}
 async function oNameAll(){const name=$('#obname').value.trim();if(!name)return $('#obname').focus();
@@ -3940,7 +3993,20 @@ async function nameGroup(g){const c=$('#og'+g),inp=c.querySelector('.bar2 input'
  S=await getStatus();$('#pnames').innerHTML=S.people.map(p=>`<option value="${esc(p.name)}">`).join('');
  rematchSoon()}
 async function ignoreGroup(g){const c=$('#og'+g),images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
- if((await post(`/api/others/${g}/ignore`,{images})).ok){c.innerHTML='<span class="mut">Ignored.</span>';c.style.opacity=.5}}
+ if((await post(`/api/others/${g}/ignore`,{images})).ok){c.innerHTML='<span class="mut">Set aside for later. (Bring it back from “Set aside for later” at the bottom.)</span>';c.style.opacity=.5;loadLater()}}
+// the shelf: faces you don't want to deal with now; nothing is lost, bring any back later
+async function loadLater(){const el=$('#olater');if(!el)return;const rows=await (await fetch('/api/later')).json();LATER.rows=rows;
+ el.querySelector('summary').innerHTML=`<b>Set aside for later</b> <span class="mut">(${rows.length}) — faces you didn't want to deal with yet. Nothing is deleted; bring any back to name them.</span>`;
+ if(!el.open)return;
+ el.querySelector('.lgrid').innerHTML=rows.length?rows.map(r=>`<div class="card ocard" data-l="${esc(r.id)}"><label class="otick"><input type="checkbox" onchange="this.closest('.card').classList.toggle('picked',this.checked);lBar()"> pick</label>
+  <div class="faces">${r.images.split(';').filter(Boolean).slice(0,6).map(im=>`<img loading="lazy" src="/out/others/later/${encodeURIComponent(im)}">`).join('')}</div>
+  <span class="mut">seen ${r.faces} times${+r.videos>1?` in ${r.videos} videos`:''} · set aside ${esc(r.set_aside)}</span>
+  <div class="bar2" style="margin-top:6px"><button class="go" onclick="laterBack(['${esc(r.id)}'])">Bring back</button></div></div>`).join(''):'<p class="mut">Nothing set aside.</p>'}
+function lBar(){const n=document.querySelectorAll('#olater .picked').length;$('#lbar').innerHTML=n?`<button class="go" onclick="laterBack([...document.querySelectorAll('#olater .picked')].map(c=>c.dataset.l))">Bring back ${n} picked</button>`:''}
+async function laterBack(ids){if(!(await post('/api/later_back',{ids})).ok)return;
+ for(const id of ids){const c=document.querySelector(`#olater [data-l="${id}"]`);if(c){c.innerHTML='<span class="mut">Coming back to “Faces to name” in a minute…</span>';c.style.opacity=.5}}
+ run('others');lBar()}
+const LATER={rows:[]};
 
 // ---------------------------------------------------------------- People: one person
 async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();PC.length=0;

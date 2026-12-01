@@ -60,6 +60,10 @@ as a way to find footage of Rory's late father.
   Each example crop has a `.npy` fingerprint (its embedding) that travels with it into refs/; `load_refs` uses
   that directly instead of re-detecting a face in a small, soft crop. Old crops without one get a looser,
   centre-biased detection. `load_refs` prints a short summary; details are in refs_report.csv.
+- 'Later' (was Ignore) on a Faces-to-name group: `ignore_group` copies its row, crops and centroid into
+  out/others/later/ (later.csv, <id>.npy) and drops it from others.csv; `later_faces` (+ old ignored.npy) keeps
+  others from asking again. The shelf ('Set aside for later', /api/later) brings groups back (`bring_back` deletes the
+  shelf entry, then runs others, which finds them again). Nothing is lost.
 - Review is grouped by default: `review_groups` takes unchecked segments, gets each peak face's embedding from
   the .npz, and leader-clusters (0.5) them per guessed person; /api/correct_many answers a group at once.
 - A ✗'d face isn't dropped: match vetoes that person for it (per[:, j] = -1) so it falls to the next-best person or
