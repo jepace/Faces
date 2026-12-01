@@ -3687,7 +3687,11 @@ async function loadReviewGroups(vids,cur,todo){
    <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button><button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button>
    ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}</div></div>`}).join('')||'<p class="mut">Nothing left to check here. ✓</p>';
   for(const el of [$('#rgt'),$('#rgb2')])pager(el,gs.length,per,page,p=>{drawPage(p);scrollTo(0,0)});faceProgress('#rgg');
-  slice.forEach((g,k)=>{if(g.done){const c=$('#rgc'+((page-1)*per+k));if(c){c.querySelector('.rgb').innerHTML=`<b>✓ ${g.done} of ${g.items.length} checked one by one</b>`;if(g.done>=g.items.length)c.style.opacity=.6}}})};
+  slice.forEach((g,k)=>{if(g.done){const i=(page-1)*per+k,c=$('#rgc'+i),left=g.items.length-g.done;if(!c)return;
+   if(!left){c.querySelector('.rgb').innerHTML=`<b>✓ All ${g.items.length} checked one by one</b>`;c.style.opacity=.6;return}
+   c.querySelector('.rgb').innerHTML=`<span class="mut" style="width:100%">${g.done} checked one by one; ${left} left:</span>
+    <button class="go" onclick="rgAll(${i},'yes')">✓ Yes to the other ${left}</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to the other ${left}</button>
+    <button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button><button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`}})};
  $('#rgg').insertAdjacentHTML('beforebegin','<div id="rgt"></div><div id="rprog" class="mut" style="margin:0 0 8px"></div>');$('#rgg').insertAdjacentHTML('afterend','<div id="rgb2"></div>');
  drawPage(startPage);if(startY)setTimeout(()=>scrollTo(0,startY),50)}
 // a face picture cut from its video (slow the first time, cached after); shows loading / failure plainly
@@ -3700,9 +3704,11 @@ function faceTick(){const all=document.querySelectorAll((RV.fsel||'#rgg')+' img.
 async function faceFail(img){img.classList.add('bad');img.removeAttribute('onerror');const why=await fetch(img.src).then(r=>r.text()).catch(()=>'no answer from Tigger');
  const d=document.createElement('div');d.className='fimg bad';d.title=why;d.textContent='no picture';img.replaceWith(d);faceTick()}
 async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.person)||{}).key,c=$('#rgc'+i);if(!k)return;
- const items=g.items.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));
+ const rest=g.items.filter(x=>!x.v);   // faces you already answered one by one keep your answer
+ const items=rest.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));if(!items.length)return;
+ rest.forEach(x=>x.v=v);g.lastBatch=rest;
  if(!(await post('/api/correct_many',{items})).ok)return;cache.corrections=undefined;rematchSoon();
- if(v==='yes'){c.querySelector('.rgb').innerHTML=`<b>✓ All ${g.items.length} are ${esc(g.person)}</b>`;c.style.opacity=.7;return}
+ if(v==='yes'){c.querySelector('.rgb').innerHTML=`<b>✓ ${items.length<g.items.length?'The other '+items.length:'All '+items.length} are ${esc(g.person)}</b>`;c.style.opacity=.7;return}
  if(v==='noface'){c.querySelector('.rgb').innerHTML=`<b>Not faces — they won't come up again</b>`;c.style.opacity=.5;return}
  c.querySelector('.rgb').innerHTML=`<span>✗ Not ${esc(g.person)}. Who are they?</span><input list="rnames" placeholder="name, or leave empty" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')rgWho(${i},this.value)">
   <button class="go" onclick="rgWho(${i},this.previousElementSibling.value)">Save</button><button class="go" style="background:var(--mut)" onclick="rgWho(${i},'')">Strangers / don't know</button>`;
@@ -3710,17 +3716,19 @@ async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.pe
 async function rgWho(i,name){const g=RV.groups[i],c=$('#rgc'+i);name=(name||'').trim();
  if(name){let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
   if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
-  await post('/api/correct_many',{items:g.items.map(x=>({file:x.file,t:+x.peak_at,person:p.key,verdict:'yes',box:x.box}))});rematchSoon();
+  await post('/api/correct_many',{items:(g.lastBatch||g.items).map(x=>({file:x.file,t:+x.peak_at,person:p.key,verdict:'yes',box:x.box}))});rematchSoon();
   c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)} — they're ${esc(p.name)}</b>`}
  else c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)}</b>`;
  c.style.opacity=.6}
-function rvBack(){const g=RV.groups&&RV.groups[RV.gi];if(g&&RV.list)g.done=RV.list.filter(x=>x.v).length;RV.keep=true;loadReview()}
+function rvBack(){const g=RV.groups&&RV.groups[RV.gi];
+ if(g&&RV.list){RV.list.forEach((x,k)=>{if(g.items[k])g.items[k].v=x.v});g.done=g.items.filter(x=>x.v).length}   // remember each answer
+ RV.keep=true;loadReview()}
 function rgShow(i){const g=RV.groups[i];RV.gi=i;RV.y=scrollY;
  // one by one, just this group
  $('#review').innerHTML=`<div class="card bar2"><button class="go" onclick="rvBack()">‹ Back to groups</button>
   <span class="mut">${g.items.length} faces guessed as ${esc(g.person)}. <b>Y</b> / <b>N</b> / <b>Space</b> work here too.</span><span id="rn" class="mut"></span></div>
   <div class="grid" id="rg"></div><datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
- RV.list=g.items.map(x=>({...x,v:''}));RV.i=0;
+ RV.list=g.items.map(x=>({...x,v:x.v||''}));RV.i=Math.max(0,RV.list.findIndex(x=>!x.v));
  $('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${j})"
    src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}">
    <div style="margin:6px 0"><b style="font-size:17px">${esc(x.person)}?</b> <span class="mut">${esc(x.file.split('/').pop())} ${x.start}</span></div><div class="bar2 rbtn">${rvBtns(j)}</div></div>`).join('');
