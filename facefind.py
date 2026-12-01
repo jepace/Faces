@@ -2386,6 +2386,7 @@ def cmd_ui(cfg, a):
     # is remembered and refreshed in the background; results are found with one walk of out/.
     import threading
     vcache = {"names": None, "t": 0.0, "busy": False}
+    rg_cache = {}
 
     def refresh_videos():
         try:
@@ -2564,8 +2565,13 @@ def cmd_ui(cfg, a):
                         st = converting[r] = {"state": "converting", "pct": 0}
                         make_playable(cfg, src, dest, st)
                     return self.send(st)
-                if path == "/api/review_groups":
-                    return self.send(review_groups(cfg, qs.get("file") or None))
+                if path == "/api/review_groups":   # slow on a big library: keep it until something changes
+                    def mt(f):
+                        return f.stat().st_mtime if f.exists() else 0
+                    key = (qs.get("file", ""), mt(cfg.out / "segments.csv"), mt(cfg.out / "corrections.csv"))
+                    if rg_cache.get("key") != key:
+                        rg_cache.update(key=key, val=review_groups(cfg, qs.get("file") or None))
+                    return self.send(rg_cache["val"])
                 if path == "/api/others_similar":   # which waiting faces look like the same person
                     rows = read_others(cfg)
                     ids, C = [], []
@@ -3208,7 +3214,11 @@ async function rvExclude(f){if(!confirm(`Stop looking for people in ${f}? Its gu
   $('#review').innerHTML='<div class="card">Done. Updating the matches… this page refreshes by itself.</div>';
   const wait=async()=>{const st=await getStatus();if(st.jobs.match&&st.jobs.match.running||rematchWanted)return setTimeout(wait,2000);cache={};loadReview()};setTimeout(wait,6000)}}
 async function loadReviewGroups(vids,cur,todo){
- const gs=await (await fetch('/api/review_groups'+(cur!=='*'?'?file='+encodeURIComponent(cur):''))).json();
+ let gs;
+ if(RV.keep&&RV.gkey===cur&&RV.groups){gs=RV.groups}   // back from "Show them": same groups, instantly
+ else{$('#review').innerHTML='<div class="card">Loading groups… <span class="mut">(sorting thousands of faces into look-alike groups can take a little while)</span></div>';
+  gs=await (await fetch('/api/review_groups'+(cur!=='*'?'?file='+encodeURIComponent(cur):''))).json();RV.gkey=cur;RV.page=1}
+ const startPage=RV.keep?(RV.page||1):1,startY=RV.keep?(RV.y||0):0;RV.keep=false;
  $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together. The face it means is boxed in yellow.
    <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. <b>Not faces</b> for shadows and patterns it mistook for a face. Each answer teaches it.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces</span></div></div>
@@ -3220,9 +3230,10 @@ async function loadReviewGroups(vids,cur,todo){
    <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
    <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button><button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button>
    ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}</div></div>`}).join('')||'<p class="mut">Nothing left to check here. ✓</p>';
-  for(const el of [$('#rgt'),$('#rgb2')])pager(el,gs.length,per,page,p=>{drawPage(p);scrollTo(0,0)});faceProgress('#rgg')};
+  for(const el of [$('#rgt'),$('#rgb2')])pager(el,gs.length,per,page,p=>{drawPage(p);scrollTo(0,0)});faceProgress('#rgg');
+  slice.forEach((g,k)=>{if(g.done){const c=$('#rgc'+((page-1)*per+k));if(c){c.querySelector('.rgb').innerHTML=`<b>✓ ${g.done} of ${g.items.length} checked one by one</b>`;if(g.done>=g.items.length)c.style.opacity=.6}}})};
  $('#rgg').insertAdjacentHTML('beforebegin','<div id="rgt"></div><div id="rprog" class="mut" style="margin:0 0 8px"></div>');$('#rgg').insertAdjacentHTML('afterend','<div id="rgb2"></div>');
- drawPage(1)}
+ drawPage(startPage);if(startY)setTimeout(()=>scrollTo(0,startY),50)}
 // a face picture cut from its video (slow the first time, cached after); shows loading / failure plainly
 function faceImg(x,who){return `<img class="fimg" title="${esc(x.file)} @ ${x.start}" style="cursor:pointer" alt="loading…"
   src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}"
@@ -3247,9 +3258,10 @@ async function rgWho(i,name){const g=RV.groups[i],c=$('#rgc'+i);name=(name||'').
   c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)} — they're ${esc(p.name)}</b>`}
  else c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)}</b>`;
  c.style.opacity=.6}
-function rgShow(i){const g=RV.groups[i];setPref('r.mode','one');
+function rvBack(){const g=RV.groups&&RV.groups[RV.gi];if(g&&RV.list)g.done=RV.list.filter(x=>x.v).length;RV.keep=true;loadReview()}
+function rgShow(i){const g=RV.groups[i];RV.gi=i;RV.y=scrollY;
  // one by one, just this group
- $('#review').innerHTML=`<div class="card bar2"><a href="javascript:void 0" onclick="setPref('r.mode','groups');loadReview()">‹ Back to groups</a>
+ $('#review').innerHTML=`<div class="card bar2"><button class="go" onclick="rvBack()">‹ Back to groups</button>
   <span class="mut">${g.items.length} faces guessed as ${esc(g.person)}. <b>Y</b> / <b>N</b> / <b>Space</b> work here too.</span><span id="rn" class="mut"></span></div>
   <div class="grid" id="rg"></div><datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
  RV.list=g.items.map(x=>({...x,v:''}));RV.i=0;
