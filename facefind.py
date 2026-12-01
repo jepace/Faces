@@ -3899,9 +3899,10 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  box.innerHTML=`<div class="faces">${photos.map((x,i)=>`<span class="tf ${x.used||!x.crop?'':'bad'}" id="tp${i}" title="${esc(kind(x))}: ${esc(x.photo)}${x.crop&&!x.used?' — not used: doesn\'t look like the rest':''}">
    ${x.crop?`<img class="fimg ok" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="fimg">not checked yet</div>'}
    <em class="tk">${kind(x)==='photo'?'photo':'named'}</em><button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
-  Object.entries(batches).sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).map(([file,xs])=>`<div class="tb">
-   <div class="mut" style="margin:10px 0 4px">${esc(file)} · ${xs.length}</div>
-   <div class="faces">${xs.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tf${i}" title="confirmed: ${esc(x.file)} @ ${x.time}">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}<em class="tk">✓</em><button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div></div>`).join('')+
+  `<div class="faces" style="margin-top:8px">${Object.keys(batches).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).flatMap(f=>batches[f]).map(x=>{const i=items.indexOf(x);
+   return `<span class="tf" id="tf${i}" title="${esc(x.file)} @ ${x.time} — click to watch">
+   <span class="click" onclick="play('${esc(q1(x.file))}',${+x.t||+x.seconds||0},'${esc(q1(x.file))} @ ${x.time}')">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}</span>
+   <em class="tk">✓</em><button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div>`+
   (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
    <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
    <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');
