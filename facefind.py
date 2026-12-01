@@ -3341,14 +3341,15 @@ const setPref=(k,v)=>{try{localStorage.setItem('ff.'+k,v)}catch(e){}};
 async function libData(){return cache.lib??=await (await fetch('/api/library')).json()}
 const procT=f=>(cache.lib&&cache.lib[f]&&cache.lib[f].m)||0;
 const realDate=r=>r.date_from==='file time'?'':(dateOf(r)||'');
-const SORTS=[['recent','Recently processed'],['newest','Newest first'],['oldest','Oldest first'],['time','Most screen time'],['name','Name A–Z']];
+const SORTS=[['recent','Recently processed'],['unsure','Least sure first'],['newest','Newest first'],['oldest','Oldest first'],['time','Most screen time'],['name','Name A–Z']];
 const sortSel=(id,key,def,skip=[])=>`<select id="${id}" title="Sort order">${SORTS.filter(([k])=>!skip.includes(k)).map(([k,v])=>`<option value="${k}" ${pref(key,def)===k?'selected':''}>${v}</option>`).join('')}</select>`;
 const byName=(a,b)=>a.file.localeCompare(b.file,undefined,{numeric:true});
 function sortRows(rows,how){const D=realDate;
  const k={recent:(a,b)=>procT(b.file)-procT(a.file)||byName(a,b),
   newest:(a,b)=>(!D(a))-(!D(b))||D(b).localeCompare(D(a))||byName(a,b),     // undated at the end
   oldest:(a,b)=>(!D(a))-(!D(b))||D(a).localeCompare(D(b))||byName(a,b),
-  time:(a,b)=>(+b.seconds_on_screen||0)-(+a.seconds_on_screen||0)||byName(a,b),name:byName}[how]||byName;
+  time:(a,b)=>(+b.seconds_on_screen||0)-(+a.seconds_on_screen||0)||byName(a,b),
+  unsure:(a,b)=>(+a.best_score||0)-(+b.best_score||0)||byName(a,b),name:byName}[how]||byName;
  return rows.slice().sort(k)}
 const WHEN=[['any','Processed any time'],['today','Processed today'],['week','Processed this week'],['month','Processed this month']];
 const whenSel=(id,key)=>`<select id="${id}">${WHEN.map(([k,v])=>`<option value="${k}" ${pref(key,'any')===k?'selected':''}>${v}</option>`).join('')}</select>`;
@@ -3468,7 +3469,11 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
   <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
- <div class="card bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div>
+ <div class="card"><b>Videos facefind thinks ${esc(p.name)} is in</b>
+  <p class="mut" style="margin:4px 0 10px">These are guesses, made by comparing every face in your videos with ${esc(p.name)}'s reference photos and
+   confirmed faces (above). Each card shows the face it picked. <b>✓</b> if it's right (that also teaches it), <b>✗</b> if not — it then looks for
+   whoever that really is. With few references, expect mistakes in crowds; “Least sure first” puts the doubtful ones on top.</p>
+  <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
  $('#teachc').ontoggle=()=>{if($('#teachc').open&&!$('#teach').dataset.done)loadTeach(p)};if($('#teachc').open)loadTeach(p);
  $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
@@ -3477,7 +3482,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
    f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))),$('#pps').value);
   $('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
   $('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
-  $('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>vcard(r,segsBy[r.file])).join('');
+  $('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>personCard(r,segsBy[r.file]||[],p)).join('');faceProgress('#ppg');
   for(const el of [$('#ppt'),$('#ppb')])pager(el,f.length,per,page,draw)};
  await libData();wire({pps:'p.sort',ppq:'p.q'},draw);draw(1);
  $('#ppy').addEventListener('clr',()=>{yr='';draw(1)});
@@ -3520,6 +3525,22 @@ async function unteach(idx,block){const rows=idx.map(i=>TEACH.items[i]).map(x=>(
  for(const i of idx){const e=$('#tf'+i)||$('#tn'+i);if(e)e.remove()}
  if(block&&!block.querySelector('.tf'))block.remove();
  cache.corrections=undefined;rematchSoon()}
+// a video on someone's page: the face it picked, how sure, and ✓ / ✗ for the whole video
+function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a.peak_score)[0],sc=+r.best_score||0,f=esc(q1(r.file)),parts=r.file.split('/'),nm=parts.pop(),d=realDate(r);
+ const sure=sc>=.5?'sure':sc>=.42?'fairly sure':'not sure';
+ return `<div class="card" id="pc_${btoa(unescape(encodeURIComponent(r.file))).replace(/[^a-z0-9]/gi,'')}">
+  ${best&&best.box?`<div style="display:flex;gap:8px">${faceImg({file:r.file,start:best.start,peak_at:best.peak_at,box:best.box,frame_wh:best.frame_wh},p.name).replace('class="fimg"','class="fimg" style="width:96px;height:96px;object-fit:cover;border-radius:8px"')}
+   <div style="min-width:0"><b>${esc(p.name)}?</b> <span class="${sc<.42?'warn':'mut'}">${sure} (${sc.toFixed(2)})</span><br><span class="mut">${r.seconds_on_screen}s on screen${d?' · '+d:''}</span></div></div>`:
+   `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(p.name)} @ ${r.best_at}')">`}
+  <div style="margin:6px 0" title="${esc(r.file)}"><b>${esc(nm)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
+  <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(p.name)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
+  <div class="bar2 pcb" style="margin-top:8px"><button class="go" onclick="pvAnswer(this,'${esc(q1(r.file))}','${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
+   <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,'${esc(q1(r.file))}','${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
+async function pvAnswer(btn,file,key,v){const seg=await csv('segments'),p=S.people.find(x=>x.key===key);
+ const items=seg.filter(g=>g.file===file&&g.person===p.name).map(g=>({file,t:+g.peak_at||secs(g.start),person:key,verdict:v,box:g.box||''}));
+ if(!items.length)return;if(!(await post('/api/correct_many',{items})).ok)return;
+ const c=btn.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed (${items.length} appearance${items.length>1?'s':''})</b>`:`<b>✗ Not ${esc(p.name)} — it'll look for who it really is</b>`;
+ c.style.opacity=v==='yes'?.75:.5;cache.corrections=undefined;rematchSoon()}
 async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
  if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await getStatus();cache={};loadPerson(key);run('match')}}
 async function removeP(key){const p=S.people.find(x=>x.key===key);
@@ -3930,7 +3951,7 @@ async function loadVideos(){const [sum,lib,dates]=await Promise.all([csv('summar
  const all=Object.keys(lib).filter(f=>lib[f].s===1).map(f=>{const ps=(by[f]||[]).sort((a,b)=>b.seconds_on_screen-a.seconds_on_screen),d=D[f]||{};
   return {file:f,people:ps,seconds_on_screen:ps.reduce((a,r)=>a+ +r.seconds_on_screen,0),date:d.date||'',date_from:d.source||'',thumbnail:ps[0]&&ps[0].thumbnail,best_at:ps[0]&&ps[0].best_at}});
  $('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
-  ${yearSel('vy','v.year',all)}${whenSel('vw','v.when')}${sortSel('vs','v.sort','recent')}<input id="vq" placeholder="search names and folders">
+  ${yearSel('vy','v.year',all)}${whenSel('vw','v.when')}${sortSel('vs','v.sort','recent',['unsure'])}<input id="vq" placeholder="search names and folders">
   <span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
  $('#vp').value=pref('v.who','');
  const draw=page=>{const p=$('#vp').value,per=24;
