@@ -89,6 +89,18 @@ as a way to find footage of Rory's late father.
   (`more_videos`, cfg.roots) are named `<basename>/...`; always go name→file with `vpath()`/`inside_video()` and
   file→name with `rel()`. `list_videos` skips Live Photo companion clips (a still with the same stem beside it).
 
+## Scale (thousands of videos, millions of faces): heavy work up front, never per click
+- `FaceDB` (out/facedb/: meta.json + memory-mapped emb/t/box/score .bin): every scanned face in flat arrays.
+  `FaceDB.sync(cfg)` folds new/changed .npz in (append; re-scans supersede; deleted ones drop; compaction to a
+  new generation when <60% live; a `.lock` keeps one writer; readers see old or new meta, never half). The .npz
+  files stay the source of truth. match / others / corrections / faces_at read `db.get(r)`, never np.load.
+- match clusters every appearance's peak face per person (`review_clusters`) into segments.csv `rgroup`, so
+  `review_groups` is a cheap filter (30k appearances in ~0.1 s). After match, `thumbs` runs in the background and
+  pre-cuts every Review picture (`crop_path`, same key as /api/crop), biggest groups first.
+- Search runs on Tigger (`SearchIndex`: index.csv in memory, reloaded on mtime) and returns 100 rows a page.
+- The UI server caches CSVs as JSON+gzip per mtime, gzips any big answer, caches review groups and the
+  video list. Anything new that would read many files per request must be precomputed or cached the same way.
+
 ## Diagnostics
 - When the user reports a problem, ask for the problem report (`facefind.py report` / the UI button).
   `make_report` collects versions, the redacted config, doctor+status output, .err files, errors.log, and

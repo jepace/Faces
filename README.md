@@ -31,6 +31,14 @@ or given relative to it, and you can repeat it. `match` always covers everything
 With `--only`, `others` shows faces seen in even one video. Without it, it only shows faces in 3 or more
 (`--min-videos` changes that).
 
+## Big libraries
+facefind is built for thousands of videos. The heavy work happens once, up front, not when you click:
+- All scanned faces live in one face database (`out/facedb/`), kept up to date automatically, so matching and
+  Review don't reread thousands of files.
+- Review's look-alike groups are worked out during matching, and its face pictures are cut by a background job
+  right after (on Home: "Getting Review pictures ready").
+- Search runs on Tigger and sends one page at a time. Big answers are compressed.
+
 ## Do it all from the web page
 You can skip the command line after installing:
 ```sh

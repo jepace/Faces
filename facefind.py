@@ -677,6 +677,115 @@ def cmd_scan(cfg, a):
         notify(cfg, "scan finished", f"{n - nerr} videos scanned, {nerr} failed, "
                     f"{busy} left to another machine. Took {fmt_t(time.time() - t_start)}.")
 
+# ======================================================================= face database
+# Every face from every scan, in a few flat arrays (memory-mapped), so match / review / naming read
+# one place instead of thousands of .npz files. Kept up to date from the .npz files (which stay the
+# source of truth): new scans are appended, re-scans append a fresh copy and drop the old one,
+# and the dead space is compacted now and then. Readers never see a half-written state.
+
+
+class FaceDB:
+    FIELDS = {"emb": ("f2", 128), "t": ("f4", 1), "box": ("f4", 4), "score": ("f2", 1)}
+
+    def __init__(self, cfg):
+        self.dir = cfg.out / "facedb"
+        self.meta = {"gen": 0, "n": 0, "videos": {}}
+        f = self.dir / "meta.json"
+        if f.exists():
+            try:
+                self.meta = json.loads(f.read_text())
+            except ValueError:
+                pass
+        self._open()
+
+    def _path(self, k, gen=None):
+        return self.dir / f"{k}.{self.meta['gen'] if gen is None else gen}.bin"
+
+    def _open(self):
+        n = self.meta["n"]
+        self.a = {}
+        for k, (dt, w) in self.FIELDS.items():
+            f = self._path(k)
+            if n and f.exists():
+                arr = np.memmap(f, dtype=dt, mode="r", shape=(n * w,))
+                self.a[k] = arr.reshape(n, w) if w > 1 else arr
+            else:
+                self.a[k] = np.zeros((0, w) if w > 1 else (0,), dt)
+
+    def get(self, r):
+        """One video's faces, like its .npz: t, box, emb, score, duration, interval, frame_wh."""
+        v = self.meta["videos"].get(r)
+        if not v:
+            return None
+        sl = slice(v["start"], v["start"] + v["n"])
+        return {"t": self.a["t"][sl], "box": self.a["box"][sl], "emb": self.a["emb"][sl],
+                "score": self.a["score"][sl], "duration": v["duration"], "interval": v["interval"],
+                "frame_wh": np.array(v["wh"], np.int32)}
+
+    def names(self):
+        return list(self.meta["videos"])
+
+    @staticmethod
+    def sync(cfg, quiet=False):
+        """Bring the database up to date with the .npz files; returns a fresh FaceDB."""
+        db = FaceDB(cfg)
+        db.dir.mkdir(parents=True, exist_ok=True)
+        lock = db.dir / "update"
+        if not claim(lock):          # another job is updating it: use what's there
+            return db
+        try:
+            have = {}
+            if cfg.faces_dir.exists():
+                for root, _, fs in os.walk(cfg.faces_dir):
+                    for fn in fs:
+                        if fn.endswith(".npz"):
+                            full = os.path.join(root, fn)
+                            r = os.path.relpath(full, cfg.faces_dir).replace(os.sep, "/")[:-4]
+                            have[r] = (full, os.path.getmtime(full))
+            vids = db.meta["videos"]
+            gone = [r for r in vids if r not in have]
+            new = [r for r in have if r not in vids or abs(vids[r]["mtime"] - have[r][1]) > 1e-3]
+            if not gone and not new:
+                return db
+            live = sum(v["n"] for r, v in vids.items() if r not in gone and r not in new)
+            if db.meta["n"] and (live + 1) / (db.meta["n"] + 1) < 0.6:   # lots of dead space: rebuild
+                vids, gone, new = {}, [], list(have)
+                db.meta.update(n=0, gen=db.meta["gen"] + 1)
+            for r in gone:
+                vids.pop(r, None)
+            gen, n = db.meta["gen"], db.meta["n"]
+            if not quiet and len(new) > 20:
+                print(f"  Adding {len(new)} scanned videos to the face database...")
+            fhs = {k: open(db._path(k, gen), "ab") for k in FaceDB.FIELDS}
+            try:
+                for r in sorted(new):
+                    try:
+                        d = np.load(have[r][0])
+                        k = len(d["t"])
+                        fhs["emb"].write(np.asarray(d["emb"], np.float16).reshape(-1, 128).tobytes())
+                        fhs["t"].write(np.asarray(d["t"], np.float32).tobytes())
+                        fhs["box"].write(np.asarray(d["box"], np.float32).reshape(-1, 4).tobytes())
+                        fhs["score"].write(np.asarray(d["score"], np.float16).tobytes())
+                        vids[r] = dict(start=n, n=k, mtime=have[r][1], duration=float(d["duration"]),
+                                       interval=float(d["interval"]), wh=[int(x) for x in d["frame_wh"]])
+                        n += k
+                    except Exception:
+                        log_error(cfg, "face database", r)
+            finally:
+                for fh in fhs.values():
+                    fh.close()
+            db.meta.update(n=n, videos=vids)
+            tmp = db.dir / "meta.json.part"
+            tmp.write_text(json.dumps(db.meta))
+            os.replace(tmp, db.dir / "meta.json")   # readers switch to the new state in one step
+            for f in db.dir.glob("*.bin"):           # files of older generations
+                if not f.name.endswith(f".{gen}.bin"):
+                    f.unlink(missing_ok=True)
+        finally:
+            release(lock)
+        return FaceDB(cfg)
+
+
 # ======================================================================= match
 
 
@@ -819,55 +928,188 @@ def set_excluded(cfg, files, on):
     write_csv(cfg.out / "excluded.csv", ["file"], [[f] for f in sorted(cur)])
 
 
+class SearchIndex:
+    """index.csv held in memory (reloaded only when it changes), searched on Tigger so the page
+    never downloads the whole thing. Same rules the page used: words with AND, 'or', "phrases",
+    -excluded; people on screen together / in the same video / any of them."""
+    def __init__(self):
+        self.key, self.speech, self.seg = None, [], {}
+
+    def load(self, cfg):
+        f = cfg.out / "index.csv"
+        key = f.stat().st_mtime if f.exists() else None
+        if key == self.key:
+            return
+        speech, seg = [], {}
+        if f.exists():
+            for r in csv.DictReader(open(f, encoding="utf-8")):
+                a, b = hms_to_s(r["start"]), hms_to_s(r["end"])
+                if r["type"] == "speech":
+                    speech.append((r["file"], a, b, r["start"], r["said"], r["said"].lower()))
+                else:
+                    seg.setdefault(r["file"], {}).setdefault(r["who"], []).append((a, b + cfg.interval))
+        self.key, self.speech, self.seg = key, speech, seg
+
+    @staticmethod
+    def parse(q):
+        alts = []
+        for alt in re.split(r"\s+or\s+", q.lower().strip()):
+            t, x = [], []
+            for m in re.finditer(r'(-?)"([^"]+)"|(-?)(\S+)', alt):
+                neg, w = m.group(1) or m.group(3), m.group(2) or m.group(4)
+                if w and w != "-":
+                    (x if neg else t).append(w)
+            if t or x:
+                alts.append((t, x))
+        return alts
+
+    def search(self, cfg, q, people, mode, order, dates, proc):
+        self.load(cfg)
+        alts = self.parse(q)
+        hit = lambda said: any(all(w in said for w in t) and not any(w in said for w in x) for t, x in alts)
+        out = []
+        if people:
+            files = [f for f, d in self.seg.items() if all(p in d for p in people)]
+            if mode == "any":
+                for f, d in self.seg.items():
+                    for p in people:
+                        for a, b in d.get(p, []):
+                            out.append(dict(file=f, t=a, kind="seen", who=[p], until=b, iv=[(a, b)]))
+            elif mode == "video" or len(people) == 1:
+                for f in files:
+                    first = min(self.seg[f][p][0][0] for p in people)
+                    out.append(dict(file=f, t=first, kind="video", who=people,
+                                    counts=[len(self.seg[f][p]) for p in people],
+                                    iv=self.seg[f][people[0]] if len(people) == 1 else [(0, 1e9)]))
+            else:
+                for f in files:
+                    iv = self.seg[f][people[0]]
+                    for p in people[1:]:
+                        iv = sorted((max(a0, b0), min(a1, b1)) for a0, a1 in iv for b0, b1 in self.seg[f][p]
+                                    if max(a0, b0) < min(a1, b1))
+                    out += [dict(file=f, t=a, kind="together", who=people, secs=round(b - a), iv=[(a, b)])
+                            for a, b in iv]
+            if alts:   # words too: lines said during those moments
+                by = {}
+                for m in out:
+                    by.setdefault(m["file"], []).extend(m["iv"])
+                out = [dict(file=f, t=a, kind="speech", said=said) for f, a, b, _, said, low in self.speech
+                       if f in by and hit(low) and any(a <= y + 2 and b >= x - 2 for x, y in by[f])]
+        elif alts:
+            out = [dict(file=f, t=a, kind="speech", said=said) for f, a, b, _, said, low in self.speech if hit(low)]
+        for m in out:
+            m.pop("iv", None)
+        # order the videos, then moments within each video by time
+        files = list(dict.fromkeys(m["file"] for m in out))
+
+        def dkey(f):
+            d, src = dates.get(f, ("", ""))
+            return "" if src == "file time" else d
+        if order == "recent":
+            files.sort(key=lambda f: (-proc.get(f, 0), f))
+        elif order in ("newest", "oldest"):
+            dated = sorted((f for f in files if dkey(f)), key=lambda f: (dkey(f), f), reverse=order == "newest")
+            files = dated + sorted(f for f in files if not dkey(f))
+        else:
+            files.sort()
+        rank = {f: i for i, f in enumerate(files)}
+        out.sort(key=lambda m: (rank[m["file"]], m["t"]))
+        return out
+
+
+def crop_path(cfg, file, t, box):
+    """Where the Review picture of one appearance is kept (the web page and the thumbs job agree)."""
+    import hashlib
+    key = hashlib.sha1(f"{file}|{t}|{box}|marked".encode()).hexdigest()[:20]
+    return cfg.out / "crops" / f"{key}.jpg"
+
+
+def cmd_thumbs(cfg, a):
+    """Cut the Review face pictures ahead of time, in the order Review shows them."""
+    from concurrent.futures import ThreadPoolExecutor
+    groups = review_groups(cfg)
+    first = [g for grp in groups for g in grp["items"][:6]]           # what each card shows first
+    rest = [g for grp in groups for g in grp["items"][6:]]
+    todo = [g for g in first + rest if not crop_path(cfg, g["file"], g["peak_at"], g["box"]).exists()
+            and not crop_path(cfg, g["file"], g["peak_at"], g["box"]).with_suffix(".failed").exists()]
+    print(f"{time.ctime()}  {len(todo)} face pictures to cut for Review"
+          + (f" ({len(first) + len(rest) - len(todo)} already done)" if len(todo) < len(first) + len(rest) else ""))
+    if not todo:
+        return
+    t0, done, bad = time.time(), 0, 0
+
+    def one(g):
+        dest = crop_path(cfg, g["file"], g["peak_at"], g["box"])
+        try:
+            ok = grab_face(cfg, vpath(cfg, g["file"]), float(g["peak_at"]), [float(v) for v in g["box"].split()],
+                           [int(v) for v in g["frame_wh"].split()], dest, mark=True)
+        except Exception as e:
+            ok = False
+            dest.with_suffix(".failed").write_text(f"{type(e).__name__}: {e}")
+        if not ok and not dest.with_suffix(".failed").exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.with_suffix(".failed").write_text(f"ffmpeg couldn't get a frame at {g['peak_at']}s")
+        return ok
+    try:
+        with ThreadPoolExecutor(max(2, min(6, (os.cpu_count() or 4) // 2))) as ex:
+            for ok in ex.map(one, todo):
+                done += 1
+                bad += not ok
+                if done % 200 == 0 or done == len(todo):
+                    el = time.time() - t0
+                    print(f"[{done}/{len(todo)}] face pictures cut ({bad} couldn't be)  | ETA {fmt_t(el / done * (len(todo) - done))}")
+    except KeyboardInterrupt:
+        print("\nStopped. Pictures already cut are kept.")
+
+
+def review_clusters(seg_emb, same=0.5):
+    """Group appearances guessed as the same person by how alike their faces are -> 'j-k' labels."""
+    out, by = [""] * len(seg_emb), {}
+    for i, (j, e) in enumerate(seg_emb):
+        by.setdefault(j, []).append(i)
+    for j, idx in by.items():
+        E = np.stack([seg_emb[i][1] for i in idx]).astype(np.float32)
+        E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
+        C = np.zeros_like(E)
+        k = 0
+        for n, i in enumerate(idx):
+            if k:
+                sims = C[:k] @ E[n]
+                b = int(np.argmax(sims))
+                if sims[b] >= same:
+                    out[i] = f"{j}-{b}"
+                    continue
+            C[k] = E[n]
+            out[i] = f"{j}-{k}"
+            k += 1
+    return out
+
+
 def review_groups(cfg, only_file=None):
-    """Unchecked automatic matches, grouped by guessed person and look-alike faces, so a stack
-    of strangers mistaken for Ethan can be answered in one click."""
+    """Unchecked automatic matches, by the look-alike groups match already worked out
+    (segments.csv 'rgroup'), so a stack of strangers mistaken for Ethan is one click."""
     f = cfg.out / "segments.csv"
     if not f.exists():
         return []
     segs = [r for r in csv.DictReader(open(f, encoding="utf-8"))
             if (not only_file or r["file"] == only_file) and r.get("box")]
-    corr = read_corrections(cfg)
     names = {p["name"]: k for k, p in cfg.people.items()}
     by = {}
-    for c in corr:
+    for c in read_corrections(cfg):
         by.setdefault(c["file"], []).append(c)
 
     def checked(g):
         k, a, b = names.get(g["person"]), hms_to_s(g["start"]) - 1, hms_to_s(g["end"]) + cfg.interval + 1
         return any(c["person"] in (k, g["person"]) and a <= float(c["seconds"]) <= b for c in by.get(g["file"], []))
-    todo = [g for g in segs if not checked(g)]
-    cache, items = {}, {}
-    for g in todo:   # each appearance's face fingerprint, from the scan
-        npz = cfg.faces_dir / (g["file"] + ".npz")
-        if g["file"] not in cache:
-            cache[g["file"]] = np.load(npz) if npz.exists() else None
-        d = cache[g["file"]]
-        if d is None or not len(d["t"]):
-            continue
-        t0 = float(g["peak_at"] or 0)
-        bx = np.array([float(v) for v in g["box"].split()])
-        cand = np.flatnonzero(np.abs(d["t"] - t0) < 0.01)
-        if not len(cand):
-            continue
-        i = cand[int(np.argmin(np.abs(d["box"][cand] - bx).sum(1)))]
-        e = d["emb"][i].astype(np.float32)
-        items.setdefault(g["person"], []).append((g, e / (np.linalg.norm(e) + 1e-9)))
+    grp = {}
+    for g in segs:
+        if not checked(g):
+            grp.setdefault(g.get("rgroup") or f"{g['person']}|{g['file']}|{g['start']}", []).append(g)
     groups = []
-    for person, lst in items.items():
-        cents, members = [], []
-        for g, e in sorted(lst, key=lambda x: -float(x[0]["peak_score"])):
-            if cents:
-                sims = np.stack(cents) @ e
-                j = int(np.argmax(sims))
-                if sims[j] >= 0.5:
-                    members[j].append(g)
-                    continue
-            cents.append(e)
-            members.append([g])
-        for m in members:
-            groups.append(dict(person=person, items=m, videos=len({g["file"] for g in m}),
-                               score=round(float(np.mean([float(g["peak_score"]) for g in m])), 3)))
+    for m in grp.values():
+        m.sort(key=lambda g: -float(g["peak_score"]))
+        groups.append(dict(person=m[0]["person"], items=m, videos=len({g["file"] for g in m}),
+                           score=round(float(np.mean([float(g["peak_score"]) for g in m])), 3)))
     groups.sort(key=lambda x: -len(x["items"]))
     return groups
 
@@ -906,15 +1148,12 @@ def correction_faces(cfg, refs, corr):
     """Turn each ✓/✗ (video, time, person) into the face embedding it points at:
     the face seen nearest that moment that looks most like the person."""
     yes, no, missing, junk = {}, {}, 0, []
-    cache = {}
+    db = FaceDB.sync(cfg, quiet=True)
     for c in corr:
         key = next((k for k, p in cfg.people.items() if c["person"] in (k, p["name"])), None)
         if key is None:
             continue
-        npz = cfg.faces_dir / (c["file"] + ".npz")
-        if c["file"] not in cache:
-            cache[c["file"]] = np.load(npz) if npz.exists() else None
-        d = cache[c["file"]]
+        d = db.get(c["file"])
         if d is None or not len(d["t"]):
             missing += 1
             continue
@@ -1046,18 +1285,17 @@ def cmd_match(cfg, a):
     R = np.concatenate([refs[k] for k in keys])
     owner = np.concatenate([[i] * len(refs[k]) for i, k in enumerate(keys)])
     vids = {rel(cfg, v): v for v in list_videos(cfg, everything=True)}   # match is always whole-library
-    hits_rows, seg_rows, sum_rows, matrix, near_rows = [], [], [], [], []
-    scanned = sorted(cfg.faces_dir.rglob("*.npz"))
-    dates = update_dates(cfg, sorted(set(vids) | {n.relative_to(cfg.faces_dir).as_posix()[:-4]
-                                                 for n in scanned}))
+    hits_rows, seg_rows, sum_rows, matrix, near_rows, seg_emb = [], [], [], [], [], []
+    db = FaceDB.sync(cfg)
+    scanned = sorted(db.names())
+    dates = update_dates(cfg, sorted(set(vids) | set(scanned)))
     skip = excluded(cfg)
     born = np.array([cfg.people[k]["born"] or 0 for k in keys])
     print(f"\nMatching {len(scanned)} scanned videos" + (f" ({len(skip)} marked 'nobody we know')" if skip else "") + "...")
-    for i, npz in enumerate(scanned, 1):
-        r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
+    for i, r in enumerate(scanned, 1):
         if r in skip:
             continue
-        d = np.load(npz)
+        d = db.get(r)
         dt, dsrc = dates.get(r, ("", ""))
         vyear = int(dt[:4]) if dt[:4].isdigit() and dsrc != "file time" else None
         dur, interval = float(d["duration"]), float(d["interval"])
@@ -1094,10 +1332,11 @@ def cmd_match(cfg, a):
                 m = matched & (best == j)
                 if not m.any():
                     continue
-                by_t = {}
-                for tt, ss, bb in zip(t[m], bscore[m], box[m]):
+                by_t, emb_t = {}, {}
+                for tt, ss, bb, ee in zip(t[m], bscore[m], box[m], E[m]):
                     if ss > by_t.get(float(tt), (-1,))[0]:
                         by_t[float(tt)] = (float(ss), bb)
+                        emb_t[float(tt)] = ee
                 ts = sorted((tt, v[0]) for tt, v in by_t.items())
                 segs = segments(ts, interval)
                 hits_rows += [[r, names[j], fmt_t(tt), round(tt, 1), round(s, 3)] for tt, s in ts]
@@ -1107,6 +1346,7 @@ def cmd_match(cfg, a):
                     seg_rows.append([r, names[j], fmt_t(s0), fmt_t(s1), round(s1 - s0 + interval),
                                      round(pk, 3), c, round(pt, 1),
                                      " ".join(str(int(v)) for v in by_t[pt][1]), fwh])
+                    seg_emb.append((j, emb_t[pt]))
                 bt, (bs, bb) = max(by_t.items(), key=lambda kv: kv[1][0])
                 thumb = ""
                 if cfg.thumbs and r in vids:
@@ -1125,8 +1365,12 @@ def cmd_match(cfg, a):
             print(f"  {i}/{len(scanned)}")
     o = cfg.out
     write_csv(o / "hits.csv", ["file", "person", "time", "seconds", "score"], hits_rows)
+    # look-alike groups for Review, worked out now so opening Review is just a lookup
+    groups = review_clusters(seg_emb)
+    for row, g in zip(seg_rows, groups):
+        row.append(g)
     write_csv(o / "segments.csv", ["file", "person", "start", "end", "length_s",
-                                   "peak_score", "frames", "peak_at", "box", "frame_wh"], seg_rows)
+                                   "peak_score", "frames", "peak_at", "box", "frame_wh", "rgroup"], seg_rows)
     write_csv(o / "summary.csv", ["file", "person", "duration", "seconds_on_screen",
                                   "appearances", "first_seen", "best_score", "best_at",
                                   "thumbnail", "date", "date_from"], sum_rows)
@@ -1141,6 +1385,8 @@ def cmd_match(cfg, a):
     print(f"\nWrote summary.csv, segments.csv, matrix.csv, hits.csv, dates.csv to {o}")
     prune_others(cfg, R, owner, thr)
     cmd_index(cfg, a)   # keep Search in step with who was found (it takes a second)
+    if seg_rows and not getattr(a, "no_thumbs", False):   # Review's pictures, ready before you look
+        start_background(cfg, "thumbs", ["thumbs", str(cfg.path)])
 
 # ======================================================================= others (who else is in here?)
 
@@ -1229,20 +1475,18 @@ def cmd_others(cfg, a):
     R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
     lo = min([p["threshold"] for p in cfg.people.values()] or [cfg.threshold])
     # a big library: a sample per video is plenty. Picked or few videos: use every face.
-    n_scanned = sum(1 for _ in cfg.faces_dir.rglob("*.npz"))
+    db = FaceDB.sync(cfg, quiet=True)
+    n_scanned = len(db.names())
     few = bool(cfg.only) or n_scanned < 20
     per_video, min_px = (2000 if few else max(30, 20000 // max(n_scanned, 1))), max(cfg.min_face, 48)
     min_faces = 2 if cfg.only else 3 if few else 4
     F, META = [], []
-    scanned = sorted(cfg.faces_dir.rglob("*.npz"))
     skip = excluded(cfg)
-    scanned = [n for n in scanned if wanted(cfg, n.relative_to(cfg.faces_dir).as_posix()[:-4])
-               and n.relative_to(cfg.faces_dir).as_posix()[:-4] not in skip]
+    scanned = [r for r in sorted(db.names()) if wanted(cfg, r) and r not in skip]
     print(f"\nCollecting unmatched faces from {len(scanned)} video{'s' if len(scanned) != 1 else ''}...")
     min_v = a.min_videos if a.min_videos is not None else (1 if few else 3)
-    for npz in scanned:
-        r = npz.relative_to(cfg.faces_dir).as_posix()[:-4]
-        d = np.load(npz)
+    for r in scanned:
+        d = db.get(r)
         if not len(d["t"]):
             continue
         ok = (np.minimum(d["box"][:, 2], d["box"][:, 3]) >= min_px) & (d["score"] >= 0.85)
@@ -2185,7 +2429,7 @@ def trim_play_cache(cfg):
         f.unlink(missing_ok=True)
 
 
-UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run", "others", "process"]
+UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run", "others", "process", "thumbs"]
 UI_CSVS = ["summary", "segments", "matrix", "index", "refs_report", "scores", "others",
            "corrections", "dates"]
 
@@ -2387,6 +2631,8 @@ def cmd_ui(cfg, a):
     import threading
     vcache = {"names": None, "t": 0.0, "busy": False}
     rg_cache = {}
+    searcher = SearchIndex()
+    csv_cache = {}
 
     def refresh_videos():
         try:
@@ -2476,11 +2722,17 @@ def cmd_ui(cfg, a):
         def log_message(self, *x):
             pass
 
-        def send(self, body, ctype="application/json", code=200):
+        def send(self, body, ctype="application/json", code=200, gz=None):
             if not isinstance(body, bytes):
-                body = (json.dumps(body) if ctype == "application/json" else body).encode()
+                body = (json.dumps(body, separators=(",", ":")) if ctype == "application/json" else body).encode()
+            zipped = "gzip" in (self.headers.get("Accept-Encoding") or "") and len(body) > 16000
+            if zipped:   # big answers (thousands of rows) are ~10x smaller compressed
+                import gzip
+                body = gz if gz is not None else gzip.compress(body, 5)
             self.send_response(code)
             self.send_header("Content-Type", ctype)
+            if zipped:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -2538,8 +2790,14 @@ def cmd_ui(cfg, a):
                     f = cfg.out / f"{name}.csv"
                     if name not in UI_CSVS or not f.exists():
                         return self.send([])
-                    with open(f, encoding="utf-8") as fh:
-                        return self.send(list(csv.DictReader(fh)))
+                    key = (name, f.stat().st_mtime)
+                    if csv_cache.get(name, (None,))[0] != key:   # read and pack each file once per change
+                        import gzip
+                        with open(f, encoding="utf-8") as fh:
+                            raw = json.dumps(list(csv.DictReader(fh)), separators=(",", ":")).encode()
+                        csv_cache[name] = (key, raw, gzip.compress(raw, 5) if len(raw) > 16000 else None)
+                    _, raw, gz = csv_cache[name]
+                    return self.send(raw, gz=gz)
                 if path.startswith("/api/log/"):
                     f = logs / (path[9:] + ".log")
                     txt = f.read_text(errors="replace")[-20000:] if f.exists() else ""
@@ -2565,6 +2823,18 @@ def cmd_ui(cfg, a):
                         st = converting[r] = {"state": "converting", "pct": 0}
                         make_playable(cfg, src, dest, st)
                     return self.send(st)
+                if path == "/api/search":
+                    people = [x for x in qs.get("p", "").split("|") if x]
+                    dates = {}
+                    df = cfg.out / "dates.csv"
+                    if df.exists():
+                        dates = {r["file"]: (r["date"], r["source"]) for r in csv.DictReader(open(df, encoding="utf-8"))}
+                    proc = {r: v["mtime"] for r, v in FaceDB(cfg).meta["videos"].items()}
+                    res = searcher.search(cfg, qs.get("q", ""), people, qs.get("mode", "together"),
+                                          qs.get("sort", "name"), dates, proc)
+                    page, per = max(1, int(qs.get("page", 1))), 100
+                    return self.send({"total": len(res), "videos": len({m["file"] for m in res}),
+                                      "indexed": bool(searcher.key), "rows": res[(page - 1) * per:page * per]})
                 if path == "/api/review_groups":   # slow on a big library: keep it until something changes
                     def mt(f):
                         return f.stat().st_mtime if f.exists() else 0
@@ -2602,7 +2872,9 @@ def cmd_ui(cfg, a):
                     return self.send({"sim": sim, "fam": fam})
                 if path == "/api/faces_at":   # every face the scan saw nearest this moment
                     inside_video(cfg, qs["file"])
-                    d = np.load(inside(cfg.faces_dir, qs["file"] + ".npz"))
+                    d = FaceDB(cfg).get(qs["file"])
+                    if d is None:
+                        return self.send([])
                     if not len(d["t"]):
                         return self.send([])
                     t0 = float(qs["t"])
@@ -2613,10 +2885,8 @@ def cmd_ui(cfg, a):
                     return self.send([{"t": float(tt), "box": " ".join(str(int(v)) for v in d["box"][i]),
                                        "wh": wh} for i in idx])
                 if path == "/api/crop":   # one face, cut from a video frame, cached
-                    import hashlib
                     src = inside_video(cfg, qs["file"])
-                    key = hashlib.sha1(f"{qs['file']}|{qs['t']}|{qs['box']}|marked".encode()).hexdigest()[:20]
-                    dest = cfg.out / "crops" / f"{key}.jpg"
+                    dest = crop_path(cfg, qs["file"], qs["t"], qs["box"])
                     if not dest.exists():
                         box = [float(x) for x in qs["box"].split()]
                         wh = [int(x) for x in qs["wh"].split()]
@@ -3192,7 +3462,7 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   $('#rn').textContent=`${done} of ${list.length} checked`;
   RV={file:f,list:shown,i:0};
   const pg=Math.min(RV.p1||1,Math.max(1,Math.ceil(shown.length/40)));RV.p1=pg;
-  $('#rg').innerHTML=shown.map((g,i)=>{if(i<(pg-1)*40||i>=pg*40)return '';const t=+g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
+  $('#rg').innerHTML=shown.map((g,i)=>{if(i<(pg-1)*40||i>=pg*40)return '';const t=g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
    return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb fimg" alt="loading…" src="${img}" style="aspect-ratio:1;object-fit:contain" onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
     <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
     <div class="bar2 rbtn">${g.v?rvDone(i,g):rvBtns(i)}</div></div>`}).join('')||
@@ -3491,7 +3761,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeP()});
 async function run(n,opts){const r=await post('/api/run/'+n,opts||{});cache={};setTimeout(refresh,500);return r}
 async function stopJob(n){if(confirm('Stop '+(JOB[n]||n)+'? Finished videos are kept; you can start it again later.')){await post('/api/stop/'+n);setTimeout(refresh,1500)}}
 function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
-const JOB={process:'Processing picked videos',others:'Finding faces to name',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
+const JOB={thumbs:'Getting Review pictures ready',process:'Processing picked videos',others:'Finding faces to name',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
 const NEXT={process:['Name or check the faces it found','people'],others:['Name the faces it found','people'],match:['Check what it found','review'],
  scan:['Process them to find faces','library'],run:['See who was found','people'],reel:['Watch it','reels'],doctor:['Settings','settings'],models:['Settings','settings']};
 function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim());
@@ -3596,41 +3866,24 @@ const hit=(alts,said)=>{said=said.toLowerCase();return alts.some(a=>a.t.every(w=
 function inter(A,B){const o=[];for(const [a0,a1] of A)for(const [b0,b1] of B){const s=Math.max(a0,b0),e=Math.min(a1,b1);if(s<e)o.push([s,e])}return o.sort((x,y)=>x[0]-y[0])}
 const SLACK=2;   // seconds of leeway when matching a spoken line to who was on screen
 const hms=t=>{t=Math.round(t);return `${Math.floor(t/3600)}:${String(Math.floor(t%3600/60)).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`};
-async function loadSearch(){const rows=await csv('index');
- const alts=parseQ($('#sq').value.trim()),P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n),mode=$('#sm').value;
+let searchSeq=0;
+async function loadSearch(page){page=page||1;const seq=++searchSeq;
+ const q=$('#sq').value.trim(),P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n),mode=$('#sm').value;
  $('#sm').style.display=P.length>1?'':'none';
- // who is on screen when: file -> person -> [[s,e]]
- // a face seen at the last sample is on screen until about the next sample
- const I=S.interval||2,seg={};for(const r of rows)if(r.type!=='speech')((seg[r.file]??={})[r.who]??=[]).push([secs(r.start),secs(r.end)+I]);
- const files=Object.keys(seg).filter(f=>P.every(p=>seg[f][p]));
- let f=[];
- if(P.length){
-  if(mode==='any'){const W=new Set(P);
-   f=rows.filter(r=>r.type!=='speech'&&W.has(r.who)).map(r=>({file:r.file,t:secs(r.start),when:r.start,what:`<b>${esc(r.who)}</b> on screen until ${r.end}`,iv:[[secs(r.start),secs(r.end)+I]]}))}
-  else if(mode==='video'||P.length===1){
-   f=files.map(fl=>{const first=Math.min(...P.map(p=>seg[fl][p][0][0]));
-    return {file:fl,t:first,when:hms(first),what:P.map(p=>`<b>${esc(p)}</b> ${seg[fl][p].length}×`).join(' · '),iv:P.length===1?seg[fl][P[0]]:[[0,1e9]]}})}
-  else{for(const fl of files){let iv=seg[fl][P[0]];for(const p of P.slice(1))iv=inter(iv,seg[fl][p]);
-    for(const [a,b] of iv)
-     f.push({file:fl,t:a,when:hms(a),what:`<b>${P.map(esc).join(' + ')}</b> together for ${Math.round(b-a)}s`,iv:[[a,b]]})}}
-  if(alts.length){   // words too: lines said during those moments
-   const by={};for(const m of f)(by[m.file]??=[]).push(...m.iv);
-   f=rows.filter(r=>r.type==='speech'&&by[r.file]&&hit(alts,r.said)&&by[r.file].some(([a,b])=>secs(r.start)<=b+SLACK&&secs(r.end)>=a-SLACK))
-    .map(r=>({file:r.file,t:secs(r.start),when:r.start,what:'“'+esc(r.said)+'”'}))}
- }else if(alts.length)f=rows.filter(r=>r.type==='speech'&&hit(alts,r.said)).map(r=>({file:r.file,t:secs(r.start),when:r.start,what:'“'+esc(r.said)+'”'}));
- await libData();const DT=Object.fromEntries((await csv('dates')).map(d=>[d.file,d]));
- for(const x of f){const d=DT[x.file]||{};x.date=d.date||'';x.date_from=d.source||''}
- const order=sortRows([...new Map(f.map(x=>[x.file,x])).values()],$('#ss').value).map(x=>x.file),rank=new Map(order.map((k,i)=>[k,i]));
- f.sort((a,b)=>rank.get(a.file)-rank.get(b.file)||a.t-b.t);
- $('#sn').textContent=!rows.length?'— run Build index first':(alts.length||P.length)?`${f.length} matches`+(P.length>1&&mode==='video'?` (${f.length} videos)`:''):'type words, pick people, or both';
- const draw=page=>{const per=100;
-  $('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+f.slice((page-1)*per,page*per).map(r=>
-  `<tr class="click" onclick="play('${esc(q1(r.file))}',${Math.max(0,r.t-2)},'${esc(r.file)} @ ${r.when}')"><td>${esc(r.file)}</td><td>${r.when}</td><td>${r.what}</td></tr>`).join('');
-  for(const el of [$('#stp'),$('#sbp')])pager(el,f.length,per,page,draw)};
- draw(1)}
-$('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch()}};
-$('#sm').onchange=loadSearch;$('#ss').value=pref('s.sort','name');$('#ss').onchange=()=>{setPref('s.sort',$('#ss').value);loadSearch()};
-$('#sq').oninput=loadSearch;
+ if(!q&&!P.length){$('#sn').textContent='type words, pick people, or both';$('#st').innerHTML='';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';return}
+ $('#sn').textContent='searching…';
+ const r=await (await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(P.join('|'))}&mode=${mode}&sort=${$('#ss').value}&page=${page}`)).json();
+ if(seq!==searchSeq)return;   // a newer search was typed meanwhile
+ $('#sn').textContent=!r.indexed?'— run Build index first':`${r.total} matches`+(r.videos>1?` in ${r.videos} videos`:'');
+ const what=m=>m.kind==='speech'?'“'+esc(m.said)+'”':m.kind==='together'?`<b>${m.who.map(esc).join(' + ')}</b> together for ${m.secs}s`:
+  m.kind==='video'?m.who.map((p,i)=>`<b>${esc(p)}</b> ${m.counts[i]}×`).join(' · '):`<b>${esc(m.who[0])}</b> on screen until ${hms(m.until)}`;
+ $('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+r.rows.map(m=>
+  `<tr class="click" onclick="play('${esc(q1(m.file))}',${Math.max(0,m.t-2)},'${esc(m.file)} @ ${hms(m.t)}')"><td>${esc(m.file)}</td><td>${hms(m.t)}</td><td>${what(m)}</td></tr>`).join('');
+ for(const el of [$('#stp'),$('#sbp')])pager(el,r.total,100,page,p=>loadSearch(p))}
+let searchTimer=null;const searchSoon=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadSearch(1),250)};
+$('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch(1)}};
+$('#sm').onchange=()=>loadSearch(1);$('#ss').value=pref('s.sort','name');$('#ss').onchange=()=>{setPref('s.sort',$('#ss').value);loadSearch(1)};
+$('#sq').oninput=searchSoon;
 const ready=refresh();let refreshing=false;   // one status check at a time; never pile them up on a slow Tigger
 setInterval(()=>{if(refreshing||busyReading())return;refreshing=true;refresh().catch(()=>{}).finally(()=>{refreshing=false})},5000);
 window.onhashchange=()=>show(location.hash.slice(1)||'home');
@@ -3760,6 +4013,7 @@ def main():
     p = cmd("process", "do everything for some videos: faces, who's who, new faces to name, transcript")
     p.add_argument("--only", **ONLY)
     p.add_argument("--rescan", action="store_true", help="scan them again from scratch")
+    cmd("thumbs", "cut the Review face pictures ahead of time (match starts this by itself)")
     cmd("report", "write a problem report (one text file to attach when asking for help)")
     cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
@@ -3809,7 +4063,7 @@ def main():
         sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "process": cmd_process,
+     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "thumbs": cmd_thumbs, "process": cmd_process,
      "notify": lambda cfg, a: print("Sent." if notify(cfg, "test", "Notifications work.")
                                    else "Nothing sent. Set up [notify] in the config first."), "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 
