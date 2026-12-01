@@ -115,6 +115,7 @@ class Cfg:
         self.min_face = int(m.get("min_face", 36))
         self.thumbs = bool(m.get("thumbnails", True))
         self.ref_agree = float(m.get("ref_agree", 0.30))
+        self.min_score = float(m.get("min_score", 0.8))   # detector confidence; lower ones are often not faces
         self.people = {}
         for key, p in c.get("people", {}).items():
             self.people[key] = dict(
@@ -1310,6 +1311,46 @@ def forget_not(cfg, key, fps):
             f.unlink()
 
 
+def facelike(cfg, d, min_px=None, min_score=None):
+    """Which detections to trust as faces: big enough, confident, and face-shaped (not a long thin box)."""
+    w, h = d["box"][:, 2], d["box"][:, 3]
+    ar = w / np.maximum(h, 1)
+    return ((np.minimum(w, h) >= (min_px or cfg.min_face)) & (d["score"] >= (min_score or cfg.min_score))
+            & (ar >= 0.5) & (ar <= 1.5))
+
+
+def drop_outliers(cfg, refs, yes_rows=None, say=False):
+    """Tagging is error-prone: a face that looks like none of a person's other faces is probably a mistake
+    (a wrong ✓, the wrong face in a group answer). Set it aside rather than let it pull in strangers.
+    Writes out/unused_refs.csv (person, file, seconds) for the ✓ answers set aside."""
+    unused = []
+    for k in list(refs):
+        R = refs[k].astype(np.float32)
+        n = len(R)
+        if n < 6:   # too few to vote
+            continue
+        R = R / (np.linalg.norm(R, axis=1, keepdims=True) + 1e-9)
+        S = R @ R.T
+        np.fill_diagonal(S, -1)
+        agree = np.sort(S, 1)[:, ::-1][:, :3].mean(1)
+        keep = agree >= cfg.ref_agree
+        if keep.sum() < n / 2:   # most disagree: don't throw the person away, trust them
+            continue
+        if not keep.all():
+            if say:
+                print(f"  {cfg.people[k]['name']}: {int((~keep).sum())} face(s) set aside: they don't look like the rest "
+                      f"(probably tagged by mistake)")
+            rows = (yes_rows or {}).get(k, [])
+            off = n - len(rows)            # ✓ answers come after the photos
+            for i in np.flatnonzero(~keep):
+                if i >= off:
+                    c = rows[i - off]
+                    unused.append([k, c["file"], c["seconds"]])
+            refs[k] = refs[k][keep]
+    if yes_rows is not None:
+        write_csv(cfg.out / "unused_refs.csv", ["person", "file", "seconds"], unused)
+
+
 def drop_rejected(cfg, refs, no, say=False):
     """✗ beats ✓: a reference (photo or ✓ face) that is one of that person's ✗ faces stops counting."""
     for k, n in no.items():
@@ -1408,7 +1449,7 @@ def add_correction(cfg, file, seconds, person, verdict, box=""):
 def correction_faces(cfg, refs, corr):
     """Turn each ✓/✗ (video, time, person) into the face embedding it points at:
     the face seen nearest that moment that looks most like the person."""
-    yes, no, missing, junk = {}, {}, 0, []
+    yes, no, missing, junk, rows = {}, {}, 0, [], {}
     db = FaceDB.sync(cfg, quiet=True)
     for c in corr:
         key = next((k for k, p in cfg.people.items() if c["person"] in (k, p["name"])), None)
@@ -1430,14 +1471,23 @@ def correction_faces(cfg, refs, corr):
             B = d["box"][near]
             e = E[int(np.argmin(np.abs(B - bx).sum(1)))]
         else:              # otherwise: the face at that moment that looks most like them
-            e = E[int(np.argmax((E @ R.T).max(1)))] if R is not None else E[0]
+            if R is not None:
+                sims = (E @ R.T).max(1)
+                e = E[int(np.argmax(sims))]
+                if c["verdict"] == "yes" and sims.max() < cfg.people[key]["threshold"] - 0.08:
+                    continue   # nobody there looks like them: probably a mis-click, don't learn from it
+            else:
+                e = E[0]
         if c["verdict"] == "noface":   # not a face at all (a pattern, a shadow): drop it for everyone
             junk.append(e)
         else:
             (yes if c["verdict"] == "yes" else no).setdefault(key, []).append(e)
+            if c["verdict"] == "yes":
+                rows.setdefault(key, []).append(c)
     if missing:
         print(f"  ({missing} corrections point at videos that haven't been scanned)")
     correction_faces.junk = np.stack(junk) if junk else None
+    correction_faces.rows = rows
     return ({k: np.stack(v) for k, v in yes.items()}, {k: np.stack(v) for k, v in no.items()})
 
 
@@ -1536,6 +1586,7 @@ def cmd_match(cfg, a):
         refs[k] = np.concatenate([refs[k], e]) if k in refs else e
     no = removed_as_not(cfg, dict(no))
     drop_rejected(cfg, refs, no, say=True)   # ✗ beats ✓
+    drop_outliers(cfg, refs, getattr(correction_faces, "rows", {}) if corr else {}, say=True)
     if corr:
         print(f"  + your corrections: {sum(len(v) for v in yes.values())} ✓ (used as references), "
               f"{sum(len(v) for v in no.values())} ✗ (faces that are NOT that person)")
@@ -1580,7 +1631,7 @@ def cmd_match(cfg, a):
         dur, interval = float(d["duration"]), float(d["interval"])
         row = [r, fmt_t(dur)] + [0] * len(keys)
         if len(d["t"]):
-            ok = np.minimum(d["box"][:, 2], d["box"][:, 3]) >= cfg.min_face
+            ok = facelike(cfg, d)
             t, box = d["t"][ok], d["box"][ok]
             E = d["emb"][ok].astype(np.float32)
             E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
@@ -1759,6 +1810,7 @@ def cmd_others(cfg, a):
     if refs:
         no = removed_as_not(cfg, dict(no))
         drop_rejected(cfg, refs, no)
+        drop_outliers(cfg, refs)
     NO = np.concatenate(list(no.values())) if no else None   # faces you said aren't who we guessed
     R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
     rkeys = list(refs)
@@ -1791,7 +1843,7 @@ def cmd_others(cfg, a):
         d = db.get(r)
         if not len(d["t"]):
             continue
-        ok = (np.minimum(d["box"][:, 2], d["box"][:, 3]) >= min_px) & (d["score"] >= 0.85)
+        ok = facelike(cfg, d, min_px, max(cfg.min_score, 0.85))
         idx = np.flatnonzero(ok)
         if not len(idx):
             continue
@@ -3252,6 +3304,9 @@ def cmd_ui(cfg, a):
                                 segs.setdefault(g["file"], []).append(g)
                     db = FaceDB(cfg)
                     out = []
+                    uf = cfg.out / "unused_refs.csv"
+                    unused = {(u["file"], u["seconds"]) for u in csv.DictReader(open(uf, encoding="utf-8"))
+                              if u["person"] == key} if uf.exists() else set()
                     for c in read_corrections(cfg):
                         if c["person"] not in (key, p["name"]):
                             continue
@@ -3272,7 +3327,8 @@ def cmd_ui(cfg, a):
                                 item = dict(t=f"{float(d['t'][i]):.1f}", box=" ".join(str(int(v)) for v in d["box"][i]),
                                             wh=" ".join(str(int(v)) for v in d["frame_wh"]))
                         out.append(dict(file=c["file"], seconds=c["seconds"], person=c["person"],
-                                        verdict=c["verdict"], added=c["added"], time=c["time"], **(item or {})))
+                                        verdict=c["verdict"], added=c["added"], time=c["time"],
+                                        unused=(c["file"], c["seconds"]) in unused, **(item or {})))
                     return self.send(out)
                 if path == "/api/review_groups":   # slow on a big library: keep it until something changes
                     def mt(f):
@@ -3557,7 +3613,7 @@ def cmd_ui(cfg, a):
                 sec, key, val = j.get("section"), j["key"], j["value"]
                 allowed = {None: {"videos", "out", "models", "tmp", "more_videos"},
                            "scan": {"interval", "workers", "timeout_hours", "retries", "max_width", "det_score"},
-                           "match": {"threshold", "min_face", "thumbnails", "ref_agree"},
+                           "match": {"threshold", "min_face", "thumbnails", "ref_agree", "min_score"},
                            "transcribe": {"whisper", "model", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
                            "ui": {"play_cache_gb", "windows_path", "mac_path"},
@@ -3945,7 +4001,7 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const items=await (await fetch('/api/teach/'+p.key)).json();
  const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
  const kind=x=>/^from_video_/.test(x.photo)?'named from a video':/^from_player_/.test(x.photo)?'named in the player':'photo';
- const photos=p.photos,nPhoto=photos.filter(x=>kind(x)==='photo').length,nNamed=photos.length-nPhoto,unused=photos.filter(x=>x.crop&&!x.used).length;
+ const photos=p.photos,nPhoto=photos.filter(x=>kind(x)==='photo').length,nNamed=photos.length-nPhoto,unused=photos.filter(x=>x.crop&&!x.used).length+yes.filter(x=>x.unused).length;
  $('#refsum').innerHTML=`${photos.length+yes.length} faces: ${nPhoto} photo${nPhoto==1?'':'s'}, ${nNamed} named from videos, ${yes.length} you confirmed`+
   (unused?` · <span class="warn">${unused} not used because they don't look like the rest (outlined) — usually someone else; remove them</span>`:'')+
   (photos.length+yes.length<10?` · <b>more would help</b>`:'');
@@ -3957,7 +4013,7 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
    ${x.crop?`<img class="fimg ok" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="fimg">not checked yet</div>'}
    <em class="tk">${kind(x)==='photo'?'photo':'named'}</em>${x.crop&&x.used?picBtn(p,`/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}`):''}<button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
   `<div class="faces" style="margin-top:8px">${Object.keys(batches).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).flatMap(f=>batches[f]).map(x=>{const i=items.indexOf(x);
-   return `<span class="tf" id="tf${i}" title="${esc(x.file)} @ ${x.time} — click to watch">
+   return `<span class="tf ${x.unused?'bad':''}" id="tf${i}" title="${esc(x.file)} @ ${x.time} — click to watch${x.unused?' — not used: doesn\'t look like the rest, probably tagged by mistake':''}">
    <span class="click" onclick="play('${esc(q1(x.file))}',${+x.t||+x.seconds||0},'${esc(q1(x.file))} @ ${x.time}')">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}</span>
    <em class="tk">✓</em>${x.box?picBtn(p,`/api/crop?file=${encodeURIComponent(x.file)}&t=${x.t}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.wh)}`):''}<button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div>`+
   (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
@@ -4290,7 +4346,7 @@ const SET=[
    ['scan','workers','Videos at once','number','Default: half your CPU cores.'],
    ['scan','det_score','Face detection sensitivity','number','0.7 by default. Lower (0.5–0.6) finds small, turned or blurry faces in old video, with more false faces. Applies to videos scanned (or re-scanned in Library) after the change.'],['scan','timeout_hours','Give up on one video after (hours)','number',''],['scan','retries','Retries per failed video','number','']]],
  ['Matching',[['match','threshold','Default strictness','number','0.36. Each person can have their own (slider on their page).'],
-   ['match','min_face','Smallest face (pixels)','number','Smaller faces are ignored when matching.'],['match','ref_agree','Reference photo agreement','number','Photos that agree less than this with the rest are not used. 0.30.'],
+   ['match','min_face','Smallest face (pixels)','number','Smaller faces are ignored when matching.'],['match','ref_agree','Reference photo agreement','number','Photos that agree less than this with the rest are not used. 0.30.'],['match','min_score','How sure a face must be','number','0.8 by default. Higher (0.85–0.9) shows fewer things that aren\'t faces; lower finds more blurry faces. Takes effect at the next match.'],
    ['match','thumbnails','Make thumbnails','checkbox','']]],
  ['Transcripts',[['transcribe','whisper','whisper.cpp program','text','whisper-cli, or its full path.'],['transcribe','model','Whisper model file','text','models/ggml-small.en.bin (best) or models/ggml-base.en.bin (about 3× faster, a little less accurate). Download them above.'],
    ['transcribe','language','Language','text','en'],['transcribe','plex_sidecar','Also put subtitles next to each video for Plex','checkbox','Leave off if the videos folder is read-only.']]],

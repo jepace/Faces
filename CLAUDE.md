@@ -63,6 +63,10 @@ as a way to find footage of Rory's late father.
 - ✗ beats ✓ (`drop_rejected`): in match and others, a person's refs (photos and ✓ faces) with sim ≥ 0.9 to any of their ✗ faces are dropped.
   /api/teach/<key> lists a person's corrections with crop parameters (from the correction box, the segment it was
   given on, or the biggest face then); /api/uncorrect_many removes some (the person page shows ✓ faces as one grid, by video then time, duplicates once; click = play there).
+- Bad tags are expected (`drop_outliers`, match and others): with ≥6 refs, a ref (photo, named or ✓) whose top-3
+  similarity to the person's other refs is < ref_agree is set aside (unless that's most of them); ✓ ones go to
+  unused_refs.csv and are outlined on the person page. A box-less ✓ where no face looks like them (< threshold−0.08) is ignored.
+- Non-faces: `facelike()` = min_face px, detector score ≥ [match] min_score (0.8; others ≥0.85), box aspect 0.5–1.5.
 - Verdict `noface` (Review: X / 'Not faces'): `correction_faces.junk` holds those embeddings; match drops faces
   with sim ≥ 0.5 to any of them, and others skips them.
 - `excluded.csv` ("nobody we know is in here"): match and others skip those videos. Library and Review set it.
