@@ -2805,7 +2805,15 @@ def cmd_ui(cfg, a):
                 return self.send({"ok": True})
             self.send("not found", "text/plain", 404)
 
-    srv = http.server.ThreadingHTTPServer((a.host, a.port), H)
+    class Server(http.server.ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, request, client_address):
+            # the browser gave up waiting (page reloaded, moved on) before we answered: harmless
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                return
+            log_error(cfg, "ui server", str(client_address))   # anything else: keep it for the report
+    srv = Server((a.host, a.port), H)
     shown = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
     print(f"facefind is open at  http://{shown}:{a.port}   (Ctrl-C to close it)")
     if a.host == "0.0.0.0":
