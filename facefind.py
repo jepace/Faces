@@ -3657,6 +3657,7 @@ input,select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid va
 table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 .faces img{width:72px;height:72px;border-radius:8px;margin:2px;object-fit:cover}.faces img.bad{outline:3px solid var(--warn);opacity:.6}
+.jtab tr.on td{background:#8882}.jtab td{padding:5px 6px;border-top:1px solid #8882}
 .tf .pic{position:absolute;left:2px;top:2px;cursor:pointer;color:#fff8;text-shadow:0 0 3px #000;font-size:15px;line-height:1}.tf .pic:hover,.tf .pic.on{color:#fc3}
 .thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
 a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
@@ -3779,6 +3780,7 @@ const yearSel=(id,key,rows)=>{const ys=[...new Set(rows.map(r=>realDate(r).slice
 const yearOk=(r,y)=>!y||(y==='?'?!realDate(r):realDate(r).startsWith(y));
 const textOk=(r,q)=>{if(!q)return true;const hay=(r.file+' '+(r.title||'')+' '+(r.place||'')+' '+(r.tags||'')+' '+(r.notes||'')).toLowerCase();
  return q.toLowerCase().split(/\s+/).every(w=>hay.includes(w))};   // every word, in the name, folder, title, place, tags or notes   // every word, anywhere in the path
+const HJ={open:'',log:''};
 function ago(t){if(!t)return '';const s=(Date.now()/1000-t);return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<129600?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago'}
 // wire a filter bar: ids -> pref keys; any change redraws from page 1 and is remembered
 function wire(map,draw){for(const [id,key] of Object.entries(map)){const el=$('#'+id);if(!el)continue;
@@ -4439,24 +4441,19 @@ async function refresh(){
  const running=Object.keys(S.jobs).filter(k=>S.jobs[k].running);
  setH($('#hbtns'),Object.entries(JOB).filter(([k])=>!['process','doctor','models','notify','reel'].includes(k)&&(k!=='plex'||S.plex)).map(([k,v])=>
   `<button class="go" ${running.includes(k)?'disabled':''} onclick="run('${k}')">${running.includes(k)?v+' (running…)':v}</button>`).join(''));
- // jobs: everything running, plus the latest finished one; older ones folded away
+ // jobs: one steady table, running first then newest; one log viewer of fixed size below it
  const order=Object.keys(S.jobs).sort((a,b)=>(S.jobs[b].running-S.jobs[a].running)||(S.jobs[b].t-S.jobs[a].t));
- const vis=order.filter((k,i)=>S.jobs[k].running||i===running.length),old=order.filter(k=>!vis.includes(k));
- const box=$('#hjobs');
- for(const el of [...box.children])if(!vis.includes(el.dataset.job))el.remove();
- for(const j of vis){const log=await (await fetch('/api/log/'+j)).text(),r=S.jobs[j].running;
-  let c=box.querySelector(`[data-job="${j}"]`);
-  if(!c){c=document.createElement('div');c.className='card';c.dataset.job=j;
-   c.innerHTML=`<div class="bar2"><b class="jt"></b><span class="js mut"></span><span class="jb"></span></div><p class="jsum" style="margin:8px 0"></p>
-    <details><summary class="mut">Show the full log</summary><pre></pre></details>`;box.appendChild(c)}
-  c.querySelector('.jt').textContent=JOB[j]||j;
-  c.querySelector('.js').textContent=r?'running':'finished '+new Date(S.jobs[j].t*1000).toLocaleTimeString();
-  setH(c.querySelector('.jb'),r?`<button class="go" style="background:var(--warn)" onclick="stopJob('${j}')">Stop</button>`:
-   NEXT[j]?`<button class="go" onclick="show('${NEXT[j][1]}')">Next: ${NEXT[j][0]} →</button>`:'');
-  c.querySelector('.jsum').textContent=jobSummary(j,log,r);
-  const pre=c.querySelector('pre');if(pre.textContent!==log){const atEnd=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-20;pre.textContent=log;if(atEnd)pre.scrollTop=1e9}}
- setH($('#hold'),old.length?`<details class="card"><summary class="mut">Earlier jobs (${old.length})</summary>${old.map(j=>
-  `<p><b>${JOB[j]||j}</b> <span class="mut">${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
+ const now=Date.now()/1000,recent=order.filter(k=>S.jobs[k].running||now-S.jobs[k].t<86400),old=order.filter(k=>!recent.includes(k));
+ const sums={};await Promise.all(recent.map(async j=>{const log=await (await fetch('/api/log/'+j)).text();sums[j]=jobSummary(j,log,S.jobs[j].running);if(j===HJ.open)HJ.log=log}));
+ const when=j=>{const t=S.jobs[j].t,d=new Date(t*1000);return `<span title="${d.toLocaleString()}">${S.jobs[j].running?'running · last news '+ago(t):'finished '+ago(t)}</span>`};
+ setH($('#hjobs'),recent.length?`<div class="card"><b>Activity</b> <span class="mut">(last 24 hours; click a row for its log)</span><table class="jtab" style="width:100%;margin-top:6px">${recent.map(j=>{const r=S.jobs[j].running;
+  return `<tr class="click ${HJ.open===j?'on':''}" onclick="HJ.open=HJ.open==='${j}'?'':'${j}';refresh()"><td style="white-space:nowrap">${r?'<b style="color:var(--acc)">●</b>':'<span class="mut">✓</span>'} <b>${esc(JOB[j]||j)}</b></td>
+   <td class="mut" style="white-space:nowrap">${when(j)}</td><td style="max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(sums[j]||'')}">${esc(sums[j]||'')}</td>
+   <td style="text-align:right;white-space:nowrap" onclick="event.stopPropagation()">${r?`<button class="go" style="background:var(--warn);padding:3px 10px" onclick="stopJob('${j}')">Stop</button>`:NEXT[j]?`<button class="go" style="padding:3px 10px" onclick="show('${NEXT[j][1]}')">Next: ${NEXT[j][0]} →</button>`:''}</td></tr>`}).join('')}</table>
+  ${HJ.open&&recent.includes(HJ.open)?`<div class="bar2" style="margin-top:8px"><b>${esc(JOB[HJ.open]||HJ.open)} log</b><a href="/api/log/${HJ.open}" target="_blank" class="small" style="width:auto">open in a new tab</a></div><pre id="hjlog" style="height:300px;overflow:auto;margin:4px 0 0"></pre>`:''}</div>`:'<div class="card mut">Nothing has run in the last 24 hours.</div>');
+ const pre=$('#hjlog');if(pre&&pre.textContent!==HJ.log){const atEnd=!pre.textContent||pre.scrollTop+pre.clientHeight>=pre.scrollHeight-20;pre.textContent=HJ.log;if(atEnd)pre.scrollTop=1e9}
+ setH($('#hold'),old.length?`<details class="card"><summary class="mut">Older jobs (${old.length})</summary>${old.map(j=>
+  `<p><b>${JOB[j]||j}</b> <span class="mut">finished ${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
  {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video. While one plays, the bar under it says which video
