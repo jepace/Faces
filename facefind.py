@@ -3505,7 +3505,7 @@ async function ignoreGroup(g){const c=$('#og'+g),images=[...c.querySelectorAll('
  if((await post(`/api/others/${g}/ignore`,{images})).ok){c.innerHTML='<span class="mut">Ignored.</span>';c.style.opacity=.5}}
 
 // ---------------------------------------------------------------- People: one person
-async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();
+async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();PC.length=0;
  const [sum,seg,sc,cor]=await Promise.all([csv('summary'),csv('segments'),csv('scores'),csv('corrections')]);
  const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
  const used=p.photos.filter(x=>x.used).length,aside=p.photos.filter(x=>!x.used&&x.crop).length;
@@ -3608,12 +3608,18 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
    `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(p.name)} @ ${r.best_at}')">`}
   <div style="margin:6px 0" title="${esc(r.file)}"><b>${esc(nm)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
   <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(p.name)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
-  <div class="bar2 pcb" style="margin-top:8px"><button class="go" onclick="pvAnswer(this,'${esc(q1(r.file))}','${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
-   <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,'${esc(q1(r.file))}','${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
-async function pvAnswer(btn,file,key,v){const seg=await csv('segments'),p=S.people.find(x=>x.key===key);
- const items=seg.filter(g=>g.file===file&&g.person===p.name).map(g=>({file,t:+g.peak_at||secs(g.start),person:key,verdict:v,box:g.box||''}));
- if(!items.length)return;if(!(await post('/api/correct_many',{items})).ok)return;
- const c=btn.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed (${items.length} appearance${items.length>1?'s':''})</b>`:`<b>✗ Not ${esc(p.name)} — it'll look for who it really is</b>`;
+  <div class="bar2 pcb" style="margin-top:8px"><button class="go" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
+   <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
+// each card keeps the appearances it was drawn with, so its buttons work even after a re-match
+// has changed the results underneath it
+const PC=[];const pcKeep=(r,segs)=>{const k=PC.findIndex(x=>x.r===r);if(k>=0)return k;PC.push({r,segs});return PC.length-1};
+async function pvAnswer(btn,idx,key,v){const {r,segs}=PC[idx],p=S.people.find(x=>x.key===key),bar=btn.closest('.pcb');
+ let items=segs.map(g=>({file:r.file,t:+g.peak_at||secs(g.start),person:key,verdict:v,box:g.box||''}));
+ if(!items.length)items=[{file:r.file,t:secs(r.best_at),person:key,verdict:v,box:''}];   // at least its best moment
+ const was=bar.innerHTML;bar.innerHTML='<span class="mut">saving…</span>';
+ const res=await post('/api/correct_many',{items}).catch(e=>({ok:false,msg:String(e)}));
+ if(!res.ok){bar.innerHTML=was+`<span class="warn small">Couldn't save that (${esc(res.msg||'no answer from Tigger')}). Try again.</span>`;return}
+ const c=btn.closest('.card')||bar.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed (${items.length} appearance${items.length>1?'s':''})</b>`:`<b>✗ Not ${esc(p.name)} — it'll look for who it really is</b>`;
  c.style.opacity=v==='yes'?.75:.5;cache.corrections=undefined;rematchSoon()}
 async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
  if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await getStatus();cache={};loadPerson(key);run('match')}}
