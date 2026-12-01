@@ -4422,10 +4422,10 @@ function step(d){const c=$('#pv').currentTime,a=d>0?PL.apps.find(a=>a.s>c+1.5):[
 function buildFix(){const seen=[];for(const a of PL.apps)if(!seen.includes(a.who))seen.push(a.who);
  const ppl=seen.map(n=>S.people.find(p=>p.name===n)).filter(Boolean);
  $('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b>${esc(p.name)}</b>
-   <button onclick="fix('${p.key}','yes')">✓ That's ${esc(p.name)}</button><button onclick="fix('${p.key}','no')">✗ Not ${esc(p.name)}</button><span class="pst mut2"></span></div>`).join('')}
+   <button onclick="fix('${p.key}','yes')">✓ That's ${esc(p.name)}</button><button onclick="fix('${p.key}','no')" title="this appearance (the stretch around now)">✗ Not ${esc(p.name)} here</button><button onclick="fix('${p.key}','no',true)" title="every guess of ${esc(p.name)} in this video">✗ Not anywhere in this video</button><span class="pst mut2"></span></div>`).join('')}
   <div class="prow"><span class="dot" style="visibility:hidden"></span><b>Someone missed?</b>
    <button onclick="facesHere()">Name the faces here…</button><span class="mut2">pause first; shows every face at this moment</span></div></div>
-  <div id="pfaces"></div><datalist id="plnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>  <p class="mut2" style="margin:4px 0 0">Pause on the face, then click. ✓/✗ apply to the moment shown on the video.</p>`;fixbar()}
+  <div id="pfaces"></div><datalist id="plnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>  <p class="mut2" style="margin:4px 0 0">Pause on the face, then click. ✓ applies to the moment shown; “✗ here” to that whole appearance.</p>`;fixbar()}
 function fixbar(){const c=$('#pv').currentTime||0;
  for(const r of document.querySelectorAll('#pfix .prow[data-k]')){const p=S.people.find(x=>x.key===r.dataset.k);
   r.classList.toggle('now',!!p&&PL.apps.some(a=>a.who===p.name&&c>=a.s-1&&c<=a.e+1))}}
@@ -4447,14 +4447,17 @@ async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`
  S=await getStatus();refreshNames();const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('');
  el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(r.name)}</b>`;
  const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}
-async function fix(key,verdict){const v=$('#pv'),t=v.currentTime;v.pause();
- if(v.readyState<2){$('#pmsg').textContent='One moment: the video is still loading.';return}const p=S.people.find(x=>x.key===key);
- const j=await post('/api/correct',{file:PL.file,t,person:key,verdict});if(!j.ok)return;
- if(verdict==='no'){   // take it off the list right away; the re-match makes it permanent
-  PL.apps=PL.apps.filter(a=>!(a.who===p.name&&t>=a.s-1&&t<=a.e+1));
-  appChips();fixbar()}
+async function fix(key,verdict,whole){const v=$('#pv'),t=v.currentTime;v.pause();
+ if(v.readyState<2&&!whole){$('#pmsg').textContent='One moment: the video is still loading.';return}const p=S.people.find(x=>x.key===key);
+ // ✗ covers the appearance, not one frame: a few moments spread across it (or across all of them)
+ const hit=a=>a.who===p.name&&(whole||(t>=a.s-1&&t<=a.e+1));
+ const ts=[t];if(verdict==='no')for(const a of PL.apps.filter(hit)){const n=Math.min(5,1+Math.floor((a.e-a.s)/(S.interval||2)));
+  for(let i=0;i<n;i++)ts.push(+(a.s+(a.e-a.s)*(n>1?i/(n-1):0)).toFixed(1))}
+ const items=[...new Set(ts)].map(x=>({file:PL.file,t:x,person:key,verdict,box:''}));
+ const j=await post('/api/correct_many',{items});if(!j.ok)return;
+ if(verdict==='no'){PL.apps=PL.apps.filter(a=>!hit(a));appChips();fixbar()}
  const row=document.querySelector(`#pfix .prow[data-k="${key}"] .pst`);
- const msg=`${verdict==='yes'?'✓':'✗'} saved at ${hms(t)} — updating everywhere in a moment`;
+ const msg=`${verdict==='yes'?'✓ saved at '+hms(t):whole?'✗ not in this video':'✗ not here (around '+hms(t)+')'} — updating everywhere in a moment`;
  if(row)row.textContent=msg;else $('#pmsg').textContent=`${msg} (${p.name})`;
  rematchSoon()}
 function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none';$('#pmsg').innerHTML='';

@@ -43,6 +43,8 @@ as a way to find footage of Rory's late father.
 - Player 'Name the faces here': `faces_in_frame` grabs the exact frame, enlarges it, and detects at 0.45; each face is
   saved as crop + .npy in out/crops/live/, and /api/name_face copies both into refs/<person>/ (from_player_*).
 - `--rescan` (scan/process with --only) deletes those videos' .npz first; Library has a Re-scan button.
+- Player ✗ has two forms: "✗ Not X here" = up to 5 moments spread over the appearance around now; "✗ Not anywhere in this
+  video" = the same for each of their appearances in it (both via /api/correct_many).
 - Corrections: player ✓/✗ → `out/corrections.csv` (file, seconds, person, verdict, box). `box` is set when the user
   picked an exact face (player 'Name the faces here' via /api/faces_at); then that face is used, not a guess. In `match`,
   `correction_faces` resolves each to the nearest face embedding: ✓ is added to refs, and ✗ vetoes faces
