@@ -2382,19 +2382,56 @@ def cmd_ui(cfg, a):
             except (OSError, AttributeError):
                 os.kill(pid, signal.SIGTERM)
 
+    # Walking every videos folder (an iPhone dump is tens of thousands of files) is slow, so the list
+    # is remembered and refreshed in the background; results are found with one walk of out/.
+    import threading
+    vcache = {"names": None, "t": 0.0, "busy": False}
+
+    def refresh_videos():
+        try:
+            vcache["names"] = [rel(cfg, v) for v in list_videos(cfg, everything=True)] if videos_ok(cfg) else []
+            vcache["t"] = time.time()
+        except Exception:
+            log_error(cfg, "listing videos")
+        finally:
+            vcache["busy"] = False
+
+    def video_names():
+        stale = time.time() - vcache["t"] > 120
+        if vcache["names"] is None:          # first time: we have to wait for it
+            refresh_videos()
+        elif stale and not vcache["busy"]:
+            vcache["busy"] = True
+            threading.Thread(target=refresh_videos, daemon=True).start()
+        return vcache["names"] or []
+
+    def results(base, *suffixes):
+        """{video name: (suffix, mtime)} for result files under base, in one walk."""
+        out = {}
+        if base.exists():
+            for root, _, fs in os.walk(base):
+                for f in fs:
+                    for suf in suffixes:
+                        if f.endswith(suf):
+                            full = os.path.join(root, f)
+                            name = os.path.relpath(full, base).replace(os.sep, "/")[:-len(suf)]
+                            out.setdefault(name, {})[suf] = full
+        return out
+
     def library():
         st, skipped = {}, excluded(cfg)
-        for v in list_videos(cfg, everything=True) if videos_ok(cfg) else []:
-            r = rel(cfg, v)
-            fz, tz = cfg.faces_dir / (r + ".npz"), cfg.subs_dir / (r + ".srt")
-            e1, e2 = Path(str(fz) + ".err"), cfg.subs_dir / (r + ".err")
+        fr = results(cfg.faces_dir, ".npz", ".npz.err", ".npz.lock")
+        tr = results(cfg.subs_dir, ".srt", ".err", ".srt.lock")
+        for r in video_names():
+            f, t = fr.get(r, {}), tr.get(r, {})
+            se, te = f.get(".npz.err"), t.get(".err")
             st[r] = dict(
-                s=1 if fz.exists() else -1 if e1.exists() else 2 if Path(str(fz) + ".lock").exists() else 0,
-                m=int(fz.stat().st_mtime) if fz.exists() else 0,   # when it was processed
+                s=1 if ".npz" in f else -1 if se else 2 if ".npz.lock" in f else 0,
+                m=int(os.path.getmtime(f[".npz"])) if ".npz" in f else 0,   # when it was processed
                 x=1 if r in skipped else 0,
-                t=1 if tz.exists() else -1 if e2.exists() else 2 if Path(str(tz) + ".lock").exists() else 0,
-                se=e1.read_text(errors="replace")[-200:] if e1.exists() else "",
-                te=e2.read_text(errors="replace")[-200:] if e2.exists() else "")
+                t=1 if ".srt" in t else -1 if te else 2 if ".srt.lock" in t else 0,
+                se=Path(se).read_text(errors="replace")[-200:] if se and ".npz" not in f else "",
+                te=Path(te).read_text(errors="replace")[-200:] if te and ".srt" not in t else "")
         return st
 
     def reload():   # the page can edit the config; pick up changes (ours or by hand)
@@ -2402,11 +2439,14 @@ def cmd_ui(cfg, a):
         m = cfg.path.stat().st_mtime
         if m != cfg_mtime[0]:
             cfg, cfg_mtime[0] = Cfg(cfg.path), m
+            vcache["names"] = None
 
     def status():
         reload()
-        vids = list_videos(cfg) if videos_ok(cfg) else []
-        rs = [rel(cfg, v) for v in vids]
+        rs = video_names()
+        vids = rs
+        fr = results(cfg.faces_dir, ".npz", ".npz.err")
+        tr = results(cfg.subs_dir, ".srt", ".err")
         people = []
         for k, p in cfg.people.items():
             chk = cfg.out / "refs_check" / k
@@ -2422,10 +2462,10 @@ def cmd_ui(cfg, a):
                                faces=sorted(f.name for f in chk.glob("*.jpg")) if chk.is_dir() else []))
         return dict(
             videos=len(vids), videos_dir=" + ".join(str(r) for _, r in cfg.roots), host=HOST,
-            scanned=sum((cfg.faces_dir / (r + ".npz")).exists() for r in rs),
-            scan_err=sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs),
-            transcribed=sum((cfg.subs_dir / (r + ".srt")).exists() for r in rs),
-            tr_err=sum((cfg.subs_dir / (r + ".err")).exists() for r in rs),
+            scanned=sum(".npz" in fr.get(r, {}) for r in rs),
+            scan_err=sum(".npz.err" in fr.get(r, {}) and ".npz" not in fr.get(r, {}) for r in rs),
+            transcribed=sum(".srt" in tr.get(r, {}) for r in rs),
+            tr_err=sum(".err" in tr.get(r, {}) and ".srt" not in tr.get(r, {}) for r in rs),
             interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(),
             setup=setup_problems(cfg), config=str(cfg.path), plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
@@ -2927,7 +2967,17 @@ function vcard(r,segs){const th=thumbOf(r),d=dateOf(r);
  ${segs?`<div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=12?'hidden':''} onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>12?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-12} more</span>`:''}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
 // people always listed by name (not the order they were added), wherever names appear
 const byPerson=(a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true});
-async function getStatus(){const st=await (await fetch('/api/status')).json();st.people.sort(byPerson);return st}
+// never a blank page: say what we're waiting for, and say plainly when Tigger doesn't answer
+function banner(html){let b=$('#banner');if(!b){b=document.createElement('div');b.id='banner';b.className='card';b.style.cssText='border-color:var(--warn);margin:12px 20px';document.querySelector('nav').after(b)}
+ b.hidden=!html;b.innerHTML=html||''}
+async function getStatus(){const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),60000);
+ const slow=setTimeout(()=>{if(!S.people)banner('Connecting to Tigger… (the first look through all your video folders can take a minute)')},1500);
+ try{const r=await fetch('/api/status',{signal:ctl.signal});if(!r.ok)throw new Error('Tigger answered '+r.status+': '+(await r.text()).slice(0,200));
+  const st=await r.json();st.people.sort(byPerson);banner('');return st}
+ catch(e){banner(`<b>Tigger isn't answering properly.</b> ${esc(e.name==='AbortError'?'It took over a minute to reply.':e.message)}
+   <br><span class="mut">Is facefind still running on Tigger (python3.12 facefind.py ui)? Its window may show an error.</span>
+   <button class="go" onclick="location.reload()">Retry</button>`);clog({error:'status: '+e.message});throw e}
+ finally{clearTimeout(tm);clearTimeout(slow)}}
 // ---- sorting and filtering, the same everywhere; choices are remembered in this browser
 const pref=(k,d)=>{try{return localStorage.getItem('ff.'+k)??d}catch(e){return d}};
 const setPref=(k,v)=>{try{localStorage.setItem('ff.'+k,v)}catch(e){}};
@@ -3519,7 +3569,8 @@ new MutationObserver(()=>document.querySelectorAll('pre:not([tabindex])').forEac
 const busyReading=()=>{const s=getSelection();return (s&&!s.isCollapsed&&$('#home').contains(s.anchorNode))||(document.activeElement&&document.activeElement.tagName==='PRE')};
 // ---- anything that goes wrong in the page is sent to errors.log, for problem reports
 const clog=o=>{try{navigator.sendBeacon?navigator.sendBeacon('/api/clientlog',JSON.stringify({...o,page:location.hash})):0}catch(e){}};
-window.addEventListener('error',e=>clog({error:String(e.message),at:`${e.filename}:${e.lineno}:${e.colno}`,stack:e.error&&e.error.stack}));
+window.addEventListener('error',e=>{clog({error:String(e.message),at:`${e.filename}:${e.lineno}:${e.colno}`,stack:e.error&&e.error.stack});
+ banner(`<b>Something on this page went wrong:</b> ${esc(String(e.message))}. It's been logged. <button class="go" onclick="location.reload()">Reload</button>`)});
 window.addEventListener('unhandledrejection',e=>clog({error:'promise: '+String(e.reason&&e.reason.message||e.reason),stack:e.reason&&e.reason.stack}));
 async function makeReport(btn){btn.disabled=true;btn.textContent='Writing…';const j=await post('/api/report');btn.disabled=false;btn.textContent='Make a problem report';
  if(j.ok){const a=document.createElement('a');a.href='/out/'+enc(j.file);a.download=j.file;document.body.appendChild(a);a.click();a.remove()}
@@ -3568,9 +3619,10 @@ async function loadSearch(){const rows=await csv('index');
 $('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch()}};
 $('#sm').onchange=loadSearch;$('#ss').value=pref('s.sort','name');$('#ss').onchange=()=>{setPref('s.sort',$('#ss').value);loadSearch()};
 $('#sq').oninput=loadSearch;
-const ready=refresh();setInterval(()=>{if(!busyReading())refresh()},5000);
+const ready=refresh();let refreshing=false;   // one status check at a time; never pile them up on a slow Tigger
+setInterval(()=>{if(refreshing||busyReading())return;refreshing=true;refresh().catch(()=>{}).finally(()=>{refreshing=false})},5000);
 window.onhashchange=()=>show(location.hash.slice(1)||'home');
-ready.then(()=>show(location.hash.slice(1)||'home'));
+ready.then(()=>show(location.hash.slice(1)||'home')).catch(()=>{});
 </script></body></html>"""
 
 # ======================================================================= problem report
