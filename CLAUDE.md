@@ -102,6 +102,13 @@ as a way to find footage of Rory's late father.
   (`more_videos`, cfg.roots) are named `<basename>/...`; always go name→file with `vpath()`/`inside_video()` and
   file→name with `rel()`. `list_videos` skips Live Photo companion clips (a still with the same stem beside it).
 
+## Duplicates
+- `find_dupes` (start of match): identical files by `file_fingerprint` (size + 3×256 KB samples; cached in
+  fingerprints.csv); same footage by faces moment-by-moment (`same_footage`, both directions, durations within 1%).
+  Keeps the main-folder or bigger copy, or the one you chose (dup_choices.csv: use / notdup); writes duplicates.csv.
+  match and others skip the other copies; scan never scans an identical copy; a chosen copy that wasn't scanned
+  gets its identical twin's .npz.
+
 ## Scale (thousands of videos, millions of faces): heavy work up front, never per click
 - `FaceDB` (out/facedb/: meta.json + memory-mapped emb/t/box/score .bin): every scanned face in flat arrays.
   `FaceDB.sync(cfg)` folds new/changed .npz in (append; re-scans supersede; deleted ones drop; compaction to a

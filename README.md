@@ -67,6 +67,12 @@ Settings → **Also look in these folders**, one per line (or `more_videos = ["/
 - Their videos show up as `<folder name>/…` (e.g. `iPhone/2019/IMG_0042.MOV`). The main folder's videos keep their
   names, so adding a folder never redoes anything.
 - For reference photos, a few hand-picked shots per person from that dump still work best (People → drop them in).
+- **Duplicates across folders are found and used once.** Identical files (by a file fingerprint) are never scanned
+  twice; the same footage saved differently (re-encoded, resized) is recognised by its faces, moment by moment.
+  One copy is used: the main folder's, or the bigger file. The others are skipped for matching, Review and
+  Faces to name. Nothing is deleted. Library → **Duplicates** lists them, with **use this copy instead** and
+  **not the same video**. `duplicates.csv` has the full list.
+- **Folders aren't mixed unless you want them to be:** Videos and Library have an **All folders / each folder** filter.
 
 ## The web page
 ```sh

@@ -582,6 +582,22 @@ def cmd_scan(cfg, a):
         if d.exists() or (err.exists() and not a.retry_errors and not cfg.only):
             continue   # (picked by name with --only: a past failure is retried)
         todo.append((v, d))
+    if todo:   # an identical copy of a video that's scanned (or about to be) is skipped, not scanned twice
+        names = [rel(cfg, v) for v in vids]
+        fps = fingerprints(cfg, names)
+        done_fp = {fps[n] for n in names if n in fps and (cfg.faces_dir / (n + ".npz")).exists()}
+        keep, n_same = [], 0
+        for v, d in todo:
+            fp = fps.get(rel(cfg, v))
+            if fp and fp in done_fp:
+                n_same += 1
+                continue
+            if fp:
+                done_fp.add(fp)
+            keep.append((v, d))
+        if n_same:
+            print(f"  {n_same} video{'s are' if n_same > 1 else ' is'} an identical copy of one already scanned: skipped")
+        todo = keep
     if a.limit:
         todo = todo[:a.limit]
     if todo:
@@ -911,6 +927,149 @@ def no_refs_exit():
 
 
 CORR_HEADER = ["file", "seconds", "time", "person", "verdict", "added", "box"]
+
+
+# ======================================================================= duplicates
+# The same video can be in two places (an iPhone dump and the main library). Identical files are found
+# by a fingerprint (size + three 256 KB samples; cheap even over the network, remembered in
+# fingerprints.csv); the same footage saved differently (re-encoded, resized) by its faces: same length,
+# the same faces in the same places. One copy is used, the others are skipped. Nothing is deleted.
+
+
+def file_fingerprint(path, size):
+    import hashlib
+    h = hashlib.sha1(str(size).encode())
+    with open(path, "rb") as fh:
+        for pos in (0, max(0, size // 2 - 131072), max(0, size - 262144)):
+            fh.seek(pos)
+            h.update(fh.read(262144))
+    return h.hexdigest()[:20]
+
+
+def fingerprints(cfg, names):
+    """{video: fingerprint}, reading only files that are new or changed since last time."""
+    f = cfg.out / "fingerprints.csv"
+    old = {}
+    if f.exists():
+        old = {r["file"]: r for r in csv.DictReader(open(f, encoding="utf-8"))}
+    out, rows, changed = {}, [], False
+    for r in names:
+        try:
+            st = vpath(cfg, r).stat()
+        except OSError:
+            continue
+        o = old.get(r)
+        if o and o["size"] == str(st.st_size) and o["mtime"] == str(int(st.st_mtime)):
+            fp = o["fp"]
+        else:
+            try:
+                fp = file_fingerprint(vpath(cfg, r), st.st_size)
+            except OSError:
+                continue
+            changed = True
+        out[r] = fp
+        rows.append([r, st.st_size, int(st.st_mtime), fp])
+    if changed or len(rows) != len(old):
+        write_csv(f, ["file", "size", "mtime", "fp"], rows)
+    return out
+
+
+def dup_choices(cfg):
+    """Your calls: {file: 'use'} for a copy you picked, and pairs you said aren't duplicates."""
+    f = cfg.out / "dup_choices.csv"
+    use, notdup = set(), set()
+    if f.exists():
+        for r in csv.DictReader(open(f, encoding="utf-8")):
+            if r["choice"] == "use":
+                use.add(r["a"])
+            elif r["choice"] == "notdup":
+                notdup.add(frozenset((r["a"], r["b"])))
+    return use, notdup
+
+
+def find_dupes(cfg, quiet=False):
+    """Work out duplicates.csv; returns {skipped copy: copy that's used}."""
+    names = [rel(cfg, v) for v in list_videos(cfg, everything=True)]
+    fps = fingerprints(cfg, names)
+    use, notdup = dup_choices(cfg)
+    sizes = {r: vpath(cfg, r).stat().st_size for r in fps}
+    groups = {}
+    for r, fp in fps.items():
+        groups.setdefault(fp, []).append(r)
+    pairs = [(g, "identical file") for g in groups.values() if len(g) > 1]
+    # same footage, different file: same length, and moment by moment the same faces
+    db = FaceDB(cfg)
+    vids = sorted((v["duration"], r) for r, v in db.meta["videos"].items() if v["n"] >= 4 and r in fps)
+
+    def faces(r):
+        d = db.get(r)
+        e = d["emb"].astype(np.float32)
+        return d["t"], e / (np.linalg.norm(e, axis=1, keepdims=True) + 1e-9), float(d["interval"])
+
+    def same_footage(a, b):
+        ta, ea, ia = faces(a)
+        tb, eb, _ = faces(b)
+        hits = []
+        for k in range(len(ta)):   # each face in a: the best match among b's faces at the same moment
+            near = np.abs(tb - ta[k]) <= ia * 0.6
+            hits.append(float((eb[near] @ ea[k]).max()) if near.any() else 0.0)
+        hits = np.array(hits)
+        return (hits >= 0.6).mean() >= 0.8 and float(np.median(hits)) >= 0.75
+    for i in range(len(vids)):
+        for j in range(i + 1, len(vids)):
+            if vids[j][0] - vids[i][0] > max(1.5, vids[i][0] * 0.01):
+                break
+            a, b = vids[i][1], vids[j][1]
+            if fps.get(a) != fps.get(b) and frozenset((a, b)) not in notdup and same_footage(a, b) and same_footage(b, a):
+                pairs.append(([a, b], "same footage"))
+    # merge into groups (a copy of a copy is one group), then pick the copy to use
+    parent, how = {}, {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            x = parent[x]
+        return x
+    for g, kind in pairs:
+        for x in g[1:]:
+            if frozenset((g[0], x)) in notdup:
+                continue
+            parent[find(x)] = find(g[0])
+            how[x] = kind
+            how.setdefault(g[0], kind)
+    clusters = {}
+    for x in list(parent):
+        clusters.setdefault(find(x), set()).add(x)
+    skip, rows = {}, []
+    for members in clusters.values():
+        members = sorted(members)
+        if len(members) < 2:
+            continue
+        chosen = [m for m in members if m in use]
+        main = [m for m in members if "/" not in m or not any(m.startswith(l + "/") for l, _ in cfg.roots[1:])]
+        keep = chosen[0] if chosen else max(members, key=lambda m: (m in main, sizes.get(m, 0), -len(m)))
+        kf = cfg.faces_dir / (keep + ".npz")
+        if not kf.exists():   # the copy to use was never scanned (an identical twin was): same file, same faces
+            twin = next((m for m in members if fps.get(m) == fps.get(keep) and (cfg.faces_dir / (m + ".npz")).exists()), None)
+            if twin:
+                kf.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(cfg.faces_dir / (twin + ".npz"), kf.with_name(kf.name + ".part"))
+                os.replace(kf.with_name(kf.name + ".part"), kf)
+        for m in members:
+            if m != keep:
+                skip[m] = keep
+                rows.append([m, keep, how.get(m, ""), sizes.get(m, 0), sizes.get(keep, 0)])
+    write_csv(cfg.out / "duplicates.csv", ["skipped", "same_as", "how", "skipped_size", "used_size"], sorted(rows))
+    if rows and not quiet:
+        print(f"  {len(rows)} duplicate video{'s' if len(rows) > 1 else ''} (another copy is used instead; see duplicates.csv)")
+    return skip
+
+
+def dupes(cfg):
+    """{skipped copy: copy that's used}, from duplicates.csv (find_dupes writes it)."""
+    f = cfg.out / "duplicates.csv"
+    if not f.exists():
+        return {}
+    return {r["skipped"]: r["same_as"] for r in csv.DictReader(open(f, encoding="utf-8"))}
 
 
 def excluded(cfg):
@@ -1339,12 +1498,15 @@ def cmd_match(cfg, a):
     owner = np.concatenate([[i] * len(refs[k]) for i, k in enumerate(keys)])
     vids = {rel(cfg, v): v for v in list_videos(cfg, everything=True)}   # match is always whole-library
     hits_rows, seg_rows, sum_rows, matrix, near_rows, seg_emb = [], [], [], [], [], []
+    second = set(find_dupes(cfg))   # first: it may give the copy you chose its twin's scan
     db = FaceDB.sync(cfg)
     scanned = sorted(db.names())
     dates = update_dates(cfg, sorted(set(vids) | set(scanned)))
-    skip = excluded(cfg)
+    nobody = excluded(cfg)   # 'nobody we know' videos; `second` = duplicate copies
+    skip = nobody | second
     born = np.array([cfg.people[k]["born"] or 0 for k in keys])
-    print(f"\nMatching {len(scanned)} scanned videos" + (f" ({len(skip)} marked 'nobody we know')" if skip else "") + "...")
+    print(f"\nMatching {len(scanned)} scanned videos" + (f" ({len(nobody)} marked 'nobody we know')" if nobody else "")
+          + (f" ({len(second)} duplicates skipped)" if second else "") + "...")
     for i, r in enumerate(scanned, 1):
         if r in skip:
             continue
@@ -1555,7 +1717,7 @@ def cmd_others(cfg, a):
     per_video, min_px = (2000 if few else max(30, 20000 // max(n_scanned, 1))), max(cfg.min_face, 48)
     min_faces = 2 if cfg.only else 3 if few else 4
     F, META = [], []
-    skip = excluded(cfg)
+    skip = excluded(cfg) | set(dupes(cfg))
     scanned = [r for r in sorted(db.names()) if wanted(cfg, r) and r not in skip]
     print(f"\nCollecting unmatched faces from {len(scanned)} video{'s' if len(scanned) != 1 else ''}...")
     min_v = a.min_videos if a.min_videos is not None else (1 if few else 3)
@@ -2744,7 +2906,7 @@ def cmd_ui(cfg, a):
         return out
 
     def library():
-        st, skipped = {}, excluded(cfg)
+        st, skipped, dup = {}, excluded(cfg), dupes(cfg)
         fr = results(cfg.faces_dir, ".npz", ".npz.err", ".npz.lock")
         tr = results(cfg.subs_dir, ".srt", ".err", ".srt.lock")
         for r in video_names():
@@ -2754,6 +2916,7 @@ def cmd_ui(cfg, a):
                 s=1 if ".npz" in f else -1 if se else 2 if ".npz.lock" in f else 0,
                 m=int(os.path.getmtime(f[".npz"])) if ".npz" in f else 0,   # when it was processed
                 x=1 if r in skipped else 0,
+                d=dup.get(r, ""),   # a duplicate: the copy that's used instead
                 t=1 if ".srt" in t else -1 if te else 2 if ".srt.lock" in t else 0,
                 se=Path(se).read_text(errors="replace")[-200:] if se and ".npz" not in f else "",
                 te=Path(te).read_text(errors="replace")[-200:] if te and ".srt" not in t else "")
@@ -2808,7 +2971,8 @@ def cmd_ui(cfg, a):
             tr_err=sum(".err" in tr.get(r, {}) and ".srt" not in tr.get(r, {}) for r in rs),
             interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(),
             pending=pending_answers(),
-            setup=setup_problems(cfg), config=str(cfg.path), plex=bool(cfg.plex.get("token")),
+            setup=setup_problems(cfg), config=str(cfg.path),
+            roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
             jobs={n: {"running": alive(n), "t": (logs / f"{n}.log").stat().st_mtime} for n in job_names()})
 
@@ -3098,6 +3262,18 @@ def cmd_ui(cfg, a):
                     if it["person"] in cfg.people and it["verdict"] in ("yes", "no", "noface"):
                         add_correction(cfg, it["file"], float(it["t"]), it["person"], it["verdict"], it.get("box", ""))
                 return self.send({"ok": True, "n": len(j["items"])})
+            if path == "/api/dupe":   # use this copy instead / these aren't duplicates
+                j = json.loads(self.body())
+                for x in (j["a"], j.get("b") or j["a"]):
+                    inside_video(cfg, x)
+                f = cfg.out / "dup_choices.csv"
+                rows = list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
+                rows = [r for r in rows if not ({r["a"], r["b"]} == {j["a"], j.get("b", "")})
+                        and not (j["choice"] == "use" and r["choice"] == "use" and r["a"] in (j["a"], j.get("b")))]
+                rows.append(dict(a=j["a"], b=j.get("b", ""), choice=j["choice"]))
+                write_csv(f, ["a", "b", "choice"], [[r["a"], r["b"], r["choice"]] for r in rows])
+                find_dupes(cfg, quiet=True)
+                return self.send({"ok": True})
             if path == "/api/exclude":   # "nobody we know is in here"
                 j = json.loads(self.body())
                 for f in j["files"]:
@@ -3790,7 +3966,8 @@ async function loadLibrary(){
  $('#library').innerHTML=`<div class="card"><p style="margin-top:0">Everything under <b>${esc(S.videos_dir)}</b>. Tick videos or folders, then pick what to do.
   Nothing here changes your videos; it only reads them.</p>
   <div class="bar2"><input id="lq" placeholder="filter by name" value="${esc(LIB.q)}"><select id="ls">
-  <option value="all">All videos</option><option value="todo">Not processed yet</option><option value="fail">Couldn't be read</option><option value="done">Processed</option><option value="notr">Not transcribed</option></select>
+  <option value="all">All videos</option><option value="todo">Not processed yet</option><option value="fail">Couldn't be read</option><option value="done">Processed</option><option value="notr">Not transcribed</option><option value="dup">Duplicates</option></select>
+  ${S.roots.length>1?`<select id="lf"><option value="*">All folders</option>${S.roots.map(r=>`<option value="${esc(r.label)}">${esc(r.name)}</option>`).join('')}</select>`:''}
   <select id="lv"><option value="tree">As folders</option><option value="recent">Recently processed first</option><option value="newest">Newest first (date filmed)</option><option value="oldest">Oldest first (date filmed)</option><option value="name">All, A–Z</option></select>
   ${whenSel('lw','l.when')}
   <span id="lc" class="mut"></span></div></div>
@@ -3798,10 +3975,14 @@ async function loadLibrary(){
   <div class="card actions" id="lact"></div>`;
  $('#ls').value=LIB.show;$('#lv').value=pref('l.view','tree');
  $('#lq').oninput=e=>{LIB.q=e.target.value.toLowerCase();drawLib()};$('#ls').onchange=e=>{LIB.show=e.target.value;drawLib()};
- $('#lv').onchange=e=>{setPref('l.view',e.target.value);drawLib()};$('#lw').onchange=e=>{setPref('l.when',e.target.value);drawLib()};
+ $('#lv').onchange=e=>{setPref('l.view',e.target.value);drawLib()};
+ if($('#lf')){$('#lf').value=pref('l.folder','*');$('#lf').onchange=e=>{setPref('l.folder',e.target.value);drawLib()}}$('#lw').onchange=e=>{setPref('l.when',e.target.value);drawLib()};
  cache.lib=st;
  drawLib()}
-const libOk=(r,x)=>textOk({file:r},LIB.q)&&whenOk(r,pref('l.when','any'))&&({all:1,todo:x.s===0,fail:x.s===-1||x.t===-1,done:x.s===1,notr:x.t!==1}[LIB.show]);
+// which videos folder a video is in ('' = the main one)
+const rootOf=f=>((S.roots||[]).find(r=>r.label&&f.startsWith(r.label+'/'))||{label:''}).label;
+const folderOk=(f,want)=>!want||want==='*'||rootOf(f)===want;
+const libOk=(r,x)=>textOk({file:r},LIB.q)&&whenOk(r,pref('l.when','any'))&&folderOk(r,pref('l.folder','*'))&&({all:1,todo:x.s===0,fail:x.s===-1||x.t===-1,done:x.s===1,notr:x.t!==1,dup:!!x.d}[LIB.show]);
 const PILL={1:['✓','ok'],0:['–','no'],'-1':['✗','bad'],2:['…','busy']};
 function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r])).sort();
  // build a folder tree
@@ -3832,6 +4013,9 @@ function libRow(r,depth,full){const x=LIB.st[r],d=LIB.dates[r],nm=full?r:r.split
     <span class="pill ${PILL[x.t][1]}" title="transcript">words ${PILL[x.t][0]}</span>
     <span class="click mut" title="click to fix the date" onclick="editDate('${esc(q1(r))}')">${d&&d.source!=='file time'?esc(d.date):'date?'}${d&&d.source==='you'?' ✎':''}</span>
     ${x.x?`<span class="pill no" title="marked 'nobody we know is in here'">skipped</span>`:''}
+    ${x.d?`<span class="pill no" title="the other copy is used for faces">duplicate of <a href="javascript:void 0" onclick="play('${esc(q1(x.d))}',0,'${esc(q1(x.d))}')">${esc(x.d)}</a></span>
+     <a href="javascript:void 0" class="small" style="width:auto" onclick="dupCall('${esc(q1(r))}','${esc(q1(x.d))}','use')">use this copy instead</a>
+     <a href="javascript:void 0" class="small" style="width:auto" onclick="dupCall('${esc(q1(r))}','${esc(q1(x.d))}','notdup')">not the same video</a>`:''}
     ${x.m?`<span class="mut small" style="width:auto">processed ${ago(x.m)}</span>`:''}
     ${x.se?`<div class="warn small" style="padding-left:24px">${esc(x.se.trim().split('\n').pop())}</div>`:''}</div>`}
 function tog(p){LIB.open.has(p)?LIB.open.delete(p):LIB.open.add(p);drawLib()}
@@ -3846,6 +4030,7 @@ function drawAct(){const n=LIB.sel.size,a=$('#lact'),all=Object.values(LIB.st),
   <button class="go" style="background:var(--mut)" title="A yearbook, a school play… don't look for people in these" onclick="libExclude(true)">Nobody we know in these</button>
   ${[...LIB.sel].some(p=>Object.keys(LIB.st).some(r=>(r===p||r.startsWith(p))&&LIB.st[r].x))?`<button class="go" style="background:var(--mut)" onclick="libExclude(false)">Look in these again</button>`:''}
   <button class="go" style="background:var(--mut)" onclick="LIB.sel.clear();drawLib()">Clear</button>`}
+async function dupCall(a,b,choice){if((await post('/api/dupe',{a,b,choice})).ok){cache.lib=undefined;rematchSoon();loadLibrary()}}
 async function libExclude(on){const files=Object.keys(LIB.st).filter(r=>[...LIB.sel].some(p=>r===p||r.startsWith(p)));
  if(!files.length)return;if(on&&!confirm(`Stop looking for people in ${files.length} video${files.length>1?'s':''}?`))return;
  if((await post('/api/exclude',{files,on})).ok){LIB.sel.clear();rematchSoon();cache.lib=undefined;loadLibrary()}}
@@ -4045,18 +4230,19 @@ async function refresh(){
 }
 async function loadVideos(){const [sum,lib,dates]=await Promise.all([csv('summary'),libData(),csv('dates')]);
  const D=Object.fromEntries(dates.map(d=>[d.file,d])),by={};for(const r of sum)(by[r.file]??=[]).push(r);
- const all=Object.keys(lib).filter(f=>lib[f].s===1).map(f=>{const ps=(by[f]||[]).sort((a,b)=>b.seconds_on_screen-a.seconds_on_screen),d=D[f]||{};
+ const all=Object.keys(lib).filter(f=>lib[f].s===1&&!lib[f].d).map(f=>{const ps=(by[f]||[]).sort((a,b)=>b.seconds_on_screen-a.seconds_on_screen),d=D[f]||{};
   return {file:f,people:ps,seconds_on_screen:ps.reduce((a,r)=>a+ +r.seconds_on_screen,0),date:d.date||'',date_from:d.source||'',thumbnail:ps[0]&&ps[0].thumbnail,best_at:ps[0]&&ps[0].best_at}});
  $('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
+  ${S.roots.length>1?`<select id="vf"><option value="*">All folders</option>${S.roots.map(r=>`<option value="${esc(r.label)}" ${pref('v.folder','*')===r.label?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`:''}
   ${yearSel('vy','v.year',all)}${whenSel('vw','v.when')}${sortSel('vs','v.sort','recent',['unsure'])}<input id="vq" placeholder="search names and folders">
   <span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
  $('#vp').value=pref('v.who','');
  const draw=page=>{const p=$('#vp').value,per=24;
-  const f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:r.people.some(x=>x.person===p)))&&yearOk(r,$('#vy').value)&&whenOk(r.file,$('#vw').value)&&textOk(r,$('#vq').value)),$('#vs').value);
+  const f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$('#vf').value:'*')&&yearOk(r,$('#vy').value)&&whenOk(r.file,$('#vw').value)&&textOk(r,$('#vq').value)),$('#vs').value);
   $('#vn').textContent=`${f.length} of ${all.length} processed videos`;
   $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(vidCard).join('')||'<p class="mut">Nothing matches. Loosen a filter, or process some videos in Library.</p>';
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
- wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q'},draw);draw(1)}
+ wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q',vf:'v.folder'},draw);draw(1)}
 function vidCard(r){const th=thumbOf(r),d=realDate(r),f=esc(q1(r.file)),parts=r.file.split('/'),name=parts.pop();
  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${f}',${secs(r.best_at)},'${f}')">`:
   `<div class="thumb noimg" style="aspect-ratio:4/3;cursor:pointer" onclick="play('${f}',0,'${f}')">▶ play</div>`}
