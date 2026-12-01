@@ -3995,25 +3995,41 @@ async function pvAnswer(btn,idx,key,v){const {r,segs}=PC[idx],p=S.people.find(x=
  const c=btn.closest('.card')||bar.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed (${items.length} appearance${items.length>1?'s':''})</b>`:`<b>✗ Not ${esc(p.name)} — it'll look for who it really is</b>`;
  c.style.opacity=v==='yes'?.75:.5;cache.corrections=undefined;rematchSoon()}
 // reels: which source video is playing, open it, or say it isn't them
-async function wireReels(){for(const card of document.querySelectorAll('#reels .reel')){const key=card.dataset.key,p=S.people.find(x=>x.key===key);
+async function wireReels(){const seg=await csv('segments').catch(()=>[]);
+ for(const card of document.querySelectorAll('#reels .reel')){const key=card.dataset.key,p=S.people.find(x=>x.key===key);
  const r=await (await fetch('/api/reel/'+key)).json();if(!p)continue;
  card.querySelector('.rstale').textContent=r.stale?'· out of date: it will be rebuilt after the next update':'';
- const clips=r.clips.map(c=>({...c,at:+c.reel_s||secs(c.reel_at),len:+c.length_s,from:secs(c.from)}));card._clips=clips;
- const row=(c,i)=>`<b>Clip ${i+1} of ${clips.length}</b> <span class="mut">${esc(c.date)} · ${esc(c.file)} @ ${c.from?hms(c.from):'0:00:00'}</span>
-  <button class="go" style="padding:3px 10px" onclick="play('${esc(q1(c.file))}',${c.from},'${esc(q1(c.file))}')">▶ Source video</button>
-  <a href="#videos/${encodeURIComponent(c.file)}" class="small" style="width:auto">details</a>
-  <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',${i})">✗ Not ${esc(p.name)}</button>`;
- card.querySelector('.rclips').innerHTML=clips.map((c,i)=>`<tr><td class="click" onclick="this.closest('.reel').querySelector('video').currentTime=${c.at}">${hms(c.at)}</td><td><div class="bar2">${row(c,i)}</div></td></tr>`).join('');
+ const mine=seg.filter(g=>g.person===p.name);
+ const clips=r.clips.map(c=>{const x={...c,at:+c.reel_s||secs(c.reel_at),len:+c.length_s,from:secs(c.from)};
+  // the face facefind thinks is them in this clip
+  x.segs=mine.filter(g=>g.file===x.file&&secs(g.end)+(S.interval||2)>=x.from&&secs(g.start)<=x.from+x.len);
+  const g=x.segs.find(g=>g.box);x.face=g?`/api/crop?file=${encodeURIComponent(g.file)}&t=${g.peak_at}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';return x});
+ card._clips=clips;card._mine=mine;
+ const face=(c,i)=>`<span class="tf" title="clip ${i+1}: ${esc(c.file)} @ ${hms(c.from)} — click to jump there in the reel">${c.face?`<img class="fimg ok" loading="lazy" src="${c.face}" onclick="this.closest('.reel').querySelector('video').currentTime=${c.at}">`:`<div class="fimg" onclick="this.closest('.reel').querySelector('video').currentTime=${c.at}">${hms(c.at)}</div>`}
+  <button title="not ${esc(p.name)}" onclick="reelNot(this,'${key}',[${i}])">✕</button></span>`;
+ const byFile={};clips.forEach((c,i)=>(byFile[c.file]??=[]).push(i));
+ card.querySelector('.rclips').outerHTML=`<div class="rclips">${Object.entries(byFile).map(([f,is])=>`<div class="rfile" style="margin:10px 0;border-top:1px solid #8883;padding-top:8px">
+   <div class="bar2"><b>${esc(clips[is[0]].date)}</b> <span>${esc(f)}</span> <span class="mut">· ${is.length} clip${is.length>1?'s':''}</span>
+   <button class="go" style="padding:3px 10px" onclick="play('${esc(q1(f))}',${clips[is[0]].from},'${esc(q1(f))}')">▶ Source video</button>
+   <a href="#videos/${encodeURIComponent(f)}" class="small" style="width:auto">details</a>
+   <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',${JSON.stringify(is)},true)">✗ ${esc(p.name)} isn't in this video</button></div>
+   <div class="faces">${is.map(i=>face(clips[i],i)).join('')}</div></div>`).join('')}</div>`;
  const v=card.querySelector('video'),now=card.querySelector('.rnow');let cur=-1;
- v.ontimeupdate=()=>{const t=v.currentTime,i=clips.findIndex(c=>t>=c.at&&t<c.at+c.len);if(i!==cur){cur=i;now.innerHTML=i>=0?row(clips[i],i):''}}}}
-async function reelNot(btn,key,i){const card=btn.closest('.reel'),c=card._clips[i],p=S.people.find(x=>x.key===key),seg=await csv('segments');
- // that person's appearances inside this clip
- const items=seg.filter(g=>g.file===c.file&&g.person===p.name&&secs(g.end)+(S.interval||2)>=c.from&&secs(g.start)<=c.from+c.len)
-  .map(g=>({file:c.file,t:g.peak_at!==''&&g.peak_at!=null?+g.peak_at:secs(g.start),person:key,verdict:'no',box:g.box||''}));
- if(!items.length)items.push({file:c.file,t:c.from+Math.min(3,c.len/2),person:key,verdict:'no',box:''});
- const r=await post('/api/correct_many',{items});if(!r.ok)return;
- btn.outerHTML=`<b class="warn">✗ marked: not ${esc(p.name)}</b>`;card.querySelector('.rstale').textContent='· out of date: it will be rebuilt after the next update';
- cache.corrections=undefined;rematchSoon()}
+ v.ontimeupdate=()=>{const t=v.currentTime,i=clips.findIndex(c=>t>=c.at&&t<c.at+c.len);if(i===cur)return;cur=i;const c=clips[i];
+  now.innerHTML=i<0?'':`${c.face?`<img src="${c.face}" style="height:56px;border-radius:6px">`:''}<b>Clip ${i+1} of ${clips.length}</b> <span class="mut">${esc(c.date)} · ${esc(c.file)} @ ${hms(c.from)}</span>
+   <button class="go" style="padding:3px 10px" onclick="play('${esc(q1(c.file))}',${c.from},'${esc(q1(c.file))}')">▶ Source video</button>
+   <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',[${i}])">✗ Not ${esc(p.name)}</button>
+   <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',${JSON.stringify(byFile[c.file])},true)">✗ Not in this whole video</button>`}}}
+// say they're not in some clips (or anywhere in a video): every appearance of theirs there gets a ✗
+async function reelNot(btn,key,is,whole){const card=btn.closest('.reel'),p=S.people.find(x=>x.key===key),cl=is.map(i=>card._clips[i]);
+ const segs=whole?card._mine.filter(g=>g.file===cl[0].file):cl.flatMap(c=>c.segs);
+ const items=segs.map(g=>({file:g.file,t:g.peak_at!==''&&g.peak_at!=null?+g.peak_at:secs(g.start),person:key,verdict:'no',box:g.box||''}));
+ for(const c of cl)if(!c.segs.length)items.push({file:c.file,t:c.from+Math.min(3,c.len/2),person:key,verdict:'no',box:''});
+ if(!(await post('/api/correct_many',{items})).ok)return;
+ for(const i of is){const sp=card.querySelectorAll('.rclips .tf')[i];if(sp){sp.style.opacity=.3;sp.querySelector('button').remove()}}
+ if(whole){const box=btn.closest('.rfile');if(box)box.querySelector('.faces').insertAdjacentHTML('beforebegin',`<b class="warn">✗ marked: ${esc(p.name)} isn't in this video</b>`)}
+ btn.outerHTML=`<b class="warn">✗ marked</b>`;
+ card.querySelector('.rstale').textContent='· out of date: it will be rebuilt after the next update';cache.corrections=undefined;rematchSoon()}
 async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
  if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await getStatus();cache={};loadPerson(key);run('match')}}
 async function removeP(key){const p=S.people.find(x=>x.key===key);
@@ -4448,7 +4464,7 @@ async function refresh(){
   S.people.map(p=>`<button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
   S.reels.map(r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc(r)}</b> <span class="rstale mut"></span>
    <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
-   <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details><summary class="mut">All clips</summary><table class="rclips"></table></details></div>`).join(''); if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;wireReels()}}
+   <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details open><summary class="mut">All clips, by video</summary><div class="rclips"></div></details></div>`).join(''); if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;wireReels()}}
 }
 async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('summary'),libData(),csv('dates'),csv('catalog')]);
  const CAT=Object.fromEntries(cat.map(c=>[c.file,c]));
