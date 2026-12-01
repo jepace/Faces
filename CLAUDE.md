@@ -26,7 +26,10 @@ as a way to find footage of Rory's late father.
   `transcribe --only …` as its own job (shown on Home). `models --whisper base.en` = the ~3x faster model. Existing looping .srt files
   are redone once (`.redone` marker). `parse_srt` caps how long a line is shown and hides 3rd+ repeats within 60 s.
 - `index`: merges segments and transcript lines into `index.csv`.
-- `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV.
+- `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV (reel_s = where each clip
+  starts in the reel) and a `.sig` of its clips. `reels` (started by match in the background) rebuilds any reel whose
+  clips changed. The Reels tab shows the clip playing (/api/reel/<key>) with 'Source video' and '✗ Not X' (marks that
+  person's segments inside the clip via /api/correct_many).
 - Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
   with fixes; loads the face models and does a 5 s whisper test run), `status` (progress + next step). Config defaults to `./facefind.toml`.
 - `ui`: stdlib `http.server` web page (HTML/JS inlined as `UI_HTML`). It reads the CSVs, streams

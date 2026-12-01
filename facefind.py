@@ -1646,6 +1646,8 @@ def cmd_match(cfg, a):
             pass
     if seg_rows and not getattr(a, "no_thumbs", False):   # Review's pictures, ready before you look
         start_background(cfg, "thumbs", ["thumbs", str(cfg.path)])
+    if any((cfg.out / "reels").glob("*.mp4")) if (cfg.out / "reels").exists() else False:
+        start_background(cfg, "reels", ["reels", str(cfg.path)])   # rebuilds only reels whose clips changed
 
 # ======================================================================= others (who else is in here?)
 
@@ -2444,6 +2446,33 @@ def hms(t):
     return h * 3600 + m * 60 + s
 
 
+def reel_clips(cfg, name, pad=2, min_length=2, max_clip=60):
+    """The clips a reel of `name` is made of: [(date, file, start, length)], oldest first."""
+    segf = cfg.out / "segments.csv"
+    with open(segf, encoding="utf-8") as fh:
+        segs = [r for r in csv.DictReader(fh) if r["person"] == name]
+    segs = [r for r in segs if int(r["length_s"]) >= min_length]
+    clips = []
+    for r in segs:
+        s0 = max(0, hms(r["start"]) - pad)
+        s1 = hms(r["end"]) + cfg.interval + pad
+        clips.append((video_date(cfg, r["file"]), r["file"], s0, min(s1 - s0, max_clip)))
+    clips.sort()
+    merged = []   # clips from the same video that overlap once padded become one
+    for c in clips:
+        if merged and merged[-1][1] == c[1] and c[2] <= merged[-1][2] + merged[-1][3]:
+            d, f, st, ln = merged[-1]
+            merged[-1] = (d, f, st, max(ln, c[2] + c[3] - st))
+        else:
+            merged.append(c)
+    return merged
+
+
+def clips_sig(merged):
+    import hashlib
+    return hashlib.sha1(repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]).encode()).hexdigest()[:16]
+
+
 def cmd_reel(cfg, a):
     """Cut every appearance of one person into one date-ordered video."""
     who = a.person.lower()
@@ -2452,28 +2481,11 @@ def cmd_reel(cfg, a):
         sys.exit(f"Don't know '{a.person}'. People in the config: "
                  + ", ".join(f"{k} ({p['name']})" for k, p in cfg.people.items()))
     name = match[0]["name"]
-    segf = cfg.out / "segments.csv"
-    if not segf.exists():
+    if not (cfg.out / "segments.csv").exists():
         sys.exit("No segments.csv yet. Run `python3 facefind.py match` first.")
-    with open(segf, encoding="utf-8") as fh:
-        segs = [r for r in csv.DictReader(fh) if r["person"] == name]
-    segs = [r for r in segs if int(r["length_s"]) >= a.min_length]
-    if not segs:
+    merged = reel_clips(cfg, name, a.pad, a.min_length, a.max_clip)
+    if not merged:
         sys.exit(f"No appearances of {name} at least {a.min_length}s long.")
-    clips = []
-    for r in segs:
-        s0 = max(0, hms(r["start"]) - a.pad)
-        s1 = hms(r["end"]) + cfg.interval + a.pad
-        clips.append((video_date(cfg, r["file"]), r["file"], s0, min(s1 - s0, a.max_clip)))
-    clips.sort()
-    # merge clips from the same video that overlap once padded
-    merged = []
-    for c in clips:
-        if merged and merged[-1][1] == c[1] and c[2] <= merged[-1][2] + merged[-1][3]:
-            d, f, s, ln = merged[-1]
-            merged[-1] = (d, f, s, max(ln, c[2] + c[3] - s))
-        else:
-            merged.append(c)
     total = sum(c[3] for c in merged)
     print(f"{name}: {len(merged)} clips, {fmt_t(total)} total, "
           f"{merged[0][0]} to {merged[-1][0]}")
@@ -2491,7 +2503,7 @@ def cmd_reel(cfg, a):
     vf = (f"scale='trunc(iw*sar/2)*2':ih,setsar=1,scale={W}:{H}:force_original_aspect_ratio=decrease,"
           f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p")
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
-        parts = []
+        parts, used = [], []
         for i, (d, f, s, ln) in enumerate(merged, 1):
             src = vpath(cfg, f)
             if not src.exists():
@@ -2515,17 +2527,48 @@ def cmd_reel(cfg, a):
                 print(f"  [{i}/{len(merged)}] couldn't cut {f}: {p.stderr.strip()[-150:]}")
                 continue
             parts.append(part)
+            used.append((d, f, s, ln))
             print(f"  [{i}/{len(merged)}] {d}  {f} @ {fmt_t(s)} ({ln:.0f}s)")
         if not parts:
             sys.exit("No clips could be cut.")
         lst = os.path.join(td, "list.txt")
         Path(lst).write_text("".join(f"file '{p}'\n" for p in parts))
+        tmp_out = out.with_name(out.stem + ".part.mp4")   # someone may be watching the old one
         p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "concat",
                             "-safe", "0", "-i", lst, "-c", "copy", "-movflags", "+faststart",
-                            str(out)], capture_output=True, text=True)
+                            str(tmp_out)], capture_output=True, text=True)
         if p.returncode != 0:
+            tmp_out.unlink(missing_ok=True)
             sys.exit(f"Joining the clips failed: {p.stderr.strip()[-300:]}")
+        os.replace(tmp_out, out)
+    # the clip list of what's really in it (a clip that couldn't be cut isn't), and what it was made from
+    write_csv(rdir / f"{key}.csv", ["#", "date", "file", "from", "length_s", "reel_at", "reel_s"],
+              [[i + 1, d, f, fmt_t(s), round(ln), fmt_t(sum(c[3] for c in used[:i])),
+                round(sum(c[3] for c in used[:i]), 2)] for i, (d, f, s, ln) in enumerate(used)])
+    (rdir / f"{key}.sig").write_text(clips_sig(merged))
     print(f"\nDone: {out}  (clip list with timestamps: {key}.csv)")
+
+def cmd_reels(cfg, a):
+    """Rebuild highlight reels whose clips have changed (after your ✓/✗ answers). Runs after match."""
+    rdir = cfg.out / "reels"
+    for mp4 in sorted(rdir.glob("*.mp4")) if rdir.exists() else []:
+        if mp4.name.endswith(".part.mp4") or mp4.stem not in cfg.people:
+            continue
+        p = cfg.people[mp4.stem]
+        merged = reel_clips(cfg, p["name"])
+        sigf = rdir / f"{mp4.stem}.sig"
+        if sigf.exists() and sigf.read_text().strip() == clips_sig(merged):
+            continue
+        if not merged:
+            print(f"{p['name']}: no appearances left; the old reel is kept as it was.")
+            continue
+        print(f"\n{p['name']}'s reel is out of date: rebuilding")
+        ra = argparse.Namespace(person=mp4.stem, pad=2, min_length=2, max_clip=60, captions=True, dry_run=False)
+        try:
+            cmd_reel(cfg, ra)
+        except SystemExit as e:
+            print(e)
+
 
 # ======================================================================= run (all of it, for days)
 
@@ -3014,7 +3057,8 @@ def cmd_ui(cfg, a):
             pending=pending_answers(),
             setup=setup_problems(cfg), config=str(cfg.path),
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
-            reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4")),
+            reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
+            reelv={f.name: int(f.stat().st_mtime) for f in (cfg.out / "reels").glob("*.mp4")},
             jobs={n: {"running": alive(n), "t": (logs / f"{n}.log").stat().st_mtime} for n in job_names()})
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -3134,6 +3178,17 @@ def cmd_ui(cfg, a):
                     page, per = max(1, int(qs.get("page", 1))), 100
                     return self.send({"total": len(res), "videos": len({m["file"] for m in res}),
                                       "indexed": bool(searcher.key), "rows": res[(page - 1) * per:page * per]})
+                if path.startswith("/api/reel/"):   # a reel's clips, and whether your answers changed them
+                    key = path[10:]
+                    p = cfg.people.get(key)
+                    f = cfg.out / "reels" / f"{key}.csv"
+                    if not p or not f.exists():
+                        return self.send({"clips": [], "stale": False})
+                    sigf = cfg.out / "reels" / f"{key}.sig"
+                    stale = not sigf.exists() or ((cfg.out / "segments.csv").exists() and
+                                                  sigf.read_text().strip() != clips_sig(reel_clips(cfg, p["name"])))
+                    return self.send({"clips": list(csv.DictReader(open(f, encoding="utf-8"))), "stale": stale,
+                                      "name": p["name"]})
                 if path == "/api/video":   # everything about one video, for its page
                     r = qs["file"]
                     src = inside_video(cfg, r)
@@ -3882,6 +3937,26 @@ async function pvAnswer(btn,idx,key,v){const {r,segs}=PC[idx],p=S.people.find(x=
  if(!res.ok){bar.innerHTML=was+`<span class="warn small">Couldn't save that (${esc(res.msg||'no answer from Tigger')}). Try again.</span>`;return}
  const c=btn.closest('.card')||bar.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed (${items.length} appearance${items.length>1?'s':''})</b>`:`<b>✗ Not ${esc(p.name)} — it'll look for who it really is</b>`;
  c.style.opacity=v==='yes'?.75:.5;cache.corrections=undefined;rematchSoon()}
+// reels: which source video is playing, open it, or say it isn't them
+async function wireReels(){for(const card of document.querySelectorAll('#reels .reel')){const key=card.dataset.key,p=S.people.find(x=>x.key===key);
+ const r=await (await fetch('/api/reel/'+key)).json();if(!p)continue;
+ card.querySelector('.rstale').textContent=r.stale?'· out of date: it will be rebuilt after the next update':'';
+ const clips=r.clips.map(c=>({...c,at:+c.reel_s||secs(c.reel_at),len:+c.length_s,from:secs(c.from)}));card._clips=clips;
+ const row=(c,i)=>`<b>Clip ${i+1} of ${clips.length}</b> <span class="mut">${esc(c.date)} · ${esc(c.file)} @ ${c.from?hms(c.from):'0:00:00'}</span>
+  <button class="go" style="padding:3px 10px" onclick="play('${esc(q1(c.file))}',${c.from},'${esc(q1(c.file))}')">▶ Source video</button>
+  <a href="#videos/${encodeURIComponent(c.file)}" class="small" style="width:auto">details</a>
+  <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',${i})">✗ Not ${esc(p.name)}</button>`;
+ card.querySelector('.rclips').innerHTML=clips.map((c,i)=>`<tr><td class="click" onclick="this.closest('.reel').querySelector('video').currentTime=${c.at}">${hms(c.at)}</td><td><div class="bar2">${row(c,i)}</div></td></tr>`).join('');
+ const v=card.querySelector('video'),now=card.querySelector('.rnow');let cur=-1;
+ v.ontimeupdate=()=>{const t=v.currentTime,i=clips.findIndex(c=>t>=c.at&&t<c.at+c.len);if(i!==cur){cur=i;now.innerHTML=i>=0?row(clips[i],i):''}}}}
+async function reelNot(btn,key,i){const card=btn.closest('.reel'),c=card._clips[i],p=S.people.find(x=>x.key===key),seg=await csv('segments');
+ // that person's appearances inside this clip
+ const items=seg.filter(g=>g.file===c.file&&g.person===p.name&&secs(g.end)+(S.interval||2)>=c.from&&secs(g.start)<=c.from+c.len)
+  .map(g=>({file:c.file,t:g.peak_at!==''&&g.peak_at!=null?+g.peak_at:secs(g.start),person:key,verdict:'no',box:g.box||''}));
+ if(!items.length)items.push({file:c.file,t:c.from+Math.min(3,c.len/2),person:key,verdict:'no',box:''});
+ const r=await post('/api/correct_many',{items});if(!r.ok)return;
+ btn.outerHTML=`<b class="warn">✗ marked: not ${esc(p.name)}</b>`;card.querySelector('.rstale').textContent='· out of date: it will be rebuilt after the next update';
+ cache.corrections=undefined;rematchSoon()}
 async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
  if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await getStatus();cache={};loadPerson(key);run('match')}}
 async function removeP(key){const p=S.people.find(x=>x.key===key);
@@ -4251,7 +4326,7 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')closeP()});
 async function run(n,opts){const r=await post('/api/run/'+n,opts||{});cache={};setTimeout(refresh,500);return r}
 async function stopJob(n){if(confirm('Stop '+(JOB[n]||n)+'? Finished videos are kept; you can start it again later.')){await post('/api/stop/'+n);setTimeout(refresh,1500)}}
 function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i></div><span class="mut">${a} of ${b}</span>`}
-const JOB={thumbs:'Getting Review pictures ready',process:'Processing picked videos',others:'Finding faces to name',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
+const JOB={reels:'Updating highlight reels',thumbs:'Getting Review pictures ready',process:'Processing picked videos',others:'Finding faces to name',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
 const NEXT={process:['Name or check the faces it found','people'],others:['Name the faces it found','people'],match:['Check what it found','review'],
  scan:['Process them to find faces','library'],run:['See who was found','people'],reel:['Watch it','reels'],doctor:['Settings','settings'],models:['Settings','settings']};
 function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim());
@@ -4311,10 +4386,12 @@ async function refresh(){
   `<p><b>${JOB[j]||j}</b> <span class="mut">${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
- {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video.</p>`+
-  S.people.map(p=>`<button class="go" onclick="fetch('/api/reel/${p.key}',{method:'POST'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
-  S.reels.map(r=>`<div class="card"><b>${esc(r)}</b><video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}"></video></div>`).join('');
- if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}}
+ {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video. While one plays, the bar under it says which video
+  that clip is from: open the source, or say it isn't them. It's rebuilt by itself after your answers change its clips.</p>`+
+  S.people.map(p=>`<button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
+  S.reels.map(r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc(r)}</b> <span class="rstale mut"></span>
+   <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
+   <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details><summary class="mut">All clips</summary><table class="rclips"></table></details></div>`).join(''); if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;wireReels()}}
 }
 async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('summary'),libData(),csv('dates'),csv('catalog')]);
  const CAT=Object.fromEntries(cat.map(c=>[c.file,c]));
@@ -4560,6 +4637,7 @@ def main():
     p.add_argument("--only", **ONLY)
     p.add_argument("--rescan", action="store_true", help="scan them again from scratch")
     cmd("thumbs", "cut the Review face pictures ahead of time (match starts this by itself)")
+    cmd("reels", "rebuild highlight reels whose clips changed (match starts this by itself)")
     cmd("report", "write a problem report (one text file to attach when asking for help)")
     cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
@@ -4609,7 +4687,7 @@ def main():
         sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "thumbs": cmd_thumbs, "process": cmd_process,
+     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "thumbs": cmd_thumbs, "reels": cmd_reels, "process": cmd_process,
      "notify": lambda cfg, a: print("Sent." if notify(cfg, "test", "Notifications work.")
                                    else "Nothing sent. Set up [notify] in the config first."), "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 

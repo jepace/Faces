@@ -138,7 +138,8 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   screen time, or name. Every list (Videos, a person's page, Library, Search) has the same sorts and filters,
   and remembers your choices in this browser.
 - **Search**: see below.
-- **Highlight reels**: make and watch them.
+- **Highlight reels**: make and watch them. Under the playing reel you see which video each clip comes from: open the
+  source video, or press ✗ Not Dad when it is wrong. Reels rebuild themselves in the background after the next update.
 - Long lists are split into pages: 24 videos or 100 search results per page.
 
 ### The player: fixing mistakes as you watch
