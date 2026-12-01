@@ -1331,6 +1331,16 @@ def forget_not(cfg, key, fps):
             f.unlink()
 
 
+def person_score(S):
+    """How much a face looks like one person, from its similarities to their reference faces (columns):
+    the mean of its 3 closest, not just the closest one. With hundreds of refs, some stranger is always
+    close to one of them by chance; being close to several is what a real match looks like."""
+    if S.shape[1] <= 1:
+        return S.max(1) if S.shape[1] else np.full(len(S), -1.0, np.float32)
+    k = min(3, S.shape[1])
+    return np.sort(np.partition(S, S.shape[1] - k, axis=1)[:, -k:], axis=1).mean(1)
+
+
 def facelike(cfg, d, min_px=None, min_score=None):
     """Which detections to trust as faces: big enough, confident, and face-shaped (not a long thin box)."""
     w, h = d["box"][:, 2], d["box"][:, 3]
@@ -1673,7 +1683,7 @@ def cmd_match(cfg, a):
             for j in range(len(keys)):
                 if vyear and born[j] and vyear < born[j]:
                     continue                                     # filmed before they were born
-                per[:, j] = sim[:, owner == j].max(1)
+                per[:, j] = person_score(sim[:, owner == j])
             for j in range(len(keys)):   # closer to a face you marked ✗ than to their refs: not them,
                 if NEG[j] is not None:     # so it falls to whoever it looks like next (or to nobody)
                     per[(E @ NEG[j].T).max(1) >= per[:, j], j] = -1
@@ -1855,7 +1865,7 @@ def cmd_others(cfg, a):
         if not len(R):
             return np.zeros(len(E), bool)
         sim = E @ R.T
-        per = np.stack([sim[:, owner == j].max(1) for j in range(len(rkeys))], 1)
+        per = np.stack([person_score(sim[:, owner == j]) for j in range(len(rkeys))], 1)
         for j, k in enumerate(rkeys):
             if k in no:
                 per[(E @ no[k].T).max(1) >= per[:, j], j] = -1
@@ -1991,9 +2001,11 @@ def prune_others(cfg, R, owner, thr):
         cf = cfg.out / "others" / f"{r['group']}.npy"
         if cf.exists():
             c = np.load(cf).reshape(128)
-            sims = R @ (c / (np.linalg.norm(c) + 1e-9))
-            j = int(owner[int(np.argmax(sims))])
-            if sims.max() >= thr[j]:
+            sims = (R @ (c / (np.linalg.norm(c) + 1e-9)))[None]
+            per = np.array([person_score(sims[:, owner == j])[0] if (owner == j).any() else -1
+                            for j in range(len(thr))])
+            j = int(np.argmax(per))
+            if per[j] >= thr[j]:
                 for im in filter(None, r["images"].split(";")):
                     (cfg.out / "others" / im).unlink(missing_ok=True)
                 cf.unlink(missing_ok=True)

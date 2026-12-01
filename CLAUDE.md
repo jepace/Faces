@@ -74,6 +74,9 @@ as a way to find footage of Rory's late father.
 - ✗ beats ✓ (`drop_rejected`): in match and others, a person's refs (photos and ✓ faces) with sim ≥ 0.9 to any of their ✗ faces are dropped.
   /api/teach/<key> lists a person's corrections with crop parameters (from the correction box, the segment it was
   given on, or the biggest face then); /api/uncorrect_many removes some (the person page shows ✓ faces as one grid, by video then time, duplicates once; click = play there).
+- Scoring (`person_score`): a face's score for a person = mean of its 3 closest refs of theirs (not the max): with many
+  refs, strangers hit one by chance. On LFW (10 known x 20 refs, 3000 strangers) strangers named: 9.8% → 4.6% at 0.36,
+  1.0% at 0.40; true matches 100% either way.
 - Bad tags are expected (`drop_outliers`, match and others): with ≥6 refs, a ref (photo, named or ✓) whose top-3
   similarity to the person's other refs is < ref_agree is set aside (unless that's most of them); ✓ ones go to
   unused_refs.csv and are outlined on the person page. A box-less ✓ where no face looks like them (< threshold−0.08) is ignored.
