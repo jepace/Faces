@@ -786,11 +786,14 @@ class FaceDB:
             for r in gone:
                 vids.pop(r, None)
             gen, n = db.meta["gen"], db.meta["n"]
-            if not quiet and len(new) > 20:
-                print(f"  Adding {len(new)} scanned videos to the face database...")
+            if len(new) > 200 or (not quiet and len(new) > 20):
+                print(f"  Adding {len(new)} scanned videos to the face database (one time; later runs only add new ones)...",
+                      flush=True)
             fhs = {k: open(db._path(k, gen), "ab") for k in FaceDB.FIELDS}
             try:
-                for r in sorted(new):
+                for i, r in enumerate(sorted(new)):
+                    if len(new) > 200 and i and i % 250 == 0:
+                        print(f"  face database: {i} of {len(new)} videos added", flush=True)
                     try:
                         d = np.load(have[r][0])
                         k = len(d["t"])
@@ -3151,6 +3154,25 @@ def cmd_ui(cfg, a):
             cfg, cfg_mtime[0] = Cfg(cfg.path), m
             vcache["names"] = None
 
+    def job_info(n):
+        """running?, last log write, when it started and its latest line (for 'applying… 3 min · step')"""
+        f = logs / f"{n}.log"
+        st = f.stat()
+        info = {"running": alive(n), "t": st.st_mtime}
+        if info["running"]:
+            try:
+                with open(f, "rb") as fh:
+                    head = fh.readline().decode("utf-8", "replace")
+                    fh.seek(max(0, st.st_size - 4000))
+                    tail = fh.read().decode("utf-8", "replace").replace("\r", "\n")
+                m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", head)
+                info["started"] = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) if m else st.st_ctime
+                lines = [re.sub(r"^\d{4}-\d\d-\d\d [\d:]+ (\[\w+\] )?", "", x).strip() for x in tail.split("\n")]
+                info["last"] = next((x for x in reversed(lines) if x), "")[:120]
+            except OSError:
+                pass
+        return info
+
     def pending_answers():
         """How many answers (✓ ✗ ✕, named faces, added photos) came in after the last match."""
         sf = cfg.out / "segments.csv"
@@ -3199,7 +3221,7 @@ def cmd_ui(cfg, a):
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
             reelv={f.name: int(f.stat().st_mtime) for f in (cfg.out / "reels").glob("*.mp4")},
-            jobs={n: {"running": alive(n), "t": (logs / f"{n}.log").stat().st_mtime} for n in job_names()})
+            jobs={n: job_info(n) for n in job_names()})
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x):
@@ -4580,7 +4602,8 @@ async function refresh(){
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
  // are your answers in yet?
  const mj=S.jobs.match,matching=mj&&mj.running,ap=$('#apply');
- ap.innerHTML=matching?'<span class="pill busy">⟳ applying your answers…</span>':
+ ap.innerHTML=matching?`<a href="#home" onclick="HJ.open='match'" class="pill busy" style="text-decoration:none" title="${esc(mj.last||'')}">⟳ applying your answers… ${mj.started?Math.max(1,Math.round((Date.now()/1000-mj.started)/60))+' min':''}</a>
+   <span class="mut" style="font-size:13px">${esc((mj.last||'').slice(0,70))}</span>${S.pending?` <span class="mut" style="font-size:13px">· ${S.pending} newer answer${S.pending>1?'s':''} go in next</span>`:''}`:
   S.pending?`<span class="pill bad">${S.pending} answer${S.pending>1?'s':''} not applied yet</span> <a href="javascript:void 0" onclick="post('/api/run/match',{others:true}).then(()=>setTimeout(refresh,800))">Apply now</a>`:
   (typeof rematchTimer!=='undefined'&&rematchTimer&&rematchWanted===false&&Date.now()-(window.lastAnswer||0)<6000)?'<span class="pill busy">⟳ applying in a moment…</span>':
   '<span class="pill ok">✓ up to date</span>';
