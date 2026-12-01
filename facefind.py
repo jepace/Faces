@@ -3893,13 +3893,14 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
   (unused?` · <span class="warn">${unused} not used because they don't look like the rest (outlined) — usually someone else; remove them</span>`:'')+
   (photos.length+yes.length<10?` · <b>more would help</b>`:'');
  TEACH={p,items};
- const batches={};for(const x of yes)(batches[x.added]??=[]).push(x);
+ // confirmed faces: one row per video, in time order; the same face confirmed twice shows once
+ const batches={},seen=new Set();for(const x of yes){const k=x.file+'|'+Math.round(+x.t||0)+'|'+(x.box||'');if(seen.has(k))continue;seen.add(k);(batches[x.file]??=[]).push(x)}
+ for(const xs of Object.values(batches))xs.sort((a,b)=>(+a.t||0)-(+b.t||0));
  box.innerHTML=`<div class="faces">${photos.map((x,i)=>`<span class="tf ${x.used||!x.crop?'':'bad'}" id="tp${i}" title="${esc(kind(x))}: ${esc(x.photo)}${x.crop&&!x.used?' — not used: doesn\'t look like the rest':''}">
    ${x.crop?`<img class="fimg ok" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="fimg">not checked yet</div>'}
    <em class="tk">${kind(x)==='photo'?'photo':'named'}</em><button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
-  Object.entries(batches).sort((a,b)=>b[0].localeCompare(a[0])).map(([when,xs])=>`<div class="tb">
-   <div class="bar2" style="margin:10px 0 4px"><span class="mut">${xs.length} confirmed ${esc(when)}</span>
-   ${xs.length>1?`<button class="go" style="background:var(--warn);padding:3px 10px" onclick="unteach(${JSON.stringify(xs.map(x=>items.indexOf(x)))},this.closest('.tb'))">✕ None of these are ${esc(p.name)}</button>`:''}</div>
+  Object.entries(batches).sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).map(([file,xs])=>`<div class="tb">
+   <div class="mut" style="margin:10px 0 4px">${esc(file)} · ${xs.length}</div>
    <div class="faces">${xs.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tf${i}" title="confirmed: ${esc(x.file)} @ ${x.time}">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}<em class="tk">✓</em><button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div></div>`).join('')+
   (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
    <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>

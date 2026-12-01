@@ -62,7 +62,7 @@ as a way to find footage of Rory's late father.
   automatic re-match runs `match --then-others`, so 'Faces to name' is current after every answer.
 - ✗ beats ✓ (`drop_rejected`): in match and others, a person's refs (photos and ✓ faces) with sim ≥ 0.9 to any of their ✗ faces are dropped.
   /api/teach/<key> lists a person's corrections with crop parameters (from the correction box, the segment it was
-  given on, or the biggest face then); /api/uncorrect_many removes a batch (the person page groups by `added`).
+  given on, or the biggest face then); /api/uncorrect_many removes some (the person page groups ✓ faces by video, in time order, duplicates shown once).
 - Verdict `noface` (Review: X / 'Not faces'): `correction_faces.junk` holds those embeddings; match drops faces
   with sim ≥ 0.5 to any of them, and others skips them.
 - `excluded.csv` ("nobody we know is in here"): match and others skip those videos. Library and Review set it.
