@@ -54,6 +54,9 @@ as a way to find footage of Rory's late father.
   centre-biased detection. `load_refs` prints a short summary; details are in refs_report.csv.
 - Review is grouped by default: `review_groups` takes unchecked segments, gets each peak face's embedding from
   the .npz, and leader-clusters (0.5) them per guessed person; /api/correct_many answers a group at once.
+- ✗ beats ✓: in match, a person's refs (photos and ✓ faces) with sim ≥ 0.9 to any of their ✗ faces are dropped.
+  /api/teach/<key> lists a person's corrections with crop parameters (from the correction box, the segment it was
+  given on, or the biggest face then); /api/uncorrect_many removes a batch (the person page groups by `added`).
 - Verdict `noface` (Review: X / 'Not faces'): `correction_faces.junk` holds those embeddings; match drops faces
   with sim ≥ 0.5 to any of them, and others skips them.
 - `excluded.csv` ("nobody we know is in here"): match and others skip those videos. Library and Review set it.

@@ -87,6 +87,10 @@ python3 facefind.py ui --host 0.0.0.0     # reachable from other machines at hom
   a new name creates the person) and press Enter, or press Esc / **Don't know**. Either way "not them" is kept.
   Answers are saved as corrections (✓ strengthens that person, ✗ teaches it otherwise),
   and faces are re-matched automatically.
+- **Undoing mistakes** (on a person's page, "What facefind learned about X"): every face you've confirmed, as
+  pictures, grouped by when you answered ("41 faces · confirmed Dec 1, 18:07"). Click a face's ✕ to remove it,
+  or **Remove all** to take back a hasty "Yes to all". Your ✗ answers are listed there too, with Undo. Saying ✗ on a
+  face also removes any earlier ✓ of that same face, and any of their reference photos that is that face.
 - **Born** (on a person's page): facefind won't guess someone in a video filmed before they were born. That
   clears most false guesses of your kids in older footage (it uses the dates in `dates.csv`).
 - **People**: everyone, sorted A–Z by first or last name, by screen time, or by number of videos. Add a

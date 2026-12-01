@@ -1273,6 +1273,14 @@ def cmd_match(cfg, a):
     JUNK = getattr(correction_faces, "junk", None) if corr else None
     for k, e in yes.items():   # a ✓ in the player = that exact face is a reference
         refs[k] = np.concatenate([refs[k], e]) if k in refs else e
+    for k, n in no.items():    # ✗ beats ✓: a face you said is NOT them stops being one of their references
+        if k in refs:
+            keep = (refs[k] @ n.T).max(1) < 0.9
+            if not keep.all():
+                print(f"  {cfg.people[k]['name']}: {int((~keep).sum())} reference face(s) dropped (you said ✗ on them)")
+                refs[k] = refs[k][keep]
+                if not len(refs[k]):
+                    del refs[k]
     if corr:
         print(f"  + your corrections: {sum(len(v) for v in yes.values())} ✓ (used as references), "
               f"{sum(len(v) for v in no.values())} ✗ (faces that are NOT that person)")
@@ -2835,6 +2843,41 @@ def cmd_ui(cfg, a):
                     page, per = max(1, int(qs.get("page", 1))), 100
                     return self.send({"total": len(res), "videos": len({m["file"] for m in res}),
                                       "indexed": bool(searcher.key), "rows": res[(page - 1) * per:page * per]})
+                if path.startswith("/api/teach/"):   # what you've told facefind about one person
+                    key = path[11:]
+                    p = cfg.people.get(key)
+                    if not p:
+                        return self.send([])
+                    segs = {}
+                    sf = cfg.out / "segments.csv"
+                    if sf.exists():
+                        for g in csv.DictReader(open(sf, encoding="utf-8")):
+                            if g["person"] == p["name"] and g.get("box"):
+                                segs.setdefault(g["file"], []).append(g)
+                    db = FaceDB(cfg)
+                    out = []
+                    for c in read_corrections(cfg):
+                        if c["person"] not in (key, p["name"]):
+                            continue
+                        t0, item = float(c["seconds"]), None
+                        if c.get("box"):
+                            v = db.meta["videos"].get(c["file"])
+                            item = dict(t=c["seconds"], box=c["box"], wh=" ".join(map(str, v["wh"])) if v else "")
+                        else:   # the appearance it was given on
+                            for g in segs.get(c["file"], []):
+                                if hms_to_s(g["start"]) - 1 <= t0 <= hms_to_s(g["end"]) + cfg.interval + 1:
+                                    item = dict(t=g["peak_at"], box=g["box"], wh=g["frame_wh"])
+                                    break
+                        if item is None:   # no longer matched there: the biggest face at that moment
+                            d = db.get(c["file"])
+                            if d is not None and len(d["t"]):
+                                near = np.flatnonzero(np.abs(d["t"] - t0) == np.abs(d["t"] - t0).min())
+                                i = near[int(np.argmax(d["box"][near, 2] * d["box"][near, 3]))]
+                                item = dict(t=f"{float(d['t'][i]):.1f}", box=" ".join(str(int(v)) for v in d["box"][i]),
+                                            wh=" ".join(str(int(v)) for v in d["frame_wh"]))
+                        out.append(dict(file=c["file"], seconds=c["seconds"], person=c["person"],
+                                        verdict=c["verdict"], added=c["added"], time=c["time"], **(item or {})))
+                    return self.send(out)
                 if path == "/api/review_groups":   # slow on a big library: keep it until something changes
                     def mt(f):
                         return f.stat().st_mtime if f.exists() else 0
@@ -3111,6 +3154,14 @@ def cmd_ui(cfg, a):
                 write_csv(f, ["file", "date", "source"],
                           sorted([r["file"], r["date"], r["source"]] for r in rows))
                 return self.send({"ok": True})
+            if path == "/api/uncorrect_many":   # take back many answers (a hasty "Yes to all")
+                j = json.loads(self.body())
+                drop = {(x["file"], str(x["seconds"]), x["person"]) for x in j["rows"]}
+                f = cfg.out / "corrections.csv"
+                rows = list(csv.DictReader(open(f, encoding="utf-8")))
+                keep = [r for r in rows if (r["file"], r["seconds"], r["person"]) not in drop]
+                write_csv(f, CORR_HEADER, [[r.get(k, "") for k in CORR_HEADER] for r in keep])
+                return self.send({"ok": True, "removed": len(rows) - len(keep)})
             if path == "/api/uncorrect":
                 j = json.loads(self.body())
                 f = cfg.out / "corrections.csv"
@@ -3168,6 +3219,8 @@ a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointe
 .chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}.chips span.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .rc.cur{outline:3px solid var(--acc)}
+.tf{position:relative;display:inline-block}.tf button{position:absolute;top:2px;right:2px;border:0;border-radius:50%;width:22px;height:22px;background:#000a;color:#fff;cursor:pointer;line-height:22px;padding:0}
+.tf button:hover{background:var(--warn)}
 img.fimg:not(.ok),div.fimg{background:var(--line);color:var(--mut);font-size:11px;display:inline-flex;align-items:center;justify-content:center;min-width:72px;min-height:72px}
 div.fimg.bad{color:var(--warn);border-radius:8px;width:72px;height:72px}.ocard.picked{outline:3px solid var(--acc)}.otick{float:right;font-size:13px;color:var(--mut);cursor:pointer}.rc.rv-yes{border-color:var(--acc);opacity:.75}.rc.rv-no{border-color:var(--warn);opacity:.6}
 .lrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line)}.lrow .click{cursor:pointer}.small{font-size:12px;width:100%}
@@ -3380,13 +3433,16 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
   <div class="photos">${p.photos.map(x=>`<div class="${x.used?'':'bad'}">${x.crop?`<img loading="lazy" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="noimg">not checked yet</div>'}
    <span title="${esc(x.photo)}">${esc(x.photo)}</span>${x.crop&&!x.used?'<em class="warn">not used</em>':''}<button onclick="setAside('${p.key}','${esc(q1(x.photo))}',this)">set aside</button></div>`).join('')}</div>
   <p class="mut">Photos live in ${esc(p.refs_dir)}. “Set aside” moves a photo into its set_aside folder; nothing is deleted.</p>
-  ${myc.length?`<p><b>Your corrections</b></p><table>${myc.map(c=>`<tr><td>${c.verdict==='yes'?'✓':'✗'}</td><td class="click" onclick="play('${esc(q1(c.file))}',${c.seconds},'${esc(c.file)} @ ${c.time}')">▶ ${esc(c.file)} @ ${c.time}</td><td class="mut">${esc(c.added)}</td>
-   <td><button class="go" style="background:var(--mut)" onclick="undoC('${esc(q1(c.file))}','${c.seconds}','${esc(q1(c.person))}',this)">Undo</button></td></tr>`).join('')}</table>`:''}</details>
+</details>
+ <details class="card" id="teachc" ${myc.length?'open':''}><summary><b>What facefind learned about ${esc(p.name)}</b> <span class="mut">(${myc.filter(c=>c.verdict==='yes').length} faces you confirmed, ${myc.filter(c=>c.verdict!=='yes').length} you said weren't)</span></summary>
+  <p class="mut">Every face you've said is ${esc(p.name)}, grouped by when you said it. If one isn't, click its ✕. If a whole “Yes to all” was hasty, <b>Remove all</b>.
+   Removed faces stop teaching facefind; it re-matches by itself.</p><div id="teach"><p class="mut">Loading…</p></div></details>
  <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
   <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
  <div class="card bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
+ $('#teachc').ontoggle=()=>{if($('#teachc').open&&!$('#teach').dataset.done)loadTeach(p)};if($('#teachc').open)loadTeach(p);
  $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$('#ppq').value.toLowerCase(),per=24,
@@ -3415,6 +3471,27 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  $('#th').oninput=th;th();
  $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
 }
+async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
+ const items=await (await fetch('/api/teach/'+p.key)).json();
+ const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
+ if(!items.length){box.innerHTML='<p class="mut">Nothing yet. Your ✓/✗ answers in Review and the player show up here.</p>';return}
+ const batches={};for(const x of yes)(batches[x.added]??=[]).push(x);
+ TEACH={p,items};
+ box.innerHTML=Object.entries(batches).sort((a,b)=>b[0].localeCompare(a[0])).map(([when,xs],bi)=>`<div class="tb" data-b="${bi}">
+   <div class="bar2" style="margin:10px 0 4px"><b>${xs.length} face${xs.length>1?'s':''}</b><span class="mut">confirmed ${esc(when)}</span>
+   ${xs.length>1?`<button class="go" style="background:var(--warn)" onclick="unteach(${JSON.stringify(xs.map(x=>items.indexOf(x)))},this.closest('.tb'))">Remove all ${xs.length}</button>`:''}</div>
+   <div class="faces">${xs.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tf${i}">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}<button title="not ${esc(p.name)}: remove" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div></div>`).join('')+
+  (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} or not a face</summary>
+   <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
+   <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');
+ faceProgress('#teach')}
+let TEACH={};
+async function unteach(idx,block){const rows=idx.map(i=>TEACH.items[i]).map(x=>({file:x.file,seconds:x.seconds,person:x.person}));
+ if(idx.length>1&&!confirm(`Remove these ${idx.length} faces from ${TEACH.p.name}?`))return;
+ const r=await post('/api/uncorrect_many',{rows});if(!r.ok)return;
+ for(const i of idx){const e=$('#tf'+i)||$('#tn'+i);if(e)e.remove()}
+ if(block&&!block.querySelector('.tf'))block.remove();
+ cache.corrections=undefined;rematchSoon()}
 async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
  if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await getStatus();cache={};loadPerson(key);run('match')}}
 async function removeP(key){const p=S.people.find(x=>x.key===key);
