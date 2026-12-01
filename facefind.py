@@ -1072,6 +1072,28 @@ def find_dupes(cfg, quiet=False):
 CATALOG_COLS = ["file", "fp", "title", "place", "tags", "notes", "favorite", "updated"]
 
 
+ABOUT_FIELDS = ["aka", "relation", "died", "notes"]
+
+
+def read_about(cfg):
+    """people.csv: what you know about each person (key, aka, relation, died, notes, updated)."""
+    f = cfg.out / "people.csv"
+    if not f.exists():
+        return {}
+    return {r["key"]: r for r in csv.DictReader(open(f, encoding="utf-8")) if r.get("key")}
+
+
+def save_about(cfg, key, fields):
+    rows = read_about(cfg)
+    row = rows.setdefault(key, {"key": key})
+    for k in ABOUT_FIELDS:
+        if k in fields:
+            row[k] = str(fields[k]).strip()[:5000]
+    row["updated"] = time.strftime("%Y-%m-%d %H:%M")
+    write_csv(cfg.out / "people.csv", ["key", *ABOUT_FIELDS, "updated"],
+              [[r.get(k, "") for k in ["key", *ABOUT_FIELDS, "updated"]] for r in rows.values()])
+
+
 def read_catalog(cfg, names=None):
     """{video name: entry}. Entries whose file has moved are re-attached by fingerprint."""
     f = cfg.out / "catalog.csv"
@@ -3036,6 +3058,7 @@ def cmd_ui(cfg, a):
         fr = results(cfg.faces_dir, ".npz", ".npz.err")
         tr = results(cfg.subs_dir, ".srt", ".err")
         people = []
+        about = read_about(cfg)
         for k, p in cfg.people.items():
             chk = cfg.out / "refs_check" / k
             photos = []
@@ -3047,6 +3070,7 @@ def cmd_ui(cfg, a):
                     photos.append(dict(photo=f.name, crop=crop, used=used))
             people.append(dict(key=k, name=p["name"], refs_dir=str(p["refs"]), photos=photos, born=p["born"],
                                threshold=p["threshold"], picture=p["picture"],
+                               about=about.get(k, {}),
                                faces=sorted(f.name for f in chk.glob("*.jpg")) if chk.is_dir() else []))
         return dict(
             videos=len(vids), videos_dir=" + ".join(str(r) for _, r in cfg.roots), host=HOST,
@@ -3544,6 +3568,12 @@ def cmd_ui(cfg, a):
                 config_set(cfg.path, sec, key, val)
                 reload()
                 return self.send({"ok": True})
+            if path.startswith("/api/about/"):   # aka, relation, died, notes
+                key = path[11:]
+                if key not in cfg.people:
+                    raise ValueError("no such person")
+                save_about(cfg, key, json.loads(self.body()))
+                return self.send({"ok": True})
             if path.startswith("/api/person/"):
                 key, what = path[12:].split("/")
                 if key not in cfg.people:
@@ -3774,7 +3804,7 @@ async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]
  let h=`<div class="card bar2"><b>People</b><select id="pps2">${[['first','A–Z by first name'],['last','A–Z by last name'],['time','Most screen time'],['videos','In the most videos']].map(([k,v])=>`<option value="${k}" ${how===k?'selected':''}>${v}</option>`).join('')}</select>
   <span class="mut">${S.people.length} people</span></div>`;
  h+='<div class="grid">'+S.people.slice().sort(order).map(p=>{const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
-  return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b><br>
+  return `<div class="card pcard" onclick="show('people/${p.key}')">${avatar(p)}<div><b style="font-size:17px">${esc(p.name)}</b>${p.about&&p.about.relation?` <span class="mut">· ${esc(p.about.relation)}</span>`:''}<br>
   <span class="mut">${mine.length} videos · ${fmt(t)} on screen</span></div></div>`}).join('')+
   `<div class="card"><b>Add a person</b><div class="bar2" style="margin-top:8px"><input id="np" placeholder="Name, e.g. Tom" onkeydown="if(event.key==='Enter')addPerson()"><button class="go" onclick="addPerson()">Add</button></div></div></div>`;
  h+=`<h2 style="margin:22px 0 6px">Faces to name</h2><p class="mut" style="margin-top:0">Faces that don't match anyone yet, newest videos first (pick one video
@@ -3852,6 +3882,12 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  <label class="mut" title="facefind won't guess them in videos filmed before this year">Born <input id="pborn" value="${p.born||''}" placeholder="year" style="width:70px;padding:4px 6px"></label>
  <button class="go" style="background:var(--mut)" onclick="renameP('${p.key}')">Rename</button>
  <button class="go" style="background:var(--mut)" onclick="removeP('${p.key}')">Remove</button></div></div>
+ <div class="card" id="about"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">About ${esc(p.name)}</b><span class="mut" id="absaved"></span></div>
+  <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));margin:8px 0">
+   <label class="mut">Also called<input data-a="aka" value="${esc(p.about.aka||'')}" placeholder="Grandpa Joe, J.R."></label>
+   <label class="mut">Who they are<input data-a="relation" value="${esc(p.about.relation||'')}" placeholder="Rory's father"></label>
+   <label class="mut">Died<input data-a="died" value="${esc(p.about.died||'')}" placeholder="year"></label></div>
+  <label class="mut">Notes<textarea data-a="notes" rows="3" style="width:100%" placeholder="Anything worth remembering">${esc(p.about.notes||'')}</textarea></label></div>
  ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
    `<div data-y="${y}" title="${y}: ${fmt(years[y]||0)}"><i style="height:${years[y]?Math.max(4,100*years[y]/ymax):0}%"></i><span>${(y1-y0>12&&y%5)?'':y}</span></div>`).join('')}</div>
    ${undated?`<p class="mut">${undated} more video${undated>1?'s have':' has'} no date in the file name or the video itself, so ${undated>1?'they\'re':'it\'s'} not shown here. Add dates in dates.csv (set source to “you”).</p>`:''}</div>`:''}
@@ -3872,6 +3908,8 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
   <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
  loadTeach(p);
+ for(const el of document.querySelectorAll('#about [data-a]'))el.onchange=async()=>{const k=el.dataset.a;
+  if((await post('/api/about/'+p.key,{[k]:el.value})).ok){p.about[k]=el.value;$('#absaved').textContent='Saved ✓'}else $('#absaved').textContent='Not saved — try again'};
  $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$('#ppq').value.toLowerCase(),per=24,
