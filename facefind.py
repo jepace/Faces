@@ -122,7 +122,8 @@ class Cfg:
                 refs=P(p.get("refs", f"refs/{key}")),
                 google_name=p.get("google_name"),
                 threshold=float(p.get("threshold", self.threshold)),
-                born=int(p["born"]) if str(p.get("born", "")).isdigit() else None)
+                born=int(p["born"]) if str(p.get("born", "")).isdigit() else None,
+                picture=str(p.get("picture", "")))
         self.takeout = c.get("takeout", {})
         if self.takeout.get("path"):
             self.takeout["path"] = P(self.takeout["path"])
@@ -3045,7 +3046,7 @@ def cmd_ui(cfg, a):
                         if (chk / f"NOT_USED_{f.stem}.jpg").exists() else ""
                     photos.append(dict(photo=f.name, crop=crop, used=used))
             people.append(dict(key=k, name=p["name"], refs_dir=str(p["refs"]), photos=photos, born=p["born"],
-                               threshold=p["threshold"],
+                               threshold=p["threshold"], picture=p["picture"],
                                faces=sorted(f.name for f in chk.glob("*.jpg")) if chk.is_dir() else []))
         return dict(
             videos=len(vids), videos_dir=" + ".join(str(r) for _, r in cfg.roots), host=HOST,
@@ -3423,6 +3424,12 @@ def cmd_ui(cfg, a):
                     write_others(cfg, [r for r in read_others(cfg)
                                        if not set(filter(None, r["files"].split(";"))) <= gone])
                 return self.send({"ok": True})
+            if path.startswith("/api/picture/"):   # the face shown for a person
+                key, u = path[13:], qs.get("u", "")
+                if key not in cfg.people or not (u == "" or u.startswith("/out/refs_check/") or u.startswith("/api/crop?")):
+                    raise ValueError("not a picture facefind made")
+                config_set_person(cfg.path, key, "picture", json.dumps(u))
+                return self.send({"ok": True})
             if path.startswith("/api/born/"):
                 key = path[10:]
                 y = qs.get("y", "").strip()
@@ -3620,6 +3627,7 @@ input,select{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid va
 table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
 tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 .faces img{width:72px;height:72px;border-radius:8px;margin:2px;object-fit:cover}.faces img.bad{outline:3px solid var(--warn);opacity:.6}
+.tf .pic{position:absolute;left:2px;top:2px;cursor:pointer;color:#fff8;text-shadow:0 0 3px #000;font-size:15px;line-height:1}.tf .pic:hover,.tf .pic.on{color:#fc3}
 .thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
 a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
 .av{width:64px;height:64px;border-radius:50%;object-fit:cover;background:var(--line);flex:none}.big .av{width:96px;height:96px}
@@ -3745,7 +3753,15 @@ function ago(t){if(!t)return '';const s=(Date.now()/1000-t);return s<90?'just no
 // wire a filter bar: ids -> pref keys; any change redraws from page 1 and is remembered
 function wire(map,draw){for(const [id,key] of Object.entries(map)){const el=$('#'+id);if(!el)continue;
  if(el.tagName==='INPUT')el.value=pref(key,'');el[el.tagName==='INPUT'?'oninput':'onchange']=()=>{setPref(key,el.value);draw(1)}}}
-function avatar(p){const f=p.faces.find(f=>!f.startsWith('NOT_USED'));return f?`<img class="av" src="/out/refs_check/${p.key}/${encodeURIComponent(f)}">`:'<div class="av"></div>'}
+// a person's picture: the one you chose, else their first reference face, else their best moment in a video
+function avatar(p){const f=p.faces.find(f=>!f.startsWith('NOT_USED')),
+ s=!p.picture&&!f&&(cache.summary||[]).filter(r=>r.person===p.name&&r.thumbnail).sort((a,b)=>b.best_score-a.best_score)[0],
+ u=p.picture||(f?`/out/refs_check/${p.key}/${encodeURIComponent(f)}`:s?thumbOf(s):'');
+ if(!u&&!cache.summary)csv('summary').then(()=>document.querySelectorAll('div.av[data-k]').forEach(d=>{const q=S.people.find(x=>x.key===d.dataset.k);if(q)d.outerHTML=avatar(q)})).catch(()=>{});
+ return u?`<img class="av" src="${esc(u)}" style="object-fit:cover">`:`<div class="av" data-k="${p.key}"></div>`}
+async function setPic(key,u,btn){if((await post(`/api/picture/${key}?u=${encodeURIComponent(u)}`,{})).ok){S=await getStatus();
+ for(const a of document.querySelectorAll('.pcard .av'))if(a.tagName==='IMG'&&a.closest('.big'))a.src=u;
+ document.querySelectorAll('.tf .pic').forEach(b=>b.classList.remove('on'));btn&&btn.classList.add('on')}}
 const fmt=t=>{t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60);return h?`${h}h ${m}m`:m?`${m}m ${t%60}s`:`${t}s`};
 const rematch=msg=>`<span class="mut">${msg}</span> <button class="go" onclick="run('match');this.disabled=true;this.textContent='Re-matching… (see Home)'">Re-match now</button>`;
 
@@ -3884,6 +3900,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  $('#th').oninput=th;th();
  $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
 }
+function picBtn(p,u){return `<b class="pic ${p.picture===u?'on':''}" title="use as ${esc(p.name)}'s picture" onclick="event.stopPropagation();setPic('${p.key}','${esc(u)}',this)">★</b>`}
 async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const items=await (await fetch('/api/teach/'+p.key)).json();
  const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
@@ -3898,11 +3915,11 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  for(const xs of Object.values(batches))xs.sort((a,b)=>(+a.t||0)-(+b.t||0));
  box.innerHTML=`<div class="faces">${photos.map((x,i)=>`<span class="tf ${x.used||!x.crop?'':'bad'}" id="tp${i}" title="${esc(kind(x))}: ${esc(x.photo)}${x.crop&&!x.used?' — not used: doesn\'t look like the rest':''}">
    ${x.crop?`<img class="fimg ok" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="fimg">not checked yet</div>'}
-   <em class="tk">${kind(x)==='photo'?'photo':'named'}</em><button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
+   <em class="tk">${kind(x)==='photo'?'photo':'named'}</em>${x.crop&&x.used?picBtn(p,`/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}`):''}<button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
   `<div class="faces" style="margin-top:8px">${Object.keys(batches).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).flatMap(f=>batches[f]).map(x=>{const i=items.indexOf(x);
    return `<span class="tf" id="tf${i}" title="${esc(x.file)} @ ${x.time} — click to watch">
    <span class="click" onclick="play('${esc(q1(x.file))}',${+x.t||+x.seconds||0},'${esc(q1(x.file))} @ ${x.time}')">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}</span>
-   <em class="tk">✓</em><button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div>`+
+   <em class="tk">✓</em>${x.box?picBtn(p,`/api/crop?file=${encodeURIComponent(x.file)}&t=${x.t}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.wh)}`):''}<button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div>`+
   (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
    <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
    <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');

@@ -89,7 +89,8 @@ as a way to find footage of Rory's late father.
   (`removed_as_not`, in match and others), so look-alikes aren't guessed as them again. Naming the same face as
   them later deletes the matching removed fingerprint (`forget_not`: newer answer wins).
   a ✓ face becomes a ✗ (/api/uncorrect_many reject=true). With no refs left, match clears its outputs and still
-  runs --then-others instead of exiting. The person page shows photos + named + ✓ faces as one list ('How facefind recognizes X').
+  runs --then-others instead of exiting. `[people.x] picture` (★ on any face on the person page, /api/picture) is their
+  picture; else first ref face; else best match thumbnail. The person page shows photos + named + ✓ faces as one list ('How facefind recognizes X').
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
   SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
 - Reference selection (`choose_ref_faces`): in each photo, it picks the face that agrees best with the person's
