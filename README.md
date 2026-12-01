@@ -74,6 +74,8 @@ Settings → **Also look in these folders**, one per line (or `more_videos = ["/
   **not the same video**. `duplicates.csv` has the full list.
 - **A page for every video** (click a title on Videos, "details" in Library, or the link under the player): give it a
   title, date, place, tags, notes and a ★; see who's in it (play any appearance) and what was said (searchable).
+  **Where it is** shows its path on Tigger, and on Windows and the Mac (set how they see the share in Settings → Your
+  videos), each with Copy, plus **⬇ Download original** to save the file and send it to someone.
   Your video drive stays untouched: this lives in `catalog.csv` (a spreadsheet), tied to each file's fingerprint so
   it follows a video that's moved or renamed. The Videos search box looks in titles, places, tags and notes too,
   and "★ Favorites" is a filter.

@@ -3146,7 +3146,17 @@ def cmd_ui(cfg, a):
                     v = FaceDB(cfg).meta["videos"].get(r)
                     srt = cfg.subs_dir / (r + ".srt")
                     lines = [dict(t=a, said=t) for a, b, t in parse_srt(srt)][:400] if srt.exists() else []
-                    return self.send(dict(file=r, size=st.st_size, meta=meta, date=dates.get(r, {}),
+                    paths = {"Tigger": str(src)}
+                    main = cfg.videos.resolve()
+                    try:   # the same file as the other computers see the share (Settings → Your videos)
+                        sub = src.relative_to(main)
+                        for who, key, sep in (("Windows", "windows_path", "\\"), ("Mac", "mac_path", "/")):
+                            base = str(cfg.ui.get(key, "") or "").rstrip("\\/")
+                            if base:
+                                paths[who] = base + sep + sep.join(sub.parts)
+                    except ValueError:
+                        pass
+                    return self.send(dict(file=r, size=st.st_size, meta=meta, date=dates.get(r, {}), paths=paths,
                                           duration=v["duration"] if v else None, faces=v["n"] if v else 0,
                                           dup=dupes(cfg).get(r, ""), excluded=r in excluded(cfg), transcript=lines))
                 if path.startswith("/api/teach/"):   # what you've told facefind about one person
@@ -3258,6 +3268,8 @@ def cmd_ui(cfg, a):
                 if path.startswith("/api/vtt/"):
                     f = inside(cfg.subs_dir, path[9:] + ".srt")
                     return self.send(srt_to_vtt(f) if f.exists() else "WEBVTT\n", "text/vtt; charset=utf-8")
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return   # the page went away before we answered
             except (ValueError, OSError):
                 log_error(cfg, "ui GET", path)
             except Exception:
@@ -3274,6 +3286,8 @@ def cmd_ui(cfg, a):
         def do_POST(self):
             try:
                 return self.post()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return   # the page went away (reloaded, closed) before we answered: nothing to report
             except Exception as e:   # tell the page what went wrong, in words
                 log_error(cfg, "ui POST", self.path)
                 return self.send({"ok": False, "msg": f"{type(e).__name__}: {e}"}, code=400)
@@ -3460,7 +3474,7 @@ def cmd_ui(cfg, a):
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree"},
                            "transcribe": {"whisper", "model", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
-                           "ui": {"play_cache_gb"},
+                           "ui": {"play_cache_gb", "windows_path", "mac_path"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
                                       "smtp_user", "smtp_password"}}
                 if key not in allowed.get(sec, ()):
@@ -4119,6 +4133,8 @@ const SET=[
  ['Your videos',[[null,'videos','Videos folder','text','Where the home videos are (read only; nothing is written there). E.g. /tank/media/home-videos or Z:/'],
    [null,'more_videos','Also look in these folders','lines','One folder per line, e.g. an iPhone dump. Only its videos are used (photos are skipped, and so are the short clips iPhones keep next to Live Photos). Shown in Library under the folder\'s name.'],
    [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.'],
+   ['ui','windows_path','Videos folder as Windows sees it','text','So a video\'s page can show its Windows path to copy, e.g. \\\\tigger\\Video or Z:\\'],
+   ['ui','mac_path','Videos folder as the Mac sees it','text','e.g. /Volumes/Video (Finder: Go → Go to Folder… takes this)'],
    ['ui','play_cache_gb','Space for browser copies (GB)','number','Videos a browser can\'t play (DV, old camera clips) are converted once and kept in out/playable. 20 GB by default; the least recently watched go first.']]],
  ['Scanning',[['scan','interval','Seconds between frames','number','2 = default. 1 catches quick cameos (needs a re-scan); 4 is twice as fast.'],
    ['scan','workers','Videos at once','number','Default: half your CPU cores.'],
@@ -4343,6 +4359,11 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
    <div class="bar2" style="margin-top:10px"><button class="go" style="background:var(--mut)" onclick="run('process',{only:['${f}'],rescan:${v.faces?'true':'false'}})">${v.faces?'Re-scan':'Process it'}</button>
     <button class="go" style="background:var(--mut)" onclick="post('/api/exclude',{files:['${f}'],on:${v.excluded?'false':'true'}}).then(()=>{rematchSoon();loadVideoPage('${f}')})">${v.excluded?'Look for people again':'Nobody we know is in it'}</button></div></div>
  </div>
+ <div class="card"><b>Where it is</b>
+  ${Object.entries(v.paths).map(([who,p])=>`<div class="bar2" style="margin-top:6px"><span class="mut" style="width:70px">${esc(who)}</span>
+   <input readonly value="${esc(p)}" style="flex:1;font-family:monospace;font-size:13px" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>`).join('')}
+  ${Object.keys(v.paths).length<2?'<p class="mut small">To also see the Windows or Mac path here, set how they see the share in Settings → Your videos.</p>':''}
+  <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}" download="${esc(file.split('/').pop())}">⬇ Download original (${(v.size/1e6).toFixed(0)} MB)</a></p></div>
  <div class="card"><b>What was said</b>${v.transcript.length?`<input id="vtq" placeholder="find in the transcript" style="margin-left:10px">
    <div id="vtr" style="max-height:420px;overflow:auto;margin-top:8px">${v.transcript.map(x=>`<div class="click lrow" data-s="${esc(x.said.toLowerCase())}" onclick="play('${f}',${Math.max(0,x.t-1)},'${f} @ ${hms(x.t)}')"><span class="mut">${hms(x.t)}</span> ${esc(x.said)}</div>`).join('')}</div>`:
    '<p class="mut">No transcript yet.</p>'}</div>`;
@@ -4352,6 +4373,10 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
  $('#vfav').onclick=e=>{const on=e.target.textContent!=='★';e.target.textContent=on?'★':'☆';save({favorite:on?'1':''})};
  $('#vdate').onchange=async e=>{const d=e.target.value.trim();if(!d)return;const r=await post('/api/date',{file,date:d});if(r.ok){$('#vsaved').textContent='saved ✓';cache.dates=undefined}};
  if($('#vtq'))$('#vtq').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#vtr .lrow').forEach(x=>x.hidden=q&&!x.dataset.s.includes(q))}}
+// copy works on plain http too (the clipboard API needs https, which a home server doesn't have)
+function copyText(input,btn){input.select();let ok=false;try{ok=document.execCommand('copy')}catch(e){}
+ if(!ok&&navigator.clipboard)navigator.clipboard.writeText(input.value).then(()=>{},()=>{});
+ btn.textContent='Copied ✓';setTimeout(()=>btn.textContent='Copy',1500)}
 function vidCard(r){const th=thumbOf(r),d=realDate(r),f=esc(q1(r.file)),parts=r.file.split('/'),name=parts.pop();
  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${f}',${secs(r.best_at)},'${f}')">`:
   `<div class="thumb noimg" style="aspect-ratio:4/3;cursor:pointer" onclick="play('${f}',0,'${f}')">▶ play</div>`}
