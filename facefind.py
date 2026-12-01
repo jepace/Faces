@@ -403,6 +403,13 @@ def read_image(path, max_side=1600):
     return cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA) if s < 1 else img
 
 
+def seek_args(t):
+    """ffmpeg input options for the exact frame at t: jump fast to a few seconds before, then decode
+    up to t. (A plain fast seek lands on a keyframe in camcorder .mts/.ts files: the wrong picture.)"""
+    pre = max(0.0, t - 3)
+    return ["-ss", f"{pre:.2f}", "-i"], ["-ss", f"{t - pre:.2f}"]
+
+
 def video_filter(cfg, fps=True):
     vf = "scale='trunc(iw*sar/2)*2':ih,setsar=1"   # un-squish anamorphic DV/SD
     if fps:
@@ -551,7 +558,9 @@ def _scan_video(path, dest, cfg):
                 if min(face[2], face[3]) < cfg.min_face_scan:
                     continue
                 e, _ = embed(_rec, img, face)
-                T.append(i * cfg.interval)
+                # ffmpeg's fps filter hands over the last frame of each interval-long window centred
+                # on i*interval, i.e. the picture from ~i*interval + interval/2: record that time
+                T.append(i * cfg.interval + cfg.interval / 2)
                 B.append(face[:4])
                 S.append(face[14])
                 E.append(e)
@@ -563,7 +572,8 @@ def _scan_video(path, dest, cfg):
                 score=np.array(S, np.float32),
                 emb=np.array(E, np.float16).reshape(-1, 128),
                 duration=np.float32(len(frames) * cfg.interval),
-                frame_wh=np.array(wh, np.int32), interval=np.float32(cfg.interval))
+                frame_wh=np.array(wh, np.int32), interval=np.float32(cfg.interval),
+                tmid=np.int8(1))
         os.replace(part, dest)    # only complete files count as done
         return {"faces": len(T), "duration": len(frames) * cfg.interval,
                 "secs": time.time() - t0}
@@ -763,6 +773,10 @@ class FaceDB:
             vids = db.meta["videos"]
             gone = [r for r in vids if r not in have]
             new = [r for r in have if r not in vids or abs(vids[r]["mtime"] - have[r][1]) > 1e-3]
+            if db.meta.get("tfix") != 1:   # older databases hold times half an interval early: rebuild once
+                gone, new = list(vids), list(have)
+                vids = {}
+                db.meta.update(n=0, gen=db.meta["gen"] + 1, tfix=1)
             if not gone and not new:
                 return db
             live = sum(v["n"] for r, v in vids.items() if r not in gone and r not in new)
@@ -781,7 +795,10 @@ class FaceDB:
                         d = np.load(have[r][0])
                         k = len(d["t"])
                         fhs["emb"].write(np.asarray(d["emb"], np.float16).reshape(-1, 128).tobytes())
-                        fhs["t"].write(np.asarray(d["t"], np.float32).tobytes())
+                        t = np.asarray(d["t"], np.float32)
+                        if "tmid" not in d.files:   # scanned before the time fix
+                            t = t + np.float32(d["interval"]) / 2
+                        fhs["t"].write(t.tobytes())
                         fhs["box"].write(np.asarray(d["box"], np.float32).reshape(-1, 4).tobytes())
                         fhs["score"].write(np.asarray(d["score"], np.float16).tobytes())
                         vids[r] = dict(start=n, n=k, mtime=have[r][1], duration=float(d["duration"]),
@@ -1560,8 +1577,8 @@ def segments(times_scores, interval):
 def thumbnail(cfg, video, t, box, frame_wh, label, dest):
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         f = os.path.join(td, "f.jpg")
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{t:.2f}",
-                        "-i", str(video), "-frames:v", "1", "-vf", video_filter(cfg, fps=False),
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *seek_args(t)[0],
+                        str(video), *seek_args(t)[1], "-frames:v", "1", "-vf", video_filter(cfg, fps=False),
                         "-q:v", "3", f], capture_output=True)
         img = cv2.imread(f)
     if img is None:
@@ -1732,8 +1749,8 @@ def grab_face(cfg, video, t, box, frame_wh, dest, mark=False):
     for crops that become reference photos)."""
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         f = os.path.join(td, "f.jpg")
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{t:.2f}", "-i",
-                        str(video), "-frames:v", "1", "-vf", video_filter(cfg, fps=False),
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *seek_args(t)[0],
+                        str(video), *seek_args(t)[1], "-frames:v", "1", "-vf", video_filter(cfg, fps=False),
                         "-q:v", "2", f], capture_output=True, timeout=300)
         img = cv2.imread(f)
     if img is None:
@@ -1766,8 +1783,8 @@ def faces_in_frame(cfg, src, t):
     import hashlib
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         f = os.path.join(td, "f.png")
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", f"{t:.2f}", "-i", str(src),
-                        "-frames:v", "1", "-vf", "scale='trunc(iw*sar/2)*2':ih,setsar=1", f],
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *seek_args(t)[0], str(src),
+                        *seek_args(t)[1], "-frames:v", "1", "-vf", "scale='trunc(iw*sar/2)*2':ih,setsar=1", f],
                        capture_output=True, timeout=120)
         img = cv2.imread(f)
     if img is None:
