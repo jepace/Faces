@@ -1062,6 +1062,31 @@ def cmd_thumbs(cfg, a):
         print("\nStopped. Pictures already cut are kept.")
 
 
+def removed_as_not(cfg, no):
+    """Faces you ✕'d on someone's page (kept in refs/<key>/removed/ with their fingerprint) count
+    as "not them", exactly like a ✗ answer, so they aren't guessed as that person again."""
+    for k, p in cfg.people.items():
+        d = p["refs"] / "removed"
+        fps = [np.load(f).astype(np.float32).reshape(128) for f in sorted(d.glob("*.npy"))] if d.is_dir() else []
+        if fps:
+            e = np.stack(fps)
+            e /= np.linalg.norm(e, axis=1, keepdims=True) + 1e-9
+            no[k] = np.concatenate([no[k], e]) if k in no else e
+    return no
+
+
+def forget_not(cfg, key, fps):
+    """You named a face as someone after ✕-ing it on their page: the newer answer wins."""
+    d = cfg.people[key]["refs"] / "removed"
+    if not d.is_dir() or not len(fps):
+        return
+    F = np.stack([f / (np.linalg.norm(f) + 1e-9) for f in fps])
+    for f in d.glob("*.npy"):
+        e = np.load(f).astype(np.float32).reshape(128)
+        if (F @ (e / (np.linalg.norm(e) + 1e-9))).max() >= 0.95:
+            f.unlink()
+
+
 def drop_rejected(cfg, refs, no, say=False):
     """✗ beats ✓: a reference (photo or ✓ face) that is one of that person's ✗ faces stops counting."""
     for k, n in no.items():
@@ -1286,6 +1311,7 @@ def cmd_match(cfg, a):
     JUNK = getattr(correction_faces, "junk", None) if corr else None
     for k, e in yes.items():   # a ✓ in the player = that exact face is a reference
         refs[k] = np.concatenate([refs[k], e]) if k in refs else e
+    no = removed_as_not(cfg, dict(no))
     drop_rejected(cfg, refs, no, say=True)   # ✗ beats ✓
     if corr:
         print(f"  + your corrections: {sum(len(v) for v in yes.values())} ✓ (used as references), "
@@ -1502,6 +1528,8 @@ def cmd_others(cfg, a):
         junk = getattr(correction_faces, "junk", None)
         for k, e in yes.items():
             refs[k] = np.concatenate([refs[k], e]) if k in refs else e
+    if refs:
+        no = removed_as_not(cfg, dict(no))
         drop_rejected(cfg, refs, no)
     NO = np.concatenate(list(no.values())) if no else None   # faces you said aren't who we guessed
     R = np.concatenate(list(refs.values())) if refs else np.zeros((0, 128), np.float32)
@@ -1702,11 +1730,14 @@ def name_group(cfg, group, key, images=None):
     dest = cfg.people[key]["refs"]
     dest.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d%H%M%S")
+    fps = []
     for src in srcs:
         out = dest / f"from_video_{stamp}_{src.name}"
         shutil.copyfile(src, out)
         if src.with_suffix(".npy").exists():   # so it never has to look for the face again
             shutil.copyfile(src.with_suffix(".npy"), out.with_suffix(".npy"))
+            fps.append(np.load(src.with_suffix(".npy")).astype(np.float32).reshape(128))
+    forget_not(cfg, key, fps)
     drop_group_row(cfg, images)
     return len(srcs)
 
@@ -3043,6 +3074,7 @@ def cmd_ui(cfg, a):
                 d.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, d / f"from_player_{fid}.jpg")
                 shutil.copyfile(src.with_suffix(".npy"), d / f"from_player_{fid}.npy")
+                forget_not(cfg, key, [np.load(src.with_suffix(".npy")).astype(np.float32).reshape(128)])
                 return self.send({"ok": True, "key": key, "name": cfg.people[key]["name"]})
             if path == "/api/correct_many":   # answer a whole group at once
                 j = json.loads(self.body())
