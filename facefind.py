@@ -3769,7 +3769,8 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 </main>
 <div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls crossorigin="anonymous"><track id="pk" kind="subtitles" srclang="en" label="What was said" default></video>
 <p id="pt"></p><p style="margin:0"><a id="pdet" href="#" onclick="closeP()" style="color:#9cd">details, title & notes for this video ›</a></p>
-<div class="pctl"><button onclick="step(-1)" title="key: p">◀ Previous</button><button onclick="step(1)" title="key: n">Next ▶</button><span id="papp" class="chips"></span></div>
+<div class="pctl"><button onclick="step(-1)" title="key: p">◀ Previous</button><button onclick="step(1)" title="key: n">Next ▶</button>
+<button onclick="nobodyHere(this)" title="facefind stops guessing anyone in this video">✗ Nobody we know is in this video</button><span id="papp" class="chips"></span></div>
 <div class="pctl" id="pfix"></div><div class="pctl" id="pmsg"></div><div class="pctl"><button onclick="closeP()">Close (Esc)</button></div></div></div>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -4383,6 +4384,14 @@ async function jobHere(name,opts){const r=await run(name,opts);if(!r.ok)return;c
 
 // ---------------------------------------------------------------- player
 let PL={file:'',apps:[],here:''};
+// the guesses for this video: one chip per person (how many times); click = their next appearance
+function appChips(){const by={};for(const a of PL.apps)(by[a.who]??=[]).push(a.s);
+ $('#papp').innerHTML=Object.keys(by).length?'<span class="mut" style="border:0;cursor:default">Guessed here:</span>'+Object.entries(by).sort((a,b)=>b[1].length-a[1].length).map(([w,ts])=>
+  `<span title="click: ${esc(w)}'s next appearance" onclick="nextOf('${esc(q1(w))}')">${esc(w)} ×${ts.length}</span>`).join(''):''}
+function nextOf(w){const v=$('#pv'),ts=PL.apps.filter(a=>a.who===w).map(a=>a.s).sort((a,b)=>a-b);seek(ts.find(t=>t>v.currentTime+1)??ts[0])}
+async function nobodyHere(btn){if(!(await post('/api/exclude',{files:[PL.file],on:true})).ok)return;
+ PL.apps=[];appChips();btn.outerHTML='<b class="warn">✗ Marked: nobody we know is in this video. Its guesses disappear after the update.</b>';
+ cache.lib=undefined;rematchSoon()}
 async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};$('#pdet').href='#videos/'+encodeURIComponent(file);
  $('#pk').src='/api/vtt/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
  v.removeAttribute('src');v.load();
@@ -4401,7 +4410,7 @@ async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};$
  poll(false);
  const I=S.interval||2,seg=await csv('segments');
  PL.apps=seg.filter(g=>g.file===file).map(g=>({who:g.person,s:secs(g.start),e:secs(g.end)+I})).sort((a,b)=>a.s-b.s);
- $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');
+ appChips();
  v.ontimeupdate=fixbar;buildFix();PL.faces=[]}
 async function showFail(file,code,label,me){const info=(await (await fetch('/api/probe/'+enc(file))).json()).info;
  $('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
@@ -4443,7 +4452,7 @@ async function fix(key,verdict){const v=$('#pv'),t=v.currentTime;v.pause();
  const j=await post('/api/correct',{file:PL.file,t,person:key,verdict});if(!j.ok)return;
  if(verdict==='no'){   // take it off the list right away; the re-match makes it permanent
   PL.apps=PL.apps.filter(a=>!(a.who===p.name&&t>=a.s-1&&t<=a.e+1));
-  $('#papp').innerHTML=PL.apps.map(a=>`<span onclick="seek(${a.s})">${esc(a.who)} ${hms(a.s)}</span>`).join('');fixbar()}
+  appChips();fixbar()}
  const row=document.querySelector(`#pfix .prow[data-k="${key}"] .pst`);
  const msg=`${verdict==='yes'?'✓':'✗'} saved at ${hms(t)} — updating everywhere in a moment`;
  if(row)row.textContent=msg;else $('#pmsg').textContent=`${msg} (${p.name})`;
