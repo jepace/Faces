@@ -79,8 +79,10 @@ as a way to find footage of Rory's late father.
   2 min, reset on config change) and results are found with one os.walk of out/ (`results`). The page never sits
   blank: getStatus has a 60 s timeout and shows a banner on slowness/failure; status checks never overlap.
 - UI edits the config text in place (`config_add_person`, `config_set_person`, validated with tomllib) and
-  reloads it when its mtime changes. Uploads go into refs/<key>/; removing a photo (✕, /api/setaside) moves it and its .npy to refs/<key>/removed/,
-  never deletes. The person page shows photos + named + ✓ faces as one list ('How facefind recognizes X').
+  reloads it when its mtime changes. Uploads go into refs/<key>/; ✕ on a reference means 'not them': a photo/named
+  crop is moved (with its .npy) to refs/<key>/removed/ (out of the way, not deleted) so its scan faces return to the pool;
+  a ✓ face becomes a ✗ (/api/uncorrect_many reject=true). With no refs left, match clears its outputs and still
+  runs --then-others instead of exiting. The person page shows photos + named + ✓ faces as one list ('How facefind recognizes X').
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
   SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
 - Reference selection (`choose_ref_faces`): in each photo, it picks the face that agrees best with the person's

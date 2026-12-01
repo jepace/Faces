@@ -1290,8 +1290,21 @@ def cmd_match(cfg, a):
     if corr:
         print(f"  + your corrections: {sum(len(v) for v in yes.values())} ✓ (used as references), "
               f"{sum(len(v) for v in no.values())} ✗ (faces that are NOT that person)")
-    if not refs:
-        no_refs_exit()
+    if not refs:   # nobody to look for (yet, or any more): clear old results, keep 'Faces to name' current
+        o = cfg.out
+        print("  Nobody has reference faces right now, so no one is matched. Name faces on the People tab.")
+        write_csv(o / "hits.csv", ["file", "person", "time", "seconds", "score"], [])
+        write_csv(o / "segments.csv", ["file", "person", "start", "end", "length_s", "peak_score", "frames",
+                                       "peak_at", "box", "frame_wh", "rgroup"], [])
+        write_csv(o / "summary.csv", ["file", "person", "duration", "seconds_on_screen", "appearances",
+                                      "first_seen", "best_score", "best_at", "thumbnail", "date", "date_from"], [])
+        write_csv(o / "scores.csv", ["file", "person", "best_score", "best_at", "frames_matched"], [])
+        write_csv(o / "matrix.csv", ["file", "duration"], [])
+        cmd_index(cfg, a)
+        if getattr(a, "then_others", False):
+            a.top, a.min_videos, a.scanned = getattr(a, "top", 40), None, True
+            cmd_others(cfg, a)
+        return
     keys = list(refs)
     NEG = [no.get(k) for k in keys]
     names = [cfg.people[k]["name"] for k in keys]
@@ -3188,8 +3201,12 @@ def cmd_ui(cfg, a):
                 f = cfg.out / "corrections.csv"
                 rows = list(csv.DictReader(open(f, encoding="utf-8")))
                 keep = [r for r in rows if (r["file"], r["seconds"], r["person"]) not in drop]
+                if j.get("reject"):   # ✕ on a face they'd confirmed: it's NOT them, so it goes back into play
+                    stamp = time.strftime("%Y-%m-%d %H:%M")
+                    keep += [dict(r, verdict="no", added=stamp) for r in rows
+                             if (r["file"], r["seconds"], r["person"]) in drop and r["verdict"] == "yes"]
                 write_csv(f, CORR_HEADER, [[r.get(k, "") for k in CORR_HEADER] for r in keep])
-                return self.send({"ok": True, "removed": len(rows) - len(keep)})
+                return self.send({"ok": True})
             if path == "/api/uncorrect":
                 j = json.loads(self.body())
                 f = cfg.out / "corrections.csv"
@@ -3464,7 +3481,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
   <div class="drop" id="drop" style="padding:10px">Or drop photos of ${esc(p.name)} here. Best: clear faces from different ages and angles. Group photos are fine; it picks out ${esc(p.name)}.</div><div id="upm"></div>
   <div id="teach"><p class="mut">Loading…</p></div>
   <p class="mut" style="margin-top:10px">Everything here teaches facefind what ${esc(p.name)} looks like, and grows as you name and confirm faces.
-   ✕ removes one (a photo is moved to <code>${esc(p.refs_dir)}/removed</code>, never deleted); facefind re-matches by itself.</p></div>
+   If one isn't ${esc(p.name)}, click its ✕: it stops counting, and faces from your videos go back to be named.</p></div>
  <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
   <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
@@ -3515,19 +3532,22 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const batches={};for(const x of yes)(batches[x.added]??=[]).push(x);
  box.innerHTML=`<div class="faces">${photos.map((x,i)=>`<span class="tf ${x.used||!x.crop?'':'bad'}" id="tp${i}" title="${esc(kind(x))}: ${esc(x.photo)}${x.crop&&!x.used?' — not used: doesn\'t look like the rest':''}">
    ${x.crop?`<img class="fimg ok" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="fimg">not checked yet</div>'}
-   <em class="tk">${kind(x)==='photo'?'photo':'named'}</em><button title="remove" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
+   <em class="tk">${kind(x)==='photo'?'photo':'named'}</em><button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
   Object.entries(batches).sort((a,b)=>b[0].localeCompare(a[0])).map(([when,xs])=>`<div class="tb">
    <div class="bar2" style="margin:10px 0 4px"><span class="mut">${xs.length} confirmed ${esc(when)}</span>
-   ${xs.length>1?`<button class="go" style="background:var(--warn);padding:3px 10px" onclick="unteach(${JSON.stringify(xs.map(x=>items.indexOf(x)))},this.closest('.tb'))">Remove all ${xs.length}</button>`:''}</div>
-   <div class="faces">${xs.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tf${i}" title="confirmed: ${esc(x.file)} @ ${x.time}">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}<em class="tk">✓</em><button title="remove" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div></div>`).join('')+
+   ${xs.length>1?`<button class="go" style="background:var(--warn);padding:3px 10px" onclick="unteach(${JSON.stringify(xs.map(x=>items.indexOf(x)))},this.closest('.tb'))">✕ None of these are ${esc(p.name)}</button>`:''}</div>
+   <div class="faces">${xs.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tf${i}" title="confirmed: ${esc(x.file)} @ ${x.time}">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}<em class="tk">✓</em><button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div></div>`).join('')+
   (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
    <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
    <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');
  faceProgress('#teach')}
 let TEACH={};
-async function unteach(idx,block){const rows=idx.map(i=>TEACH.items[i]).map(x=>({file:x.file,seconds:x.seconds,person:x.person}));
- if(idx.length>1&&!confirm(`Remove these ${idx.length} faces from ${TEACH.p.name}?`))return;
- const r=await post('/api/uncorrect_many',{rows});if(!r.ok)return;
+// ✕ on a face they confirmed = "not them": it stops counting and goes back to be named / re-guessed.
+// (Undo on a "not them" answer just takes that answer back.)
+async function unteach(idx,block){const its=idx.map(i=>TEACH.items[i]),rows=its.map(x=>({file:x.file,seconds:x.seconds,person:x.person}));
+ const reject=its.every(x=>x.verdict==='yes');
+ if(idx.length>1&&!confirm(`None of these ${idx.length} are ${TEACH.p.name}? They go back to be named.`))return;
+ const r=await post('/api/uncorrect_many',{rows,reject});if(!r.ok)return;
  for(const i of idx){const e=$('#tf'+i)||$('#tn'+i);if(e)e.remove()}
  if(block&&!block.querySelector('.tf'))block.remove();
  cache.corrections=undefined;rematchSoon()}
@@ -3552,7 +3572,8 @@ async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New 
 async function removeP(key){const p=S.people.find(x=>x.key===key);
  if(confirm(`Remove ${p.name}? Their photos stay in ${p.refs_dir}, so you can add them back later.`)&&(await post(`/api/person/${key}/remove`)).ok){S=await getStatus();cache={};run('match');show('people')}}
 async function undoC(file,seconds,person,btn){if((await post('/api/uncorrect',{file,seconds,person})).ok){btn.closest('tr').remove();cache.corrections=undefined}}
-async function setAside(key,photo,el){if(!confirm('Remove this photo from '+(S.people.find(x=>x.key===key)||{}).name+'? (It is moved to the "removed" folder, not deleted.)'))return;
+// ✕ on a photo / named face: not them. A face named from a video goes back to be named.
+async function setAside(key,photo,el){
  if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){el.remove();rematchSoon()}}
 
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
