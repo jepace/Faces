@@ -88,6 +88,17 @@ class Cfg:
             sys.exit(f"{path} needs a line like:  videos = \"/path/to/home-videos\"")
         P = lambda v: (base / Path(v).expanduser()).resolve()
         self.videos = P(c["videos"])
+        # more folders of videos (an iPhone dump...). Their videos are named "<folder name>/...",
+        # the main folder's keep their plain names, so nothing already done is redone.
+        self.roots, seen = [("", self.videos)], {""}
+        for x in c.get("more_videos", []) or []:
+            root = P(x)
+            label = root.name or "videos"
+            n = 2
+            while label in seen:
+                label, n = f"{root.name}{n}", n + 1
+            seen.add(label)
+            self.roots.append((label, root))
         self.out = P(c.get("out", "facefind_out"))
         self.models = P(c.get("models", "models"))
         self.tmp = str(P(c["tmp"])) if c.get("tmp") else None
@@ -126,10 +137,47 @@ class Cfg:
         self.subs_dir = self.out / "transcripts"
 
 
+STILL_EXTS = IMAGE_EXTS | {".heic", ".heif", ".dng", ".gif"}
+
+
 def list_videos(cfg, everything=False):
-    return [p for p in sorted(cfg.videos.rglob("*"))
-            if p.suffix.lower() in VIDEO_EXTS and p.is_file() and not p.name.startswith("._")
-            and (everything or wanted(cfg, rel(cfg, p)))]
+    """Every video in every videos folder. Skips the 2-3 second clips iPhones keep next to each
+    Live Photo (IMG_1234.MOV beside IMG_1234.HEIC): in a phone dump there are thousands."""
+    out = []
+    for label, root in cfg.roots:
+        if not root.is_dir():
+            continue
+        files = [p for p in sorted(root.rglob("*")) if not p.name.startswith("._")]
+        stills = {(p.parent, p.stem.lower()) for p in files if p.suffix.lower() in STILL_EXTS}
+        for p in files:
+            if p.suffix.lower() in VIDEO_EXTS and (p.parent, p.stem.lower()) not in stills and p.is_file() \
+                    and (everything or wanted(cfg, rel(cfg, p))):
+                out.append(p)
+    return out
+
+
+def vpath(cfg, r):
+    """A video's name in facefind ("iPhone/2019/IMG_1.MOV") -> where it really is."""
+    for label, root in cfg.roots[1:]:
+        if r == label or r.startswith(label + "/"):
+            return root / r[len(label) + 1:]
+    return cfg.videos / r
+
+
+def inside_video(cfg, r):
+    """vpath, refusing anything that escapes its videos folder (../../etc)."""
+    q = vpath(cfg, r).resolve()
+    for _, root in cfg.roots:
+        try:
+            q.relative_to(root.resolve())
+            return q
+        except ValueError:
+            pass
+    raise ValueError("not inside a videos folder")
+
+
+def videos_ok(cfg):
+    return any(root.is_dir() for _, root in cfg.roots)
 
 
 def set_only(cfg, paths):
@@ -137,12 +185,12 @@ def set_only(cfg, paths):
     cfg.only = []
     for x in paths or []:
         q = Path(x).expanduser()
-        q = q.resolve() if q.is_absolute() or q.exists() else (cfg.videos / x).resolve()
+        q = q.resolve() if q.is_absolute() or q.exists() else vpath(cfg, x.strip("/")).resolve()
         try:
-            r = q.relative_to(cfg.videos.resolve()).as_posix()
+            r = rel(cfg, q)
         except ValueError:
-            sys.exit(f"{x} isn't inside your videos folder ({cfg.videos}).\n"
-                     f"Either move it there, or point `videos` in the config at its folder.")
+            sys.exit(f"{x} isn't inside your videos folders ({', '.join(str(r) for _, r in cfg.roots)}).\n"
+                     f"Add its folder in Settings (or `more_videos` in the config).")
         if not q.exists():
             sys.exit(f"Can't find {q}")
         cfg.only.append("" if r == "." else r)
@@ -154,7 +202,22 @@ def wanted(cfg, r):
 
 
 def rel(cfg, p):
-    return p.relative_to(cfg.videos).as_posix()   # stable across Tigger / SMB / NFS mounts
+    """A video's name in facefind: relative to its videos folder (stable across Tigger / SMB / NFS
+    mounts), with the folder's name in front for the extra folders."""
+    p = Path(p)
+    for label, root in sorted(cfg.roots[1:], key=lambda x: -len(str(x[1]))):
+        for base in {root, root.resolve()}:
+            try:
+                r = p.relative_to(base).as_posix()
+                return label if r == "." else f"{label}/{r}"
+            except ValueError:
+                pass
+    for base in {cfg.videos, cfg.videos.resolve()}:
+        try:
+            return p.relative_to(base).as_posix()
+        except ValueError:
+            pass
+    raise ValueError(f"{p} isn't in a videos folder")
 
 
 HOST = socket.gethostname()
@@ -913,13 +976,13 @@ def update_dates(cfg, rels):
         if d:
             rows.append([r, d, "name"])
             continue
-        d = ffprobe_date(cfg.videos / r)
+        d = ffprobe_date(vpath(cfg, r))
         probed += 1
         if d:
             rows.append([r, d, "metadata"])
             continue
         try:
-            d = time.strftime("%Y-%m-%d", time.localtime((cfg.videos / r).stat().st_mtime))
+            d = time.strftime("%Y-%m-%d", time.localtime(vpath(cfg, r).stat().st_mtime))
         except OSError:
             d = o["date"] if o else ""
         rows.append([r, d, "file time"])
@@ -1658,6 +1721,9 @@ def cmd_doctor(cfg, a):
         e = models_load_error(cfg)
         say(not e, "OpenCV can load the face models",
             OPENCV_NO_PROTOBUF.replace("\n", "\n           ") if "Protobuf" in e else e[-300:])
+    for label, root in cfg.roots[1:]:
+        say(root.is_dir(), f"more videos: {root} (shown as '{label}/')",
+            "check the folder in Settings, and that the share is mounted")
     vok = cfg.videos.is_dir()
     say(vok, f"videos folder {cfg.videos}",
         "check `videos` in the config, and that the share is mounted")
@@ -1724,9 +1790,9 @@ def whisper_selftest(cfg, exe):
 
 def cmd_status(cfg, a):
     """Where am I? How far along is each step?"""
-    vids = list_videos(cfg) if cfg.videos.is_dir() else []
+    vids = list_videos(cfg) if videos_ok(cfg) else []
     if not vids:
-        print(f"No videos found in {cfg.videos}. Is the share mounted?")
+        print(f"No videos found in {', '.join(str(r) for _, r in cfg.roots)}. Is the share mounted?")
     rs = [rel(cfg, v) for v in vids]
     sc = sum((cfg.faces_dir / (r + ".npz")).exists() for r in rs)
     se = sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs)
@@ -1736,7 +1802,7 @@ def cmd_status(cfg, a):
     def bar(done, total):
         k = int(20 * done / total) if total else 0
         return f"[{'#' * k}{'.' * (20 - k)}] {done}/{total}"
-    print(f"Videos:      {len(vids)} in {cfg.videos}")
+    print(f"Videos:      {len(vids)} in {' + '.join(str(r) for _, r in cfg.roots)}")
     print(f"Scanned:     {bar(sc, len(vids))}" + (f"  ({se} failed, see *.err)" if se else ""))
     print(f"Transcribed: {bar(tc, len(vids))}" + (f"  ({te} no audio/failed)" if te else ""))
     print("\nPeople:")
@@ -1901,7 +1967,7 @@ def cmd_reel(cfg, a):
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         parts = []
         for i, (d, f, s, ln) in enumerate(merged, 1):
-            src = cfg.videos / f
+            src = vpath(cfg, f)
             if not src.exists():
                 print(f"  [{i}/{len(merged)}] missing {f}, skipping")
                 continue
@@ -2159,7 +2225,7 @@ def config_set_person(path, key, field, value):
 def config_set(path, section, key, value):
     """Set `key = value` (value is a Python value) in [section] (None = top level), editing the
     text in place so comments survive. Adds the section if needed. Never writes a broken file."""
-    lit = json.dumps(value) if isinstance(value, str) else str(value).lower() \
+    lit = json.dumps(value) if isinstance(value, (str, list)) else str(value).lower() \
         if isinstance(value, bool) else str(value)
     lines = Path(path).read_text(encoding="utf-8").split("\n")
     hdr = [i for i, l in enumerate(lines) if re.match(r"\s*\[[^\]]+\]\s*(#.*)?$", l)]
@@ -2226,6 +2292,9 @@ def setup_problems(cfg):
     out = []
     if not cfg.videos.is_dir():
         out.append(("videos", f"Can't see the videos folder ({cfg.videos}). Set it in Settings."))
+    for label, root in cfg.roots[1:]:
+        if not root.is_dir():
+            out.append(("videos", f"Can't see the extra videos folder {root}. Is the share mounted?"))
     if missing_models(cfg.models):
         out.append(("models", "The face models aren't downloaded yet."))
     else:
@@ -2314,7 +2383,7 @@ def cmd_ui(cfg, a):
 
     def library():
         st, skipped = {}, excluded(cfg)
-        for v in list_videos(cfg, everything=True) if cfg.videos.is_dir() else []:
+        for v in list_videos(cfg, everything=True) if videos_ok(cfg) else []:
             r = rel(cfg, v)
             fz, tz = cfg.faces_dir / (r + ".npz"), cfg.subs_dir / (r + ".srt")
             e1, e2 = Path(str(fz) + ".err"), cfg.subs_dir / (r + ".err")
@@ -2335,7 +2404,7 @@ def cmd_ui(cfg, a):
 
     def status():
         reload()
-        vids = list_videos(cfg) if cfg.videos.is_dir() else []
+        vids = list_videos(cfg) if videos_ok(cfg) else []
         rs = [rel(cfg, v) for v in vids]
         people = []
         for k, p in cfg.people.items():
@@ -2351,7 +2420,7 @@ def cmd_ui(cfg, a):
                                threshold=p["threshold"],
                                faces=sorted(f.name for f in chk.glob("*.jpg")) if chk.is_dir() else []))
         return dict(
-            videos=len(vids), videos_dir=str(cfg.videos), host=HOST,
+            videos=len(vids), videos_dir=" + ".join(str(r) for _, r in cfg.roots), host=HOST,
             scanned=sum((cfg.faces_dir / (r + ".npz")).exists() for r in rs),
             scan_err=sum((cfg.faces_dir / (r + ".npz.err")).exists() for r in rs),
             transcribed=sum((cfg.subs_dir / (r + ".srt")).exists() for r in rs),
@@ -2436,10 +2505,10 @@ def cmd_ui(cfg, a):
                 if path.startswith("/out/"):
                     return self.send_file(inside(cfg.out, path[5:]))
                 if path.startswith("/video/"):
-                    return self.send_file(inside(cfg.videos, path[7:]))
+                    return self.send_file(inside_video(cfg, path[7:]))
                 if path.startswith("/api/playable/"):
                     r = path[14:]
-                    src = inside(cfg.videos, r)
+                    src = inside_video(cfg, r)
                     dest = inside(cfg.out / "playable", r + ".mp4")
                     if dest.exists():
                         os.utime(dest)   # recently played: keep it in the cache
@@ -2485,8 +2554,8 @@ def cmd_ui(cfg, a):
                            for i in range(len(ids))}
                     return self.send({"sim": sim, "fam": fam})
                 if path == "/api/faces_at":   # every face the scan saw nearest this moment
-                    d = np.load(cfg.faces_dir / (inside(cfg.videos, qs["file"]).relative_to(
-                        cfg.videos.resolve()).as_posix() + ".npz"))
+                    inside_video(cfg, qs["file"])
+                    d = np.load(inside(cfg.faces_dir, qs["file"] + ".npz"))
                     if not len(d["t"]):
                         return self.send([])
                     t0 = float(qs["t"])
@@ -2498,7 +2567,7 @@ def cmd_ui(cfg, a):
                                        "wh": wh} for i in idx])
                 if path == "/api/crop":   # one face, cut from a video frame, cached
                     import hashlib
-                    src = inside(cfg.videos, qs["file"])
+                    src = inside_video(cfg, qs["file"])
                     key = hashlib.sha1(f"{qs['file']}|{qs['t']}|{qs['box']}|marked".encode()).hexdigest()[:20]
                     dest = cfg.out / "crops" / f"{key}.jpg"
                     if not dest.exists():
@@ -2508,7 +2577,7 @@ def cmd_ui(cfg, a):
                             return self.send("no frame", "text/plain", 404)
                     return self.send_file(dest)
                 if path.startswith("/api/probe/"):
-                    return self.send({"info": probe(inside(cfg.videos, path[11:]))})
+                    return self.send({"info": probe(inside_video(cfg, path[11:]))})
                 if path.startswith("/api/vtt/"):
                     f = inside(cfg.subs_dir, path[9:] + ".srt")
                     return self.send(srt_to_vtt(f) if f.exists() else "WEBVTT\n", "text/vtt; charset=utf-8")
@@ -2548,7 +2617,7 @@ def cmd_ui(cfg, a):
                 return self.send({"ok": True})
             if path == "/api/detect_at":   # faces in the exact paused frame
                 j = json.loads(self.body())
-                ids = faces_in_frame(cfg, inside(cfg.videos, j["file"]), float(j["t"]))
+                ids = faces_in_frame(cfg, inside_video(cfg, j["file"]), float(j["t"]))
                 return self.send({"ok": True, "faces": [{"id": i, "url": f"/out/crops/live/{i}.jpg"} for i in ids]})
             if path == "/api/name_face":   # a face from the player becomes a reference (with fingerprint)
                 j = json.loads(self.body())
@@ -2574,7 +2643,7 @@ def cmd_ui(cfg, a):
             if path == "/api/exclude":   # "nobody we know is in here"
                 j = json.loads(self.body())
                 for f in j["files"]:
-                    inside(cfg.videos, f)
+                    inside_video(cfg, f)
                 set_excluded(cfg, j["files"], bool(j.get("on", True)))
                 if j.get("on", True):   # their faces stop waiting to be named too
                     gone = set(j["files"])
@@ -2592,7 +2661,7 @@ def cmd_ui(cfg, a):
                 j = json.loads(self.body())
                 if j["person"] not in cfg.people or j["verdict"] not in ("yes", "no", "noface"):
                     raise ValueError("unknown person")
-                inside(cfg.videos, j["file"])
+                inside_video(cfg, j["file"])
                 add_correction(cfg, j["file"], float(j["t"]), j["person"], j["verdict"], j.get("box", ""))
                 return self.send({"ok": True})
             if path == "/api/person":
@@ -2659,7 +2728,7 @@ def cmd_ui(cfg, a):
                         raise ValueError("unknown person")
                     args.append("--captions")
                 for o in j.get("only") or []:
-                    inside(cfg.videos, o)                     # only paths inside the library
+                    inside_video(cfg, o)                      # only paths inside the library
                     args += ["--only", o]
                 if j.get("retry_errors") and name in ("scan", "transcribe", "run"):
                     args.append("--retry-errors")
@@ -2680,7 +2749,7 @@ def cmd_ui(cfg, a):
             if path == "/api/setting":
                 j = json.loads(self.body())
                 sec, key, val = j.get("section"), j["key"], j["value"]
-                allowed = {None: {"videos", "out", "models", "tmp"},
+                allowed = {None: {"videos", "out", "models", "tmp", "more_videos"},
                            "scan": {"interval", "workers", "timeout_hours", "retries", "max_width", "det_score"},
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree"},
                            "transcribe": {"whisper", "model", "language", "threads", "plex_sidecar"},
@@ -3207,6 +3276,7 @@ async function editDate(r){const d=LIB.dates[r],v=prompt(`When was ${r} filmed?\
 // ---------------------------------------------------------------- Settings: the config file, as a form
 const SET=[
  ['Your videos',[[null,'videos','Videos folder','text','Where the home videos are (read only; nothing is written there). E.g. /tank/media/home-videos or Z:/'],
+   [null,'more_videos','Also look in these folders','lines','One folder per line, e.g. an iPhone dump. Only its videos are used (photos are skipped, and so are the short clips iPhones keep next to Live Photos). Shown in Library under the folder\'s name.'],
    [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.'],
    ['ui','play_cache_gb','Space for browser copies (GB)','number','Videos a browser can\'t play (DV, old camera clips) are converted once and kept in out/playable. 20 GB by default; the least recently watched go first.']]],
  ['Scanning',[['scan','interval','Seconds between frames','number','2 = default. 1 catches quick cameos (needs a re-scan); 4 is twice as fast.'],
@@ -3231,17 +3301,17 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
   <button class="go" onclick="jobHere('doctor',{})">Run full check</button>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><pre id="jobout" hidden></pre></div>`;
  for(const [title,fields] of SET){h+=`<div class="card"><b>${title}</b><div class="form">`+fields.map(([sec,k,label,type,help])=>{const v=val(sec,k);
-   return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${v?'checked':''}>`:
+   return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='lines'?`<textarea data-s="${sec||''}" data-k="${k}" data-lines="1" rows="3" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)">${esc((v||[]).join('\n'))}</textarea>`:type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${v?'checked':''}>`:
     `<input type="${type}" step="any" data-s="${sec||''}" data-k="${k}" value="${esc(v??'')}" style="width:100%">`}<span class="saved"></span></div>`}).join('')+'</div>'+
    (title==='Plex'?`<p><button class="go" onclick="jobHere('plex',{dry_run:true})">Test (shows what it would change)</button><button class="go" onclick="jobHere('plex',{})">Update Plex now</button></p>`:'')+
    (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
  h+=`<p class="mut">These are saved straight into ${esc(S.config)}. You can also edit that file by hand; the page picks up changes.</p>`;
  $('#settings').innerHTML=h;
- $('#settings').querySelectorAll('input[data-k]').forEach(i=>i.onchange=async()=>{let v=i.type==='checkbox'?i.checked:i.value.trim();
+ $('#settings').querySelectorAll('input[data-k],textarea[data-k]').forEach(i=>i.onchange=async()=>{let v=i.dataset.lines?i.value.split('\n').map(x=>x.trim()).filter(Boolean):i.type==='checkbox'?i.checked:i.value.trim();
   if(i.type==='number'){if(v==='')return;v=+v;if(isNaN(v))return}
   const j=await post('/api/setting',{section:i.dataset.s||null,key:i.dataset.k,value:v});
   const m=i.parentElement.querySelector('.saved');m.textContent=j.ok?' saved ✓':'';
-  if(j.ok){S=await getStatus();if(i.dataset.k==='videos'){await loadSettings();const m2=$('#settings input[data-k=videos]').parentElement.querySelector('.saved');m2.textContent=' saved ✓ — '+(S.videos?S.videos+' videos found':'no videos found there')}}})}
+  if(j.ok){S=await getStatus();if(i.dataset.k==='videos'||i.dataset.k==='more_videos'){cache={};await loadSettings();const m2=$(`#settings [data-k=${i.dataset.k}]`).parentElement.querySelector('.saved');m2.textContent=' saved ✓ — '+(S.videos?S.videos+' videos found':'no videos found there')}}})}
 async function jobHere(name,opts){const r=await run(name,opts);if(!r.ok)return;const o=$('#jobout');o.hidden=false;o.textContent='…';
  o.scrollIntoView({block:'nearest'});
  const tick=async()=>{o.textContent=await (await fetch('/api/log/'+name)).text()||'…';o.scrollTop=1e9;

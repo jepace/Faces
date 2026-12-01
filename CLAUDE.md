@@ -82,7 +82,9 @@ as a way to find footage of Rory's late father.
   An explicit --only always retries .err videos.
 - `--only PATH` (scan/transcribe/others/run/process) → `cfg.only` prefixes, applied by `list_videos`/`wanted`.
   `match` always uses the whole library (`list_videos(everything=True)`).
-- Paths in outputs are relative to `videos`, so different machines can share one `out/`.
+- Paths in outputs are relative to `videos`, so different machines can share one `out/`. Extra folders
+  (`more_videos`, cfg.roots) are named `<basename>/...`; always go name→file with `vpath()`/`inside_video()` and
+  file→name with `rel()`. `list_videos` skips Live Photo companion clips (a still with the same stem beside it).
 
 ## Diagnostics
 - When the user reports a problem, ask for the problem report (`facefind.py report` / the UI button).

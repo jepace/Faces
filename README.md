@@ -52,6 +52,14 @@ python3 facefind.py ui --host 0.0.0.0     # makes facefind.toml if there isn't o
 
 The command line still does everything too, and the two mix freely.
 
+## More than one videos folder (an iPhone dump…)
+Settings → **Also look in these folders**, one per line (or `more_videos = ["/pool/iPhone"]` in the config).
+- Only videos are used. Photos are skipped, and so are the 2–3 second clips iPhones keep next to each Live Photo
+  (`IMG_1234.MOV` beside `IMG_1234.HEIC`), which would otherwise be thousands of tiny "videos".
+- Their videos show up as `<folder name>/…` (e.g. `iPhone/2019/IMG_0042.MOV`). The main folder's videos keep their
+  names, so adding a folder never redoes anything.
+- For reference photos, a few hand-picked shots per person from that dump still work best (People → drop them in).
+
 ## The web page
 ```sh
 python3 facefind.py ui                    # then open http://localhost:8765
