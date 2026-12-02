@@ -387,6 +387,32 @@ def fmt_t(sec):
     return f"{sec // 3600:d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
 
 
+def unreadable_videos(cfg, sample=200):
+    """Videos this user can't open (a sample, spread over the library) -> (n checked, [names], hint)."""
+    import grp
+    import pwd
+    vids = list_videos(cfg, everything=True)
+    pick = vids[::max(1, len(vids) // sample)][:sample]
+    bad = []
+    for v in pick:
+        try:
+            with open(v, "rb") as fh:
+                fh.read(1)
+        except OSError:
+            bad.append(v)
+    hint = ""
+    if bad:
+        try:
+            st = bad[0].stat()
+            me = pwd.getpwuid(os.geteuid()).pw_name
+            g = grp.getgrgid(st.st_gid).gr_name
+            hint = (f"{bad[0]} belongs to group '{g}' (mode {oct(st.st_mode & 0o777)}). Let facefind's user in that group "
+                    f"(nothing on the read-only media changes):  pw groupmod {g} -m {me}   then restart facefind.")
+        except (OSError, KeyError, ImportError):
+            hint = "the videos' folders/files aren't readable by this user; add it to their group"
+    return len(pick), [rel(cfg, v) for v in bad], hint
+
+
 def drop_root(config):
     """Never keep running as root. Started as root (e.g. by rc.d), become the user named by
     FACEFIND_USER, or else the owner of the config file; Unix permissions then decide what it can touch
@@ -2587,6 +2613,9 @@ def cmd_doctor(cfg, a):
     if vok:
         n = len(list_videos(cfg))
         say(n > 0, f"{n} videos found", "no video files in there (looked recursively)")
+        k, bad, hint = unreadable_videos(cfg)
+        who = __import__("pwd").getpwuid(os.geteuid()).pw_name if hasattr(os, "geteuid") else "this user"
+        say(not bad, f"{who} can read the videos ({k} checked)", f"{len(bad)} can't be opened, e.g. {bad[:1]}. {hint}")
     try:
         cfg.out.mkdir(parents=True, exist_ok=True)
         (cfg.out / ".write_test").write_text("x")
@@ -4092,6 +4121,12 @@ def cmd_ui(cfg, a):
     if a.host not in ("127.0.0.1", "localhost", "::1") and not read_auth(cfg):
         print("WARNING: the page is reachable from other machines and has no password.\n"
               f"         Set one:  python3 facefind.py password {cfg.path}")
+    try:
+        k, bad, hint = unreadable_videos(cfg, 50)
+        if bad:
+            console(f"can't read {len(bad)} of {k} videos checked (e.g. {bad[0]}). {hint}")
+    except Exception:
+        log_error(cfg, "checking the videos can be read")
     srv = Server((a.host, a.port), H)
     shown = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
     print(f"facefind is open at  http://{shown}:{a.port}   (Ctrl-C to close it)")

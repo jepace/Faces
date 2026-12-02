@@ -382,6 +382,42 @@ class TestDropsRoot(unittest.TestCase):
             lib.close()
 
 
+@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and shutil.which("groupadd") and shutil.which("gpasswd"),
+                     "needs root on Linux (groupadd/gpasswd) to fake a group-readable media share")
+class TestMediaGroup(unittest.TestCase):
+    """The media is read-only and readable only by its group (like Plex's): facefind's user joins the group."""
+
+    def run_doctor_line(self, lib):
+        out = subprocess.run([sys.executable, str(ROOT / "facefind.py"), "doctor", str(lib.cfg_path)],
+                             capture_output=True, text=True, timeout=120).stdout
+        return next(l + "\n" + (out.split(l, 1)[1].split("\n")[1] if "NO" in l else "")
+                    for l in out.splitlines() if "can read the videos" in l)
+
+    def test_group_membership_is_enough(self):
+        import pwd
+        nobody = pwd.getpwnam("nobody")
+        subprocess.run(["groupadd", "-f", "ffmedia"], check=True)
+        lib = Library()
+        try:
+            for f in [lib.dir, *lib.dir.rglob("*")]:
+                os.chown(f, nobody.pw_uid, nobody.pw_gid)
+            v = lib.dir / "vids" / "tape.mp4"
+            v.write_bytes(b"x" * 1000)
+            import grp
+            os.chown(v, 0, grp.getgrnam("ffmedia").gr_gid)
+            os.chmod(v, 0o640)                                  # root:ffmedia rw-r-----: not for 'nobody'
+            line = self.run_doctor_line(lib)
+            self.assertIn("NO", line)
+            self.assertIn("pw groupmod ffmedia -m nobody", line)   # says exactly how to fix it
+            subprocess.run(["gpasswd", "-a", "nobody", "ffmedia"], check=True, capture_output=True)
+            try:
+                self.assertIn("ok", self.run_doctor_line(lib))    # in the group: reads it, still not root
+            finally:
+                subprocess.run(["gpasswd", "-d", "nobody", "ffmedia"], capture_output=True)
+        finally:
+            lib.close()
+
+
 class TestLogin(unittest.TestCase):
     """With a password set, nothing is reachable without logging in."""
 

@@ -433,8 +433,14 @@ Downloads stream straight through nginx and arrive as files to save, on phones t
 ## Running as root (don't)
 
 facefind gives up root by itself as soon as it starts: it becomes the user in `FACEFIND_USER` (the rc.d script
-sets it from `facefind_user`) or the owner of `facefind.toml`. Give it its own user so that anything wrong in it
-can only touch facefind's own files (steps at the top of `contrib/rc.d/facefind`): it needs to *read* the videos
-and *write* only its config, `facefind_out/`, `refs/` and `models/`. The page can't change folders or programs
-(those are set in `facefind.toml` only), can't reach files outside the videos and `facefind_out/`, and can only
-start facefind's own jobs.
+sets it from `facefind_user`) or the owner of `facefind.toml`. It only needs to *read* the videos; it writes only
+its config, `facefind_out/`, `refs/` and `models/`.
+
+**Read-only media is fine.** A read-only filesystem stops everyone writing, root included, but who can *read* is
+decided by the files' group and permissions, exactly as for Plex. Put facefind's user in the media's group (this
+changes nothing on the media): find the group with `stat -f '%Sg %Sp' /tank/media/home-videos/*/*`, then
+`pw groupmod <group> -m facefind` and restart. `facefind.py doctor` (and the console when the page starts) checks
+a sample of videos and prints the exact command if it can't read them.
+
+The page can't change folders or programs (those are set in `facefind.toml` only), can't reach files outside the
+videos and `facefind_out/`, and can only start facefind's own jobs.

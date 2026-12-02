@@ -124,6 +124,8 @@ as a way to find footage of Rory's late father.
   only, shown disabled in Settings. /api/stop only for existing job names; --only=VALUE; uploads images only; bodies
   ≤60 MB. `write_csv` refuses paths outside WRITABLE (out, config dir, refs, tmp). An unreadable/broken facefind.auth
   locks the page (never fails open). TestSafety / TestDropsRoot cover these.
+  Media is read-only but group-readable (like Plex's): facefind's user joins that group (`pw groupmod G -m facefind`);
+  `unreadable_videos` (doctor + ui start) samples videos and prints that command. TestMediaGroup covers it.
 - Login (`gate()` on every GET/POST when facefind.auth exists next to the config: PBKDF2-SHA256 600k, 0600, with a
   session secret; `password` command or Settings → /api/password, which rotates the secret = everyone logged out).
   Cookie ff_session = expiry.HMAC, 30 days, HttpOnly, SameSite=Lax, Secure behind https (X-Forwarded-Proto).
