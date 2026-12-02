@@ -56,7 +56,7 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 .pctl button:hover{background:#ffffff44}
 .fixp{display:flex;flex-direction:column;gap:4px;width:100%}.prow{display:grid;grid-template-columns:14px minmax(120px,180px) auto auto 1fr;gap:8px;align-items:center;padding:3px 6px;border-radius:8px;min-height:34px}
 .prow .dot{width:10px;height:10px;border-radius:50%;background:#ffffff33}.prow.now{background:#ffffff1a}.prow.now .dot{background:#6cc1ae}
-.prow select{max-width:180px}#pmsg{min-height:1.4em}
+.prow select{max-width:180px}#pmsg{min-height:1.4em}.prow .pst{grid-column:2/-1;font-size:13px;color:#9cd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.prow .pst:empty{display:none}
 #player .fhere{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0;width:100%}#player .fh{display:flex;flex-direction:column;gap:4px;width:120px;max-width:120px}
 .fh img{width:120px;height:120px;object-fit:cover;border-radius:8px;background:#333}.fh input{width:100%;padding:4px 6px}.fh button{background:#ffffff22;color:#fff;border:1px solid #fff5;border-radius:6px}.pctl select{padding:4px 6px}.pctl .chips span{color:#fff;border-color:#fff5}.mut2{color:#bbb}
 .tl{display:flex;align-items:flex-end;gap:2px;height:110px;margin-top:10px}.tl div{flex:1;height:100%;display:flex;flex-direction:column;justify-content:flex-end;cursor:pointer;min-width:6px}
@@ -1010,7 +1010,7 @@ async function fix(key,verdict,whole){const v=$('#pv'),t=v.currentTime;v.pause()
  const j=await post('/api/correct_many',{items});if(!j.ok)return;
  if(verdict==='no'){PL.apps=PL.apps.filter(a=>!hit(a));appChips();fixbar()}
  const row=document.querySelector(`#pfix .prow[data-k="${key}"] .pst`);
- const msg=`${verdict==='yes'?'✓ saved at '+hms(t):whole?'✗ not in this video':'✗ not here (around '+hms(t)+')'} — updating everywhere in a moment`;
+ const msg=`${verdict==='yes'?'✓ saved at '+hms(t):whole?'✗ not in this video':'✗ not here (around '+hms(t)+')'} · applying in a moment`;
  if(row)row.textContent=msg;else $o('#pmsg').textContent=`${msg} (${p.name})`;
  rematchSoon()}
 function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none';$o('#pmsg').innerHTML='';

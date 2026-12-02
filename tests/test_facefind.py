@@ -1323,3 +1323,10 @@ class TestSortReverse(unittest.TestCase):
         for x in ("'vs')", "'pps')", "sortRows(objs,view,'lv')", "revBtn('ro','r.rev')", 'id="ssr"', "&rev=${pref('s.rev'"):
             self.assertIn(x, html)
         self.assertIn('qs.get("rev") == "1"', open(os.path.join(d, "facefind.py")).read())
+
+
+class TestPlayerAnswerLine(unittest.TestCase):
+    """The player's '✓ saved…' line wrapped one word per line in a 14px grid column (user screenshot)."""
+    def test_css(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn(".prow .pst{grid-column:2/-1", html)
