@@ -3843,6 +3843,7 @@ table{border-collapse:collapse;width:100%}td,th{padding:6px 8px;border-bottom:1p
 tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 .faces img{width:72px;height:72px;border-radius:8px;margin:2px;object-fit:cover}.faces img.bad{outline:3px solid var(--warn);opacity:.6}
 .jtab tr.on td{background:#8882}.jtab td{padding:5px 6px;border-top:1px solid #8882}
+.ptabs a{padding:8px 16px;border-radius:20px;text-decoration:none;color:inherit;border:1px solid #8884;font-weight:600}.ptabs a.on{background:var(--acc);color:#fff;border-color:var(--acc)}.ptabs a.on .mut{color:#fffc}
 .tf .pic{position:absolute;left:2px;top:2px;cursor:pointer;color:#fff8;text-shadow:0 0 3px #000;font-size:15px;line-height:1}.tf .pic:hover,.tf .pic.on{color:#fc3}
 .thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
 a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
@@ -3909,10 +3910,10 @@ const T={home:'Home',review:'Review',people:'People',library:'Library',videos:'V
 let S={},cache={};
 $('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
 $('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
-function show(h,keep){const [t,arg]=h.split('/');if(!T[t])return show('home');
+function show(h,keep){const [t,arg,sub]=h.split('/');if(!T[t])return show('home');
  document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));
  if(location.hash.slice(1)!==h)location.hash=h;
- if(t==='people')arg?loadPerson(decodeURIComponent(arg)):loadPeople();
+ if(t==='people')arg?loadPerson(decodeURIComponent(arg),sub):loadPeople();
  if(t==='videos')arg?loadVideoPage(decodeURIComponent(arg)):loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='review')loadReview();if(t==='settings')loadSettings();if(!keep)window.scrollTo(0,0)}
 // ---- paging: render(page) draws a page; pager() draws Prev / Page x of y / Next
 function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.innerHTML='';return}
@@ -4070,7 +4071,7 @@ async function laterBack(ids){if(!(await post('/api/later_back',{ids})).ok)retur
 const LATER={rows:[]};
 
 // ---------------------------------------------------------------- People: one person
-async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();PC.length=0;
+async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();PC.length=0;
  const [sum,seg,sc,cor]=await Promise.all([csv('summary'),csv('segments'),csv('scores'),csv('corrections')]);
  const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
  const used=p.photos.filter(x=>x.used).length,aside=p.photos.filter(x=>!x.used&&x.crop).length;
@@ -4085,15 +4086,15 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
  <label class="mut" title="facefind won't guess them in videos filmed before this year">Born <input id="pborn" value="${p.born||''}" placeholder="year" style="width:70px;padding:4px 6px"></label>
  <button class="go" style="background:var(--mut)" onclick="renameP('${p.key}')">Rename</button>
  <button class="go" style="background:var(--mut)" onclick="removeP('${p.key}')">Remove</button></div></div>
- <div class="card" id="about"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">About ${esc(p.name)}</b><span class="mut" id="absaved"></span></div>
+
+ <div class="bar2 ptabs" style="margin:4px 0 12px"><a href="#people/${p.key}" class="${sub==='check'?'':'on'}">${esc(p.name)}</a>
+  <a href="#people/${p.key}/check" class="${sub==='check'?'on':''}">Is this ${esc(p.name)}? <span class="mut">${mine.length} video${mine.length==1?'':'s'} guessed</span></a></div>
+ <div id="pv-me" ${sub==='check'?'hidden':''}> <div class="card" id="about"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">About ${esc(p.name)}</b><span class="mut" id="absaved"></span></div>
   <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));margin:8px 0">
    <label class="mut">Also called<input data-a="aka" value="${esc(p.about.aka||'')}" placeholder="Grandpa Joe, J.R."></label>
    <label class="mut">Who they are<input data-a="relation" value="${esc(p.about.relation||'')}" placeholder="Rory's father"></label>
    <label class="mut">Died<input data-a="died" value="${esc(p.about.died||'')}" placeholder="year"></label></div>
   <label class="mut">Notes<textarea data-a="notes" rows="3" style="width:100%" placeholder="Anything worth remembering">${esc(p.about.notes||'')}</textarea></label></div>
- ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
-   `<div data-y="${y}" title="${y}: ${fmt(years[y]||0)}"><i style="height:${years[y]?Math.max(4,100*years[y]/ymax):0}%"></i><span>${(y1-y0>12&&y%5)?'':y}</span></div>`).join('')}</div>
-   ${undated?`<p class="mut">${undated} more video${undated>1?'s have':' has'} no date in the file name or the video itself, so ${undated>1?'they\'re':'it\'s'} not shown here. Add dates in dates.csv (set source to “you”).</p>`:''}</div>`:''}
  <div class="card" id="refc"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">How facefind recognizes ${esc(p.name)}</b>
    <label class="go" style="cursor:pointer;display:inline-block">+ Add photos<input type="file" multiple accept="image/*" hidden id="upf"></label></div>
   <p class="mut" id="refsum" style="margin:4px 0 8px"></p>
@@ -4101,6 +4102,12 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
   <div id="teach"><p class="mut">Loading…</p></div>
   <p class="mut" style="margin-top:10px">Everything here teaches facefind what ${esc(p.name)} looks like, and grows as you name and confirm faces.
    If one isn't ${esc(p.name)}, click its ✕: it stops counting, and faces from your videos go back to be named.</p></div>
+ </div>
+ <div id="pv-check" ${sub==='check'?'':'hidden'}>
+ <p class="mut" style="margin:0 0 10px">Guesses only. Nothing here counts as ${esc(p.name)} until you say ✓; what you've confirmed is on the <a href="#people/${p.key}">${esc(p.name)}</a> page.</p>
+ ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
+   `<div data-y="${y}" title="${y}: ${fmt(years[y]||0)}"><i style="height:${years[y]?Math.max(4,100*years[y]/ymax):0}%"></i><span>${(y1-y0>12&&y%5)?'':y}</span></div>`).join('')}</div>
+   ${undated?`<p class="mut">${undated} more video${undated>1?'s have':' has'} no date in the file name or the video itself, so ${undated>1?'they\'re':'it\'s'} not shown here. Add dates in dates.csv (set source to “you”).</p>`:''}</div>`:''}
  <details class="card"><summary><b>How strict?</b> <span class="mut">(match threshold ${p.threshold})</span></summary>
   <p class="mut">Slide left to find more of ${esc(p.name)} (and more mistakes); right for fewer mistakes (and more misses). Check the videos it lists, then save.</p>
   <div class="bar2"><input type="range" id="th" min="0.2" max="0.7" step="0.01" value="${p.threshold}" style="flex:1"><b id="thv"></b><button class="go" id="ths">Save &amp; re-match</button></div><div id="thx"></div></details>
@@ -4109,7 +4116,7 @@ async function loadPerson(key){const p=S.people.find(x=>x.key===key);if(!p)retur
    confirmed faces (above). Each card shows the face it picked. <b>✓</b> if it's right (that also teaches it), <b>✗</b> if not — it then looks for
    whoever that really is. With few references, expect mistakes in crowds; “Least sure first” puts the doubtful ones on top.</p>
   <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
- <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div>`;
+ <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div></div>`;
  loadTeach(p);
  for(const el of document.querySelectorAll('#about [data-a]'))el.onchange=async()=>{const k=el.dataset.a;
   if((await post('/api/about/'+p.key,{[k]:el.value})).ok){p.about[k]=el.value;$('#absaved').textContent='Saved ✓'}else $('#absaved').textContent='Not saved — try again'};
