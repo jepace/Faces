@@ -29,7 +29,7 @@ as a way to find footage of Rory's late father.
   `transcribe --only …` as its own job (shown on Home). `models --whisper base.en` = the ~3x faster model. Existing looping .srt files
   are redone once (`.redone` marker). `parse_srt` caps how long a line is shown and hides 3rd+ repeats within 60 s.
 - `[transcribe] enabled` (Settings 'Make transcripts', default on): off skips transcribe in run/process/status and stops a
-  running transcribe job. UI GET errors on /api/ now answer 500 with the error text (they used to look like 404).
+  running transcribe job; ticking it on starts one (whole library, serial via `transcriber_lock`). UI GET errors on /api/ now answer 500 with the error text (they used to look like 404).
 - `index`: merges segments and transcript lines into `index.csv`.
   It also writes descriptions.csv (`write_descriptions`/`describe`): folder/name (generic camera names, dates and
   empty brackets dropped) or your title, the date written out, place, confirmed people + 'probably' (score ≥0.5,
@@ -46,7 +46,8 @@ as a way to find footage of Rory's late father.
   person's segments inside the clip via /api/correct_many).
 - Reel cards (`make_slide`, same 1280x720/30/h264/aac48k as clips, drawtext via textfile=): `make_intro` 5 s (picture,
   name, relation, 'Home videos from Y to Y', clip count; never born–died: it read like a headstone) and `make_card`
-  2.5 s before each new source video (`nice_date`, catalog title · place). reel_s counts the cards. clips_sig salt
+  2.5 s before each new source video (`nice_date`, catalog title · place). No captions burned into clips (the
+  cards say when), no relation line on the intro or /p/ header ('a person, not a role'); salt 'intro4'. reel_s counts the cards. clips_sig salt
   'intro2' rebuilds old reels once. The person page (/p/) also shows no born–died. TestReelIntro, TestReelCards.
 - Reels never guess by default: `reel_clips`/`search_clips` keep only appearances with a ✓ for that person inside them
   (`confirmed`, `is_confirmed`; search: every named person confirmed within ±30 s of the moment). 'use guesses too' per

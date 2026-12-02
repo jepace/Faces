@@ -3298,7 +3298,7 @@ def reel_spec(cfg, key):
 
 def clips_sig(merged, extra=""):
     import hashlib
-    return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro3" + extra)
+    return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro4" + extra)
                         .encode()).hexdigest()[:16]
 
 
@@ -3367,13 +3367,9 @@ def make_intro(cfg, key, merged, dest):
     """The reel's opening card: their picture, name, who they are, and what's in it (no born–died dates:
     it's a celebration, not a headstone)."""
     p = cfg.people[key]
-    about = read_about(cfg).get(key, {})
     y0, y1 = merged[0][0][:4], merged[-1][0][:4]
     span = f"Home videos from {y0} to {y1}" if y0 != y1 else f"Home videos from {y0}"
-    lines = [(p["name"], 64, "white")]
-    if about.get("relation"):
-        lines.append((about["relation"], 32, "0xdddddd"))
-    lines.append((span, 30, "0xbbbbbb"))
+    lines = [(p["name"], 64, "white"), (span, 30, "0xbbbbbb")]   # no 'who they were' line: a person, not a role
     total = sum(c[3] for c in merged)
     lines.append((f"{len(merged)} clips · {fmt_t(total).lstrip('0:') or '0'}", 24, "0x999999"))
     return make_slide(cfg, lines, dest, pic=person_picture_file(cfg, key), secs=5.0)
@@ -3542,7 +3538,7 @@ def cmd_reels(cfg, a):
                       "(it comes back when you confirm some, or tick 'use guesses too').")
             continue
         print(f"\n{p['name']}'s reel is out of date: rebuilding")
-        ra = argparse.Namespace(person=key, pad=2, min_length=2, max_clip=60, captions=True, dry_run=False)
+        ra = argparse.Namespace(person=key, pad=2, min_length=2, max_clip=60, captions=False, dry_run=False)
         try:
             cmd_reel(cfg, ra)
         except SystemExit as e:
@@ -4788,7 +4784,7 @@ def cmd_ui(cfg, a):
                 while (rd / f"{key}.json").exists() and reel_spec(cfg, key) != spec:
                     key, n = f"search-{slug(spec['title'])}{n}", n + 1
                 (rd / f"{key}.json").write_text(json.dumps(spec), encoding="utf-8")
-                start("reel", ["reel", key, str(cfg.path), "--captions"])
+                start("reel", ["reel", key, str(cfg.path)])
                 return self.send({"ok": True, "key": key})
             if path == "/api/person_page":   # a page about one person, for family
                 j = json.loads(self.body())
@@ -4945,7 +4941,6 @@ def cmd_ui(cfg, a):
                 if name == "reel":
                     if j["person"] not in cfg.people:
                         raise ValueError("unknown person")
-                    args.append("--captions")
                 for o in j.get("only") or []:
                     inside_video(cfg, o)                      # only paths inside the library
                     args.append(f"--only={o}")
@@ -4964,7 +4959,7 @@ def cmd_ui(cfg, a):
             if path.startswith("/api/reel/"):   # older page versions
                 if path[10:] not in cfg.people:
                     raise ValueError("unknown person")
-                start("reel", ["reel", path[10:], str(cfg.path), "--captions"])
+                start("reel", ["reel", path[10:], str(cfg.path)])
                 return self.send({"ok": True})
             if path.startswith("/api/stop/"):
                 if path[10:] not in job_names():   # a job this page knows, nothing else
@@ -5005,6 +5000,8 @@ def cmd_ui(cfg, a):
                 reload()
                 if sec == "transcribe" and key == "enabled" and val in (False, "false", 0):
                     stop("transcribe")   # off means off: free the CPU now (finished transcripts are kept)
+                elif sec == "transcribe" and key == "enabled" and val in (True, "true", 1) and not alive("transcribe"):
+                    start("transcribe", ["transcribe", str(cfg.path)])   # on means on: start now (one at a time)
                 return self.send({"ok": True})
             if path.startswith("/api/about/"):   # aka, relation, died, notes
                 key = path[11:]
@@ -5542,7 +5539,7 @@ h1{{margin:0;font-size:34px}}.m{{opacity:.7}}video{{width:100%;border-radius:10p
 grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px}}.v div{{margin-top:4px}}a{{color:#2e6e5e}}
 p.notes{{white-space:pre-wrap;max-width:70ch}}</style></head><body><main>
 <header>{f'<img src="/p/{tok}/pic" alt="">' if has_pic else ''}<div><h1>{e(p["name"])}</h1>
-<div class="m">{e(about.get("relation", ""))}</div><div class="m">{e(years)}</div></div></header>
+<div class="m">{e(years)}</div></div></header>
 {f'<p class="notes">{e(about["notes"])}</p>' if about.get("notes") else ''}
 {f'<h2>Highlights</h2><video controls preload="metadata" playsinline src="/p/{tok}/reel"></video><p><a href="/p/{tok}/reel?dl=1">⬇ download the highlights</a></p>' if reel else ''}
 <h2>{len(vids)} video{'s' if len(vids) != 1 else ''}</h2><div class="grid">{items or '<p class="m">None yet.</p>'}</div>
@@ -5845,7 +5842,7 @@ def main():
     p.add_argument("--pad", type=float, default=2, help="seconds added before/after each clip (2)")
     p.add_argument("--min-length", type=int, default=2, help="skip appearances shorter than this (2s)")
     p.add_argument("--max-clip", type=float, default=60, help="cap each clip at this many seconds (60)")
-    p.add_argument("--captions", action="store_true", help="burn in the date and file name")
+    p.add_argument("--captions", action="store_true", help="burn the date and file name into every clip (off: the cards between videos say when)")
     p.add_argument("--dry-run", action="store_true", help="just write the clip list CSV")
     a = ap.parse_args()
     import signal

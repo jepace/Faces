@@ -245,7 +245,7 @@ class TestReelCards(unittest.TestCase):
             intro, card = seen
             self.assertFalse(any("2019" in t for t in intro))          # a celebration, not a headstone
             self.assertIn("Home videos from 1989 to 2003", intro)
-            self.assertIn("Rory's father", intro)
+            self.assertFalse(any("father" in t for t in intro))         # a person, not a role
             self.assertEqual(card, ["July 4, 2003", "Lake day · Tahoe"])
         finally:
             lib.close()
@@ -1027,7 +1027,7 @@ class TestLogin(unittest.TestCase):
         tok = ff.person_page_link(cfg, "dad")
         code, _, body = self.req(f"/p/{tok}")
         self.assertEqual(code, 200)
-        self.assertIn(b"Rory&#x27;s father", body)
+        self.assertNotIn(b"Rory&#x27;s father", body)                    # the page doesn't reduce him to a role
         self.assertNotIn(b"<script>alert", body)                       # notes can't inject anything
         self.assertIn(b"2 videos", body)                               # confirmed only: no guess.mp4
         self.assertNotIn(b"guess", body)
