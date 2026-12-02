@@ -149,7 +149,8 @@ as a way to find footage of Rory's late father.
   « First ‹ Prev 1 … p±2 … n Next › Last » + a page-number box; changing page scrolls to the top of that section.
 - UI status/library are cheap: the video list is cached (`video_names`, refreshed in a background thread every
   2 min, reset on config change) and results are found with one os.walk of out/ (`results`). The page never sits
-  blank: getStatus has a 60 s timeout and shows a banner on slowness/failure; status checks never overlap.
+  blank: getStatus has a 60 s timeout and shows a banner on slowness/failure; status checks never overlap. Server side, /api/status is one shared worker (`status_now`): callers get the latest
+  answer at once and a fresh one is computed behind them (≥2 s apart). Page reads of inputs use `$o('#x').value`. TestStatusIsQuick.
 - UI edits the config text in place (`config_add_person`, `config_set_person`, validated with tomllib) and
   reloads it when its mtime changes. Uploads go into refs/<key>/; ✕ on a reference means 'not them': a photo/named
   crop is moved (with its .npy) to refs/<key>/removed/; those fingerprints then act as ✗ for that person

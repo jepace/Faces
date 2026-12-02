@@ -4095,6 +4095,38 @@ def cmd_ui(cfg, a):
                        else cfg.people.get(f.stem, {}).get("name", f.stem) for f in (cfg.out / "reels").glob("*.mp4")},
             jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)), public_url=cfg.public_url)
 
+    # A busy Tigger (load 30) made each status check take 1-2 minutes, and every open page asked again.
+    # One worker computes it; everyone gets the latest answer at once, and a fresh one is made behind them.
+    import threading
+    ST = {"val": None, "at": 0.0, "busy": False}
+    st_lock = threading.Lock()
+
+    def status_refresh():
+        try:
+            v = status()
+            ST.update(val=v, at=time.time())
+        except Exception:
+            log_error(cfg, "status")
+        finally:
+            ST["busy"] = False
+
+    def status_now():
+        with st_lock:
+            start = not ST["busy"] and time.time() - ST["at"] > 2
+            if start:
+                ST["busy"] = True
+        if ST["val"] is None:   # the very first one: wait for it
+            if start:
+                status_refresh()
+            else:
+                while ST["busy"] and ST["val"] is None:
+                    time.sleep(0.2)
+            if ST["val"] is None:
+                return status()
+        elif start:
+            threading.Thread(target=status_refresh, daemon=True).start()
+        return ST["val"]
+
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x):
             pass
@@ -4345,7 +4377,7 @@ def cmd_ui(cfg, a):
                     return self.send(ui_html(), "text/html; charset=utf-8")
                 if path == "/api/status":
                     t0 = time.time()
-                    st = status()
+                    st = status_now()
                     dt = time.time() - t0
                     if dt > 5:   # say why the page is waiting, where you'll see it
                         load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0

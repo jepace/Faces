@@ -1223,3 +1223,12 @@ class TestVideoPagePlayer(unittest.TestCase):
         self.assertIn("vpLoad(file)", body)
         self.assertNotIn("onclick=\"play('${f}',", body)   # moments seek the page's own player
         self.assertIn("Tag faces", body)
+
+
+class TestStatusIsQuick(unittest.TestCase):
+    """A loaded Tigger made /api/status take 1-2 min per page; it's now one shared worker (bug from the log)."""
+    def test_shared_status(self):
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind.py")).read()
+        self.assertIn("st = status_now()", src)
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertNotRegex(html, r"\$\('#[\w-]+'\)\.value")   # a page that's gone can't throw 'null.value'
