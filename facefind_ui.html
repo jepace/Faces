@@ -89,7 +89,8 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 <button onclick="nobodyHere(this)" title="facefind stops guessing anyone in this video">✗ Nobody we know is in this video</button><span id="papp" class="chips"></span></div>
 <div class="pctl" id="pfix"></div><div class="pctl" id="pmsg"></div><div class="pctl"><button onclick="closeP()">Close (Esc)</button></div></div></div>
 <script>
-const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// $o: like $, but for setting things on an element that may be gone (the page moved on): a harmless stand-in
+const $o=s=>document.querySelector(s)||{style:{},dataset:{},classList:{add(){},remove(){},toggle(){}}},$=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const secs=t=>{const p=(t||'0:0:0').split(':').map(Number);return p[0]*3600+p[1]*60+p[2]};
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
 const T={home:'Home',review:'Review',people:'People',library:'Library',videos:'Videos',search:'Search',reels:'Highlight reels',settings:'Settings'};
@@ -97,8 +98,8 @@ let S={},cache={};
 // logged out (or the login ran out): go to the login page, then come back here
 {const _f=window.fetch;window.fetch=async(...a)=>{const r=await _f(...a);if(r.status===401){const j=await r.clone().json().catch(()=>({}));
  if(j.login)location.href='/login?next='+encodeURIComponent(location.hash)}return r}}
-$('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
-$('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
+$o('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
+$o('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
 function show(h,keep){const [t,arg,sub]=h.split('/');if(!T[t])return show('home');
  document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));
  if(location.hash.slice(1)!==h)location.hash=h;
@@ -139,7 +140,7 @@ async function getStatus(){const ctl=new AbortController(),tm=setTimeout(()=>ctl
   const st=await r.json();st.people.sort(byPerson);banner('');return st}
  catch(e){banner(`<b>Tigger isn't answering properly.</b> ${esc(e.name==='AbortError'?'It took over a minute to reply.':e.message)}
    <br><span class="mut">Is facefind still running on Tigger (python3.12 facefind.py ui)? Its window may show an error.</span>
-   <button class="go" onclick="location.reload()">Retry</button>`);clog({error:'status: '+e.message});throw e}
+   <button class="go" onclick="location.reload()">Retry</button>`);if(e.name!=='AbortError')clog({error:'status: '+e.message});throw e}
  finally{clearTimeout(tm);clearTimeout(slow)}}
 // ---- sorting and filtering, the same everywhere; choices are remembered in this browser
 const pref=(k,d)=>{try{return localStorage.getItem('ff.'+k)??d}catch(e){return d}};
@@ -199,7 +200,7 @@ async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]
   from the menu if you like). Look-alikes sit next to each other. Type a name on a card, or tick several (or “select similar”) and name them all at once.
   An existing name adds the faces to that person; a new one creates them.
   (Adding a face to someone you already have is how you find Dad in footage older than his photos.)</p><div id="otherz"></div>`;
- $('#people').innerHTML=h;$('#pps2').onchange=e=>{setPref('pp.sort',e.target.value);loadPeople()};drawOthers(oth)}
+ $o('#people').innerHTML=h;$o('#pps2').onchange=e=>{setPref('pp.sort',e.target.value);loadPeople()};drawOthers(oth)}
 async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
  if(!oth.length){box.innerHTML=`<div class="card">No unnamed faces right now. Process a video in <a href="#library">Library</a> and its faces show up here.
   <button class="go" style="background:var(--mut)" onclick="run('others')">Look across all processed videos</button></div>
@@ -221,7 +222,7 @@ async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
   const list=base.slice().sort((a,b)=>{const fa=SIM.fam[a.group]??a.group,fb=SIM.fam[b.group]??b.group;
    return famT[fb]-famT[fa]||String(fa).localeCompare(String(fb))||b.faces-a.faces});
   const shown=new Set(list.map(g=>g.group));
-  $('#ogrid').innerHTML=list.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';'),sims=(SIM.sim[g.group]||[]).filter(x=>shown.has(x));
+  $o('#ogrid').innerHTML=list.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';'),sims=(SIM.sim[g.group]||[]).filter(x=>shown.has(x));
    return `<div class="card ocard" id="og${g.group}" data-g="${g.group}"><label class="otick"><input type="checkbox" onchange="oTick('${g.group}',this.checked)"> pick</label>
     <div class="faces">${ims.map((im,i)=>{const [f,t]=(ex[i]||'').split(/@(?=[\d.]+$)/);
     return `<img loading="lazy" src="/out/others/${encodeURIComponent(im)}" title="play this moment" style="cursor:pointer" onclick="play('${esc(q1(f))}',${(+t||0)},'${esc(q1(f))}')">`}).join('')}</div>
@@ -230,7 +231,7 @@ async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
     <div class="bar2" style="margin-top:8px"><input list="pnames" placeholder="Who is this?" style="flex:1;min-width:140px" onkeydown="if(event.key==='Enter')nameGroup('${g.group}')">
     <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not now: off this list, nothing deleted. Find it under 'Set aside for later'." onclick="ignoreGroup('${g.group}')">Later</button></div></div>`}).join('');
   OTH.sel.clear();oBar()};
- $('#ov').onchange=()=>{setPref('o.video',$('#ov').value);draw()};draw();loadLater()}
+ $o('#ov').onchange=()=>{setPref('o.video',$('#ov').value);draw()};draw();loadLater()}
 let OTH={sel:new Set(),sim:{}};
 function oTick(g,on){on?OTH.sel.add(g):OTH.sel.delete(g);const c=$('#og'+g);if(c)c.classList.toggle('picked',on);oBar()}
 function oSimilar(g){for(const x of [g,...(OTH.sim[g]||[])]){const c=$('#og'+x);if(!c)continue;const cb=c.querySelector('.otick input');if(cb&&!cb.checked){cb.checked=true;oTick(x,true)}}}
@@ -238,10 +239,10 @@ function oBar(){const n=OTH.sel.size,bar=$('#obar');if(!bar)return;bar.hidden=!n
  if(!bar.querySelector('input'))bar.innerHTML=`<div class="bar2"><b id="obn"></b><input id="obname" list="pnames" placeholder="Who are they all?" style="flex:1;min-width:160px" onkeydown="if(event.key==='Enter')oNameAll()">
   <button class="go" onclick="oNameAll()">Save to all</button><button class="go" style="background:var(--mut)" onclick="oIgnoreAll()">Later for all</button>
   <button class="go" style="background:var(--mut)" onclick="for(const g of [...OTH.sel]){const c=$('#og'+g);if(c)c.querySelector('.otick input').checked=false;oTick(g,false)}">Clear</button></div>`;
- $('#obn').textContent=`${n} picked`}
+ $o('#obn').textContent=`${n} picked`}
 async function oNameAll(){const name=$('#obname').value.trim();if(!name)return $('#obname').focus();
  for(const g of [...OTH.sel]){const c=$('#og'+g);if(!c)continue;c.querySelector('.bar2 input').value=name;await nameGroup(g);OTH.sel.delete(g)}
- $('#obname').value='';oBar()}
+ $o('#obname').value='';oBar()}
 async function oIgnoreAll(){for(const g of [...OTH.sel]){await ignoreGroup(g);OTH.sel.delete(g)}oBar()}
 async function addPerson(){const n=$('#np').value.trim();if(!n)return;const j=await post('/api/person',{name:n});if(j.ok){cache={};await refresh();show('people/'+j.key)}}
 async function nameGroup(g){const c=$('#og'+g),inp=c.querySelector('.bar2 input'),name=inp?inp.value.trim():'';
@@ -251,7 +252,7 @@ async function nameGroup(g){const c=$('#og'+g),inp=c.querySelector('.bar2 input'
  if(!j.ok){cache={};return loadPeople()}
  // keep the card where it is (nothing reshuffles); just mark it done
  c.innerHTML=`<div class="faces">${c.querySelector('.faces').innerHTML}</div><b>✓ Added to ${esc(j.name||name)}</b> <span class="mut">(${j.copied} faces)</span>`;c.style.opacity=.7;
- S=await getStatus();$('#pnames').innerHTML=S.people.map(p=>`<option value="${esc(p.name)}">`).join('');
+ S=await getStatus();$o('#pnames').innerHTML=S.people.map(p=>`<option value="${esc(p.name)}">`).join('');
  rematchSoon()}
 async function ignoreGroup(g){const c=$('#og'+g),images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
  if((await post(`/api/others/${g}/ignore`,{images})).ok){c.innerHTML='<span class="mut">Set aside for later. (Bring it back from “Set aside for later” at the bottom.)</span>';c.style.opacity=.5;loadLater()}}
@@ -263,7 +264,7 @@ async function loadLater(){const el=$('#olater');if(!el)return;const rows=await 
   <div class="faces">${r.images.split(';').filter(Boolean).slice(0,6).map(im=>`<img loading="lazy" src="/out/others/later/${encodeURIComponent(im)}">`).join('')}</div>
   <span class="mut">seen ${r.faces} times${+r.videos>1?` in ${r.videos} videos`:''} · set aside ${esc(r.set_aside)}</span>
   <div class="bar2" style="margin-top:6px"><button class="go" onclick="laterBack(['${esc(q1(r.id))}'])">Bring back</button></div></div>`).join(''):'<p class="mut">Nothing set aside.</p>'}
-function lBar(){const n=document.querySelectorAll('#olater .picked').length;$('#lbar').innerHTML=n?`<button class="go" onclick="laterBack([...document.querySelectorAll('#olater .picked')].map(c=>c.dataset.l))">Bring back ${n} picked</button>`:''}
+function lBar(){const n=document.querySelectorAll('#olater .picked').length;$o('#lbar').innerHTML=n?`<button class="go" onclick="laterBack([...document.querySelectorAll('#olater .picked')].map(c=>c.dataset.l))">Bring back ${n} picked</button>`:''}
 async function laterBack(ids){if(!(await post('/api/later_back',{ids})).ok)return;
  for(const id of ids){const c=document.querySelector(`#olater [data-l="${id}"]`);if(c){c.innerHTML='<span class="mut">Coming back to “Faces to name” in a minute…</span>';c.style.opacity=.5}}
  run('others');lBar()}
@@ -278,7 +279,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
  const years={};let undated=0;for(const r of mine){const y=r.date_from==='file time'?'':(dateOf(r)||'').slice(0,4);if(y)years[y]=(years[y]||0)+ +r.seconds_on_screen;else undated++}
  const ys=Object.keys(years).map(Number),y0=Math.min(...ys),y1=Math.max(...ys),ymax=Math.max(1,...Object.values(years));
  let yr='';
- $('#people').innerHTML=`<p><a href="#people">‹ Everyone</a></p>
+ $o('#people').innerHTML=`<p><a href="#people">‹ Everyone</a></p>
  <div class="card pcard big" style="cursor:default">${avatar(p)}<div><b style="font-size:22px">${esc(p.name)}</b><br>
  <span class="mut">${mine.length} videos · ${fmt(t)} on screen · ${seg.filter(g=>g.person===p.name).length} appearances${ys.length?` · ${y0}–${y1}`:''}</span><br>
  <button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>alert('Making the reel — it will appear under Highlight reels.'))">Make highlight reel</button>
@@ -321,34 +322,34 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div></div>`;
  loadTeach(p);pVideos(p,mine,myc);drawPersonPage(p);drawHelp(p);
  for(const el of document.querySelectorAll('#about [data-a]'))el.onchange=async()=>{const k=el.dataset.a;
-  if((await post('/api/about/'+p.key,{[k]:el.value})).ok){p.about[k]=el.value;$('#absaved').textContent='Saved ✓'}else $('#absaved').textContent='Not saved — try again'};
- $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
+  if((await post('/api/about/'+p.key,{[k]:el.value})).ok){p.about[k]=el.value;$o('#absaved').textContent='Saved ✓'}else $o('#absaved').textContent='Not saved — try again'};
+ $o('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$('#ppq').value.toLowerCase(),per=24,
    f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))),$('#pps').value);
-  $('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
-  $('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
-  $('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>personCard(r,segsBy[r.file]||[],p)).join('');faceProgress('#ppg');
+  $o('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
+  $o('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
+  $o('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>personCard(r,segsBy[r.file]||[],p)).join('');faceProgress('#ppg');
   for(const el of [$('#ppt'),$('#ppb')])pager(el,f.length,per,page,draw)};
  await libData();wire({pps:'p.sort',ppq:'p.q'},draw);draw(1);
  $('#ppy').addEventListener('clr',()=>{yr='';draw(1)});
  document.querySelectorAll('.tl div').forEach(d=>d.onclick=()=>{yr=d.dataset.y;draw(1);$('#ppn').scrollIntoView({block:'center'})});
  // upload
- const up=async files=>{let n=0;$('#upm').textContent='Adding…';for(const f of files){if((await post(`/api/upload/${p.key}?name=${encodeURIComponent(f.name)}`,f)).ok)n++}
-  $('#upm').innerHTML=`<p class="mut">Added ${n} photo${n==1?'':'s'}. ${n==1?'It shows':'They show'} up above in a few seconds, once facefind has looked at ${n==1?'it':'them'}.</p>`;rematchSoon()};
- $('#upf').onchange=e=>up([...e.target.files]);
+ const up=async files=>{let n=0;$o('#upm').textContent='Adding…';for(const f of files){if((await post(`/api/upload/${p.key}?name=${encodeURIComponent(f.name)}`,f)).ok)n++}
+  $o('#upm').innerHTML=`<p class="mut">Added ${n} photo${n==1?'':'s'}. ${n==1?'It shows':'They show'} up above in a few seconds, once facefind has looked at ${n==1?'it':'them'}.</p>`;rematchSoon()};
+ $o('#upf').onchange=e=>up([...e.target.files]);
  const dz=$('#drop');dz.ondragover=e=>{e.preventDefault();dz.classList.add('over')};dz.ondragleave=()=>dz.classList.remove('over');
  dz.ondrop=e=>{e.preventDefault();dz.classList.remove('over');up([...e.dataTransfer.files].filter(f=>f.type.startsWith('image/')))};
  // threshold preview from scores.csv (each video's best score for this person, even below the line)
  const mys=sc.filter(r=>r.person===p.name),now=p.threshold;
- const th=()=>{const v=+$('#th').value;$('#thv').textContent=v.toFixed(2);
+ const th=()=>{const v=+$('#th').value;$o('#thv').textContent=v.toFixed(2);
   const n=mys.filter(r=>+r.best_score>=v).length,nn=mys.filter(r=>+r.best_score>=now).length;
   const ch=mys.filter(r=>v<now?(+r.best_score>=v&&+r.best_score<now):(+r.best_score>=now&&+r.best_score<v)).sort((a,b)=>b.best_score-a.best_score);
-  $('#thx').innerHTML=`<p><b>${n} videos</b> at ${v.toFixed(2)} <span class="mut">(${nn} now)</span>${ch.length?(v<now?' — these would be <b>added</b>; are they really '+esc(p.name)+'?':' — these would be <b>dropped</b>:'):''}</p>
+  $o('#thx').innerHTML=`<p><b>${n} videos</b> at ${v.toFixed(2)} <span class="mut">(${nn} now)</span>${ch.length?(v<now?' — these would be <b>added</b>; are they really '+esc(p.name)+'?':' — these would be <b>dropped</b>:'):''}</p>
    <table>${ch.slice(0,15).map(r=>`<tr class="click" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(q1(p.name))}? @ ${r.best_at}','${p.key}')"><td>▶ ${esc(r.file)}</td><td>${r.best_at}</td><td class="mut">score ${r.best_score}</td></tr>`).join('')}</table>
    ${ch.length>15?`<p class="mut">…and ${ch.length-15} more</p>`:''}${mys.length?'':'<p class="mut">Run Match faces once to see this.</p>'}`};
- $('#th').oninput=th;th();
- $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
+ $o('#th').oninput=th;th();
+ $o('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$o('#ths').disabled=true;$o('#ths').textContent='Saved. Re-matching… (see Home)'}};
 }
 function picBtn(p,u){return `<b class="pic ${p.picture===u?'on':''}" title="use as ${esc(p.name)}'s picture" onclick="event.stopPropagation();setPic('${p.key}','${esc(q1(u))}',this)">★</b>`}
 // every video they're in, as a simple list: date, name, time on screen; ✓ where you've confirmed them
@@ -364,7 +365,7 @@ async function drawPersonPage(p){const el=$('#ppage');if(!el)return;const all=aw
    <button class="go" style="background:var(--warn)" onclick="unshare('${cur.token}').then(()=>drawPersonPage(S.people.find(x=>x.key==='${p.key}')))">Turn off</button>`
    :`<button class="go" onclick="makePersonPage('${p.key}')">🔗 Make the page</button>`}<span id="ppm" class="mut"></span></div>
   ${cur?`<p class="mut small">Opened ${cur.views||0}× · downloads ${cur.downloads||0}${cur.last_used?' · last '+esc(cur.last_used):''}</p>`:''}`;
- $('#ppguess').onchange=()=>{if(cur)makePersonPage(p.key)}}
+ $o('#ppguess').onchange=()=>{if(cur)makePersonPage(p.key)}}
 // links for relatives to answer "is this X?" (only that); every answer can be taken back per helper
 async function drawHelp(p){const el=$('#phelp');if(!el)return;const all=await (await fetch('/api/shares')).json(),
  mine=all.filter(x=>x.file==='help:'+p.key&&x.off!=='1');
@@ -384,11 +385,11 @@ async function makeHelp(key){const who=$('#hwho').value.trim();if(!who)return $(
 async function helpUndo(tok,who,key){if(!confirm(`Take back every answer ${who||'they'} gave?`))return;
  const j=await post('/api/help_undo',{token:tok});alert(`${j.removed} answer${j.removed==1?'':'s'} taken back. Re-matching shortly.`);drawHelp(S.people.find(x=>x.key===key))}
 async function makePersonPage(key){const j=await post('/api/person_page',{key,guesses:$('#ppguess').checked});
- await drawPersonPage(S.people.find(x=>x.key===key));if(j.ok)$('#ppm').textContent=`${j.videos} video${j.videos==1?'':'s'} on it`}
+ await drawPersonPage(S.people.find(x=>x.key===key));if(j.ok)$o('#ppm').textContent=`${j.videos} video${j.videos==1?'':'s'} on it`}
 function pVideos(p,mine,myc,all){const yes=new Set(myc.filter(c=>c.verdict==='yes').map(c=>c.file)),
   rows=mine.slice().sort((a,b)=>(realDate(b)||'0').localeCompare(realDate(a)||'0')||a.file.localeCompare(b.file)),
   shown=all?rows:rows.slice(0,40);
- $('#pvids').innerHTML=`<div class="bar2" style="justify-content:space-between"><b style="font-size:17px">Videos with ${esc(p.name)} <span class="mut">(${rows.length})</span></b>
+ $o('#pvids').innerHTML=`<div class="bar2" style="justify-content:space-between"><b style="font-size:17px">Videos with ${esc(p.name)} <span class="mut">(${rows.length})</span></b>
    <span class="mut">✓ = you've confirmed ${esc(p.name)} in it; the rest are facefind's guesses (check them under “Is this ${esc(p.name)}?”)</span></div>
   ${rows.length?`<table style="width:100%;margin-top:6px" class="jtab">${shown.map(r=>{const d=realDate(r);return `<tr>
    <td class="mut" style="white-space:nowrap">${esc(d||'no date')}</td>
@@ -404,7 +405,7 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
  const kind=x=>/^from_video_/.test(x.photo)?'named from a video':/^from_player_/.test(x.photo)?'named in the player':'photo';
  const photos=p.photos,unused=photos.filter(x=>x.crop&&!x.used).length+yes.filter(x=>x.unused).length;
- $('#refsum').innerHTML=`${photos.length+yes.length} faces of ${esc(p.name)}`+
+ $o('#refsum').innerHTML=`${photos.length+yes.length} faces of ${esc(p.name)}`+
   (unused?` · <span class="warn">${unused} not used (shown first, in red)</span>`:'')+
   (photos.length+yes.length<10?` · <b>more would help</b>`:'');
  TEACH={p,items};
@@ -554,12 +555,12 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  // matches made before faces were recorded: bring them up to date once, by itself
  if(seg.length&&seg.some(g=>!g.box)){RV.waiting=true;
   if(!(S.jobs.match&&S.jobs.match.running))await post('/api/run/match',{});
-  $('#review').innerHTML=`<div class="card"><b>Getting the faces ready…</b><p class="mut">This is a one-time update (it re-runs the matching so each appearance has its face).
+  $o('#review').innerHTML=`<div class="card"><b>Getting the faces ready…</b><p class="mut">This is a one-time update (it re-runs the matching so each appearance has its face).
    It takes a few seconds to a minute; this page fills in by itself when it's done.</p></div>`;
   const wait=async()=>{const st=await getStatus();if(location.hash!=='#review')return;
    if(st.jobs.match&&st.jobs.match.running)return setTimeout(wait,2000);
    cache.segments=cache.corrections=cache.lib=undefined;const seg2=await csv('segments');
-   if(seg2.some(g=>!g.box)){$('#review').innerHTML='<div class="card warn">The update finished but faces are still missing. Please make a problem report (Home → Start something).</div>';return}
+   if(seg2.some(g=>!g.box)){$o('#review').innerHTML='<div class="card warn">The update finished but faces are still missing. Please make a problem report (Home → Start something).</div>';return}
    loadReview()};
   setTimeout(wait,2000);return}
  RV.waiting=false;
@@ -569,24 +570,24 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   const c=cor.filter(c=>c.file===g.file&&(c.person===k||c.person===g.person)&&+c.seconds>=a&&+c.seconds<=b);return c.length?c[c.length-1].verdict:''};
  const per={};for(const g of seg)(per[g.file]??=[]).push({...g,v:verdict(g)});
  const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
- if(!vids.length){$('#review').innerHTML='<div class="card">Nothing to check yet. Process a video in <a href="#library">Library</a> and name a few faces on <a href="#people">People</a>; the matches it then makes show up here.</div>';return}
+ if(!vids.length){$o('#review').innerHTML='<div class="card">Nothing to check yet. Process a video in <a href="#library">Library</a> and name a few faces on <a href="#people">People</a>; the matches it then makes show up here.</div>';return}
  per['*']=Object.values(per).flat();
  let cur=pref('r.video','*');if(!per[cur])cur='*';
  const todo=f=>per[f].filter(g=>!g.v).length;
  if(pref('r.mode','groups')==='groups')return loadReviewGroups(vids,cur,todo);
- $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself (the face it means is boxed in yellow). Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>X</b> = not a face at all, <b>Space</b> = play that moment.
+ $o('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself (the face it means is boxed in yellow). Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>X</b> = not a face at all, <b>Space</b> = play that moment.
    Answers are saved as corrections, so it learns from each one.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}
   <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>
   <label class="mut"><input type="checkbox" id="rh" ${pref('r.hide','1')==='1'?'checked':''}> hide checked</label><span id="rn" class="mut"></span></div></div><div class="grid" id="rg"></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
- $('#ro').value=pref('r.order','time');
+ $o('#ro').value=pref('r.order','time');
  const draw=()=>{const f=$('#rv').value,list=per[f].slice().sort($('#ro').value==='unsure'?(a,b)=>a.peak_score-b.peak_score:(a,b)=>secs(a.start)-secs(b.start));
   const shown=$('#rh').checked?list.filter(g=>!g.v):list,done=list.length-list.filter(g=>!g.v).length;
-  $('#rn').textContent=`${done} of ${list.length} checked`;
+  $o('#rn').textContent=`${done} of ${list.length} checked`;
   RV={file:f,list:shown,i:0};
   const pg=Math.min(RV.p1||1,Math.max(1,Math.ceil(shown.length/40)));RV.p1=pg;
-  $('#rg').innerHTML=shown.map((g,i)=>{if(i<(pg-1)*40||i>=pg*40)return '';const t=g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
+  $o('#rg').innerHTML=shown.map((g,i)=>{if(i<(pg-1)*40||i>=pg*40)return '';const t=g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
    return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb fimg" alt="loading…" src="${img}" style="aspect-ratio:1;object-fit:contain" onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
     <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
     <div class="bar2 rbtn">${g.v?rvDone(i,g):rvBtns(i)}</div></div>`}).join('')||
@@ -596,32 +597,32 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   const first=$('#rg .rc:not(.rv-yes):not(.rv-no)');if(first){first.classList.add('cur');RV.i=+first.dataset.i}};
  for(const [id,k] of [['rv','r.video'],['ro','r.order']])$('#'+id).onchange=e=>{setPref(k,e.target.value);if(id==='rv')return loadReview();draw()};
  rvWire();
- $('#rh').onchange=e=>{setPref('r.hide',e.target.checked?'1':'0');draw()};
+ $o('#rh').onchange=e=>{setPref('r.hide',e.target.checked?'1':'0');draw()};
  draw()}
 function rvHead(vids,cur,todo){
  return `<select id="rmode" title="How to show them"><option value="groups">Grouped (look-alikes together)</option><option value="one">One by one</option></select>
   <select id="rv"><option value="*" ${cur==='*'?'selected':''}>All videos — ${todo('*')} to check</option>${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${todo(f)?todo(f)+' to check':'all checked ✓'} · processed ${ago(procT(f))}</option>`).join('')}</select>
   ${cur!=='*'?`<button class="go" style="background:var(--mut)" title="A yearbook, a school play… stop guessing in this video" onclick="rvExclude('${esc(q1(cur))}')">Nobody we know is in this video</button>`:''}`}
-function rvWire(){$('#rmode').value=pref('r.mode','groups');$('#rmode').onchange=e=>{setPref('r.mode',e.target.value);loadReview()}}
+function rvWire(){$o('#rmode').value=pref('r.mode','groups');$o('#rmode').onchange=e=>{setPref('r.mode',e.target.value);loadReview()}}
 async function rvExclude(f){if(!confirm(`Stop looking for people in ${f}? Its guesses and its faces-to-name go away. (Undo it in Library.)`))return;
  if((await post('/api/exclude',{files:[f],on:true})).ok){setPref('r.video','*');rematchSoon();
-  $('#review').innerHTML='<div class="card">Done. Updating the matches… this page refreshes by itself.</div>';
+  $o('#review').innerHTML='<div class="card">Done. Updating the matches… this page refreshes by itself.</div>';
   const wait=async()=>{const st=await getStatus();if(st.jobs.match&&st.jobs.match.running||rematchWanted)return setTimeout(wait,2000);cache={};loadReview()};setTimeout(wait,6000)}}
 async function loadReviewGroups(vids,cur,todo){
  let gs;
  if(RV.keep&&RV.gkey===cur+(RV.later?'|later':'')&&RV.groups){gs=RV.groups}   // back from "Show them": same groups, instantly
- else{$('#review').innerHTML='<div class="card">Loading groups… <span class="mut">(sorting thousands of faces into look-alike groups can take a little while)</span></div>';
+ else{$o('#review').innerHTML='<div class="card">Loading groups… <span class="mut">(sorting thousands of faces into look-alike groups can take a little while)</span></div>';
   gs=await (await fetch('/api/review_groups?later='+(RV.later?1:'')+(cur!=='*'?'&file='+encodeURIComponent(cur):''))).json();RV.gkey=cur+(RV.later?'|later':'');RV.page=1}
  const startPage=RV.keep?(RV.page||1):1,startY=RV.keep?(RV.y||0):0;RV.keep=false;
- $('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together. The face it means is boxed in yellow.
+ $o('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together. The face it means is boxed in yellow.
    <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. <b>Not faces</b> for shadows and patterns it mistook for a face. Each answer teaches it.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces${RV.later?' set aside for later':''}</span>
   <a href="javascript:void 0" onclick="RV.later=!RV.later;RV.gkey=null;loadReview()">${RV.later?'‹ back to the faces to check':'Set aside for later ›'}</a></div></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="rgg"></div>`;
- rvWire();$('#rv').onchange=e=>{setPref('r.video',e.target.value);loadReview()};
+ rvWire();$o('#rv').onchange=e=>{setPref('r.video',e.target.value);loadReview()};
  RV.groups=gs;
  const per=20,drawPage=page=>{RV.page=page;const slice=gs.slice((page-1)*per,page*per);
-  $('#rgg').innerHTML=slice.map((g,k)=>{const i=(page-1)*per+k;return `<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,6).map(x=>faceImg(x,g.person)).join('')}${g.items.length>6?`<span class="mut" style="align-self:center">+${g.items.length-6}</span>`:''}</div>
+  $o('#rgg').innerHTML=slice.map((g,k)=>{const i=(page-1)*per+k;return `<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,6).map(x=>faceImg(x,g.person)).join('')}${g.items.length>6?`<span class="mut" style="align-self:center">+${g.items.length-6}</span>`:''}</div>
    <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
    <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button><button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button>
    ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}
@@ -673,21 +674,21 @@ function rvBack(){const g=RV.groups&&RV.groups[RV.gi];
  RV.keep=true;loadReview()}
 function rgShow(i){const g=RV.groups[i];RV.gi=i;RV.y=scrollY;
  // one by one, just this group
- $('#review').innerHTML=`<div class="card bar2"><button class="go" onclick="rvBack()">‹ Back to groups</button>
+ $o('#review').innerHTML=`<div class="card bar2"><button class="go" onclick="rvBack()">‹ Back to groups</button>
   <span class="mut">${g.items.length} faces guessed as ${esc(g.person)}. <b>Y</b> / <b>N</b> / <b>Space</b> work here too.</span><span id="rn" class="mut"></span></div>
   <div class="grid" id="rg"></div><datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
  RV.list=g.items.map(x=>({...x,v:x.v||''}));RV.i=Math.max(0,RV.list.findIndex(x=>!x.v));
- $('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${j})"
+ $o('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${j})"
    src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}">
    <div style="margin:6px 0"><b style="font-size:17px">${esc(x.person)}?</b> <span class="mut">${esc(x.file.split('/').pop())} ${x.start}</span></div><div class="bar2 rbtn">${rvBtns(j)}</div></div>`).join('');
- $('#rn').textContent=`0 of ${RV.list.length} checked`}
+ $o('#rn').textContent=`0 of ${RV.list.length} checked`}
 async function rvSave(g,v){const k=(S.people.find(p=>p.name===g.person)||{}).key;if(!k)return;
  const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:k,verdict:v});if(r.ok){g.v=v;cache.corrections=undefined}}
 const rvBtns=i=>`<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" title="key X" onclick="rvSet(${i},'noface')">Not a face</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
 function rvDone(i,g){return `<b>${g.v==='yes'?'✓ Yes':g.v==='noface'?'Not a face':'✗ Not '+esc(g.person)}</b>${g.who?` — it's <b>${esc(g.who)}</b>`:''} <a href="javascript:void 0" onclick="rvSet(${i},'')">change</a>`}
 async function rvSet(i,v){const g=RV.list[i];if(!v){g.v='';g.who=''}else await rvSave(g,v);
  const c=$(`#rg .rc[data-i="${i}"]`);c.classList.remove('rv-yes','rv-no','rv-noface','cur');if(g.v)c.classList.add('rv-'+(g.v==='noface'?'no':g.v));
- const done=RV.list.filter(g=>g.v).length;$('#rn').textContent=`${done} of ${RV.list.length} checked`;
+ const done=RV.list.filter(g=>g.v).length;$o('#rn').textContent=`${done} of ${RV.list.length} checked`;
  if(v==='no'){   // then who is it? (the face isn't lost either way: "not them" is remembered)
   c.querySelector('.rbtn').innerHTML=`<span>✗ Not ${esc(g.person)}. Who is it, then?</span>
    <input list="rnames" placeholder="name, or leave empty" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')rvWho(${i},this.value);if(event.key==='Escape')rvWho(${i},'')">
@@ -713,7 +714,7 @@ let LIB={st:{},dates:{},open:new Set(['']),sel:new Set(),q:'',show:'all'};
 async function loadLibrary(){
  const [st,dates]=await Promise.all([(await fetch('/api/library')).json(),csv('dates')]);
  LIB.st=st;LIB.dates=Object.fromEntries(dates.map(d=>[d.file,d]));
- $('#library').innerHTML=`<div class="card"><p style="margin-top:0">Everything under <b>${esc(S.videos_dir)}</b>. Tick videos or folders, then pick what to do.
+ $o('#library').innerHTML=`<div class="card"><p style="margin-top:0">Everything under <b>${esc(S.videos_dir)}</b>. Tick videos or folders, then pick what to do.
   Nothing here changes your videos; it only reads them.</p>
   <div class="bar2"><input id="lq" placeholder="filter by name" value="${esc(LIB.q)}"><select id="ls">
   <option value="all">All videos</option><option value="todo">Not processed yet</option><option value="fail">Couldn't be read</option><option value="done">Processed</option><option value="notr">Not transcribed</option><option value="dup">Duplicates</option></select>
@@ -723,10 +724,10 @@ async function loadLibrary(){
   <span id="lc" class="mut"></span></div></div>
   <div class="card" id="ltree"></div>
   <div class="card actions" id="lact"></div>`;
- $('#ls').value=LIB.show;$('#lv').value=pref('l.view','tree');
- $('#lq').oninput=e=>{LIB.q=e.target.value.toLowerCase();drawLib()};$('#ls').onchange=e=>{LIB.show=e.target.value;drawLib()};
- $('#lv').onchange=e=>{setPref('l.view',e.target.value);drawLib()};
- if($('#lf')){$('#lf').value=pref('l.folder','*');$('#lf').onchange=e=>{setPref('l.folder',e.target.value);drawLib()}}$('#lw').onchange=e=>{setPref('l.when',e.target.value);drawLib()};
+ $o('#ls').value=LIB.show;$o('#lv').value=pref('l.view','tree');
+ $o('#lq').oninput=e=>{LIB.q=e.target.value.toLowerCase();drawLib()};$o('#ls').onchange=e=>{LIB.show=e.target.value;drawLib()};
+ $o('#lv').onchange=e=>{setPref('l.view',e.target.value);drawLib()};
+ if($('#lf')){$o('#lf').value=pref('l.folder','*');$o('#lf').onchange=e=>{setPref('l.folder',e.target.value);drawLib()}}$o('#lw').onchange=e=>{setPref('l.when',e.target.value);drawLib()};
  cache.lib=st;
  drawLib()}
 // which videos folder a video is in ('' = the main one)
@@ -752,8 +753,8 @@ function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r]))
   const sorted=sortRows(objs,view).map(o=>o.file),per=200,pg=Math.min(LIB.page||1,Math.ceil(sorted.length/per)||1);LIB.page=pg;
   rows.push('<div id="lpt"></div>');for(const r of sorted.slice((pg-1)*per,pg*per))rows.push(libRow(r,0,true));rows.push('<div id="lpb"></div>');
   setTimeout(()=>{for(const el of [$('#lpt'),$('#lpb')])if(el)pager(el,sorted.length,per,pg,p=>{LIB.page=p;drawLib()})})}
- $('#lc').textContent=`${files.length} videos`;
- $('#ltree').innerHTML=rows.join('')||'<p class="mut">No videos here. Check the videos folder in Settings.</p>';
+ $o('#lc').textContent=`${files.length} videos`;
+ $o('#ltree').innerHTML=rows.join('')||'<p class="mut">No videos here. Check the videos folder in Settings.</p>';
  $('#ltree').querySelectorAll('input[type=checkbox]').forEach(c=>c.onchange=()=>{c.checked?LIB.sel.add(c.dataset.p):LIB.sel.delete(c.dataset.p);drawAct()});
  drawAct()}
 function libRow(r,depth,full){const x=LIB.st[r],d=LIB.dates[r],nm=full?r:r.split('/').pop();
@@ -787,7 +788,7 @@ async function libExclude(on){const files=Object.keys(LIB.st).filter(r=>[...LIB.
  if((await post('/api/exclude',{files,on})).ok){LIB.sel.clear();rematchSoon();cache.lib=undefined;loadLibrary()}}
 async function libRun(job,only,extra){only=only??[...LIB.sel].map(p=>p.replace(/\/$/,''));
  const r=await run(job,{only,...(extra||{})});if(!r.ok)return;
- $('#lact').innerHTML=`<b>Started.</b> ${job==='others'||job==='process'?'When it finishes, the faces it found are on the People tab under “Who else is in here?”.':''} <a href="#home">See progress on Home</a>`;
+ $o('#lact').innerHTML=`<b>Started.</b> ${job==='others'||job==='process'?'When it finishes, the faces it found are on the People tab under “Who else is in here?”.':''} <a href="#home">See progress on Home</a>`;
  LIB.sel.clear()}
 async function editDate(r){const d=LIB.dates[r],v=prompt(`When was ${r} filmed?\n(1998, 1998-07 or 1998-07-04)`,d&&d.source!=='file time'?d.date:'');
  if(v===null||!v.trim())return;if((await post('/api/date',{file:r,date:v.trim()})).ok){cache.dates=undefined;
@@ -817,7 +818,7 @@ const SET=[
    ['notify','smtp_user','Mail login','text',''],['notify','smtp_password','Mail password','password','For Gmail, an app password.']]]];
 async function loadSettings(){const c=await (await fetch('/api/config')).json();
  const val=(sec,k)=>sec?(c[sec]||{})[k]:c[k];
- let h=`<div class="card"><b>Setup check</b>${S.setup.length?`<ul>${S.setup.map(x=>`<li class="warn">${esc(x[1])}</li>`).join('')}</ul>`:'<p>Everything needed for scanning is in place. ✓</p>'}
+ let h=`<div class="card"><b>Setup check</b>${(S.setup||[]).length?`<ul>${(S.setup||[]).map(x=>`<li class="warn">${esc(x[1])}</li>`).join('')}</ul>`:'<p>Everything needed for scanning is in place. ✓</p>'}
   <button class="go" onclick="jobHere('models',{})">Download face models</button>
   <button class="go" onclick="jobHere('models',{whisper:'small.en'})">Download transcript model: small (466 MB, best)</button>
   <button class="go" onclick="jobHere('models',{whisper:'base.en'})">…or base (142 MB, ~3× faster)</button>
@@ -826,7 +827,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
   <div class="card"><b>Backups</b> <span class="mut">(your answers, people, notes, reference photos and settings; daily, by itself)</span>
    <div class="bar2" style="margin-top:8px"><span class="mut">Folder</span><input id="bkdir" style="flex:1;font-family:monospace;font-size:13px">
     <span class="mut">keep</span><input id="bkkeep" type="number" min="1" style="width:70px"><button class="go" onclick="saveBk()">Save</button>
-    <button class="go" style="background:var(--mut)" onclick="post('/api/backup_now',{}).then(j=>{$('#bkm').textContent=j.ok?'Backed up ✓':j.error;loadBackups()})">Back up now</button><span id="bkm" class="mut"></span></div>
+    <button class="go" style="background:var(--mut)" onclick="post('/api/backup_now',{}).then(j=>{$o('#bkm').textContent=j.ok?'Backed up ✓':j.error;loadBackups()})">Back up now</button><span id="bkm" class="mut"></span></div>
    <div id="bklist" style="margin-top:8px;max-height:260px;overflow:auto"></div></div>
   <div class="card"><b>Your answers, by day</b> <span class="mut">(✓ yes · ✗ no · not a face). Taking back a day's answers keeps a backup first.</span>
    <div id="aday" style="margin-top:8px;max-height:260px;overflow:auto"></div></div>
@@ -842,7 +843,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
    (title==='Plex'?`<p><button class="go" onclick="jobHere('plex',{dry_run:true})">Test (shows what it would change)</button><button class="go" onclick="jobHere('plex',{})">Update Plex now</button></p>`:'')+
    (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
  h+=`<p class="mut">These are saved straight into ${esc(S.config)}. You can also edit that file by hand; the page picks up changes.</p>`;
- $('#settings').innerHTML=h;
+ $o('#settings').innerHTML=h;
  loadShares();loadBackups();loadFamilyCard();loadAnswerDays();
  for(const i of $('#settings').querySelectorAll('[data-k]'))if(['videos','more_videos','tmp','whisper','model'].includes(i.dataset.k)){
   i.readOnly=true;i.disabled=true;i.title='Change this in facefind.toml on Tigger: for safety the page can\'t change folders or programs.';
@@ -862,24 +863,24 @@ async function jobHere(name,opts){const r=await run(name,opts);if(!r.ok)return;c
 let PL={file:'',apps:[],here:''};
 // the guesses for this video: one chip per person (how many times); click = their next appearance
 function appChips(){const by={};for(const a of PL.apps)(by[a.who]??=[]).push(a.s);
- $('#papp').innerHTML=Object.keys(by).length?'<span class="mut" style="border:0;cursor:default">Guessed here:</span>'+Object.entries(by).sort((a,b)=>b[1].length-a[1].length).map(([w,ts])=>
+ $o('#papp').innerHTML=Object.keys(by).length?'<span class="mut" style="border:0;cursor:default">Guessed here:</span>'+Object.entries(by).sort((a,b)=>b[1].length-a[1].length).map(([w,ts])=>
   `<span title="click: ${esc(w)}'s next appearance" onclick="nextOf('${esc(q1(w))}')">${esc(w)} ×${ts.length}</span>`).join(''):''}
 function nextOf(w){const v=$('#pv'),ts=PL.apps.filter(a=>a.who===w).map(a=>a.s).sort((a,b)=>a-b);seek(ts.find(t=>t>v.currentTime+1)??ts[0])}
 async function nobodyHere(btn){if(!(await post('/api/exclude',{files:[PL.file],on:true})).ok)return;
  PL.apps=[];appChips();btn.outerHTML='<b class="warn">✗ Marked: nobody we know is in this video. Its guesses disappear after the update.</b>';
  cache.lib=undefined;rematchSoon()}
 async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};$('#pdet').href='#videos/'+encodeURIComponent(file);
- $('#pk').src='/api/vtt/'+enc(file);$('#pt').textContent=label||file;$('#player').style.display='flex';
+ $('#pk').src='/api/vtt/'+enc(file);$o('#pt').textContent=label||file;$('#player').style.display='flex';
  v.removeAttribute('src');v.load();
  // Tigger checks the format first; anything a browser can't play is converted once and cached
- const go=(url)=>{if(PL.file!==file)return;$('#pt').textContent=label||file;v.src=url;
+ const go=(url)=>{if(PL.file!==file)return;$o('#pt').textContent=label||file;v.src=url;
   let tries=0;const jump=()=>{if(Math.abs(v.currentTime-t)>1&&tries++<5){v.currentTime=t}};
   v.onloadedmetadata=()=>{v.currentTime=t;v.play()};v.oncanplay=jump;v.onseeked=jump};
  const poll=async(force)=>{if(PL.file!==file)return;
   const st=await (await fetch('/api/playable/'+enc(file)+(force?'?force=1':''))).json();
   if(st.state==='direct'||st.state==='ready')go(st.url);
-  else if(st.state==='failed'){$('#pt').textContent=`${file} — couldn't convert it for the browser: ${st.msg||''}`;clog({convert_failed:file,msg:st.msg})}
-  else{$('#pt').textContent=`Converting ${file} so the browser can play it… ${st.pct||0}% (only the first time)`;setTimeout(()=>poll(force),1000)}};
+  else if(st.state==='failed'){$o('#pt').textContent=`${file} — couldn't convert it for the browser: ${st.msg||''}`;clog({convert_failed:file,msg:st.msg})}
+  else{$o('#pt').textContent=`Converting ${file} so the browser can play it… ${st.pct||0}% (only the first time)`;setTimeout(()=>poll(force),1000)}};
  v.onerror=async()=>{const me=v.error,code=me?['','aborted','network','decode','format not supported'][me.code]:'?';
   if(v.src.includes('/video/'))return poll(true);    // looked playable but wasn't: convert after all
   showFail(file,code,label,me)};
@@ -889,7 +890,7 @@ async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};$
  appChips();
  v.ontimeupdate=fixbar;buildFix();PL.faces=[]}
 async function showFail(file,code,label,me){const info=(await (await fetch('/api/probe/'+enc(file))).json()).info;
- $('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
+ $o('#pt').textContent=`${file} — this browser can't play it (${code}). The file is: ${info}. Plex or VLC can play it at ${label||'the start'}.`;
  clog({video_error:code,file,info,msg:me&&me.message})}
 function seek(t){const v=$('#pv');v.currentTime=Math.max(0,t-1);v.play()}
 function step(d){const c=$('#pv').currentTime,a=d>0?PL.apps.find(a=>a.s>c+1.5):[...PL.apps].reverse().find(a=>a.s<c-1.5);if(a)seek(a.s)}
@@ -897,7 +898,7 @@ function step(d){const c=$('#pv').currentTime,a=d>0?PL.apps.find(a=>a.s>c+1.5):[
 // A row lights up while that person is on screen; its buttons are always in the same place.
 function buildFix(){const seen=[];for(const a of PL.apps)if(!seen.includes(a.who))seen.push(a.who);
  const ppl=seen.map(n=>S.people.find(p=>p.name===n)).filter(Boolean);
- $('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b>${esc(p.name)}</b>
+ $o('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b>${esc(p.name)}</b>
    <button onclick="fix('${p.key}','yes')">✓ That's ${esc(p.name)}</button><button onclick="fix('${p.key}','no')" title="this appearance (the stretch around now)">✗ Not ${esc(p.name)} here</button><button onclick="fix('${p.key}','no',true)" title="every guess of ${esc(p.name)} in this video">✗ Not anywhere in this video</button><span class="pst mut2"></span></div>`).join('')}
   <div class="prow"><span class="dot" style="visibility:hidden"></span><b>Someone missed?</b>
    <button onclick="facesHere()">Name the faces here…</button><span class="mut2">pause first; shows every face at this moment</span></div></div>
@@ -924,7 +925,7 @@ async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`
  el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(r.name)}</b>`;
  const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}
 async function fix(key,verdict,whole){const v=$('#pv'),t=v.currentTime;v.pause();
- if(v.readyState<2&&!whole){$('#pmsg').textContent='One moment: the video is still loading.';return}const p=S.people.find(x=>x.key===key);
+ if(v.readyState<2&&!whole){$o('#pmsg').textContent='One moment: the video is still loading.';return}const p=S.people.find(x=>x.key===key);
  // ✗ covers the appearance, not one frame: a few moments spread across it (or across all of them)
  const hit=a=>a.who===p.name&&(whole||(t>=a.s-1&&t<=a.e+1));
  const ts=[t];if(verdict==='no')for(const a of PL.apps.filter(hit)){const n=Math.min(5,1+Math.floor((a.e-a.s)/(S.interval||2)));
@@ -934,9 +935,9 @@ async function fix(key,verdict,whole){const v=$('#pv'),t=v.currentTime;v.pause()
  if(verdict==='no'){PL.apps=PL.apps.filter(a=>!hit(a));appChips();fixbar()}
  const row=document.querySelector(`#pfix .prow[data-k="${key}"] .pst`);
  const msg=`${verdict==='yes'?'✓ saved at '+hms(t):whole?'✗ not in this video':'✗ not here (around '+hms(t)+')'} — updating everywhere in a moment`;
- if(row)row.textContent=msg;else $('#pmsg').textContent=`${msg} (${p.name})`;
+ if(row)row.textContent=msg;else $o('#pmsg').textContent=`${msg} (${p.name})`;
  rematchSoon()}
-function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none';$('#pmsg').innerHTML='';
+function closeP(){const v=$('#pv');v.pause();v.removeAttribute('src');$('#player').style.display='none';$o('#pmsg').innerHTML='';
  const t=location.hash.slice(1);if(needRedraw&&/^(people|videos|search)/.test(t)){const y=scrollY;show(t,true);setTimeout(()=>scrollTo(0,y),300)}
  needRedraw=false}   // show updates that arrived while watching, without losing your place
 document.addEventListener('keydown',e=>{if($('#player').style.display!=='flex'||e.target.tagName==='INPUT'||e.target.tagName==='SELECT')return;
@@ -966,13 +967,13 @@ async function loadOnThisDay(){const el=$('#hday');if(!el||el.dataset.done===new
    <a href="#videos/${encodeURIComponent(x.file)}">${esc(x.title||x.file.split('/').pop())}</a>${x.place?` <span class="mut">· ${esc(x.place)}</span>`:''}
    ${x.people.length?`<div class="mut small">${x.people.map(esc).join(', ')}</div>`:''}</div>`}).join('')}</div></div>`}
 function homeSkeleton(){if($('#hjobs'))return;
- $('#home').innerHTML=`<div id="hsetup"></div><div id="hday"></div><div class="card" id="hprog"></div><div id="hjobs"></div><div id="hold"></div>
+ $o('#home').innerHTML=`<div id="hsetup"></div><div id="hday"></div><div class="card" id="hprog"></div><div id="hjobs"></div><div id="hold"></div>
   <details class="card" id="hstart"><summary><b>Start something</b> <span class="mut">(or make a problem report)</span></summary><div id="hbtns" style="margin-top:10px"></div>
   <p class="mut">Jobs keep going even if you close this page, and are safe to stop and restart — finished videos are kept.</p>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p></details>`}
-async function setPw(){const n=$('#pwn').value;if(n.length<8){$('#pwm').textContent='at least 8 characters';return}
+async function setPw(){const n=$('#pwn').value;if(n.length<8){$o('#pwm').textContent='at least 8 characters';return}
  const j=await post('/api/password',{current:($('#pwc')||{}).value||'',new:n});
- if(j.ok){$('#pwm').textContent='Saved. Log in with it now.';setTimeout(()=>location.href='/login',1200)}else $('#pwm').textContent=j.error||'not saved'}
+ if(j.ok){$o('#pwm').textContent='Saved. Log in with it now.';setTimeout(()=>location.href='/login',1200)}else $o('#pwm').textContent=j.error||'not saved'}
 function offerUpdate(t){let b=$('#upd');if(!b){document.body.insertAdjacentHTML('beforeend','<button id="upd" class="go"></button>');b=$('#upd')}
  b.textContent='↻ Updated: show the latest';b.hidden=false;b.onclick=()=>{b.hidden=true;const y=scrollY;show(location.hash.slice(1),true);setTimeout(()=>scrollTo(0,y),300)}}
 window.addEventListener('hashchange',()=>{const b=$('#upd');if(b)b.hidden=true});   // a new page is drawn fresh anyway
@@ -982,10 +983,10 @@ async function refresh(){
  if(Object.keys(S.jobs).some(k=>was[k]&&was[k].running&&!S.jobs[k].running)){cache={};
   if(typeof rematchWanted!=='undefined'&&rematchWanted&&!(S.jobs.match&&S.jobs.match.running)){rematchWanted=false;post('/api/run/match',{others:true})}
   const t=location.hash.slice(1);
-  if(was.match&&was.match.running&&!S.jobs.match.running&&$('#player').style.display==='flex')$('#pmsg').textContent='Updated. Your corrections are in effect everywhere.';
+  if(was.match&&was.match.running&&!S.jobs.match.running&&$('#player').style.display==='flex')$o('#pmsg').textContent='Updated. Your corrections are in effect everywhere.';
   // never redraw a page under your mouse: offer the update instead (a floating button, so nothing moves)
   if(/^(people|videos|search)/.test(t))offerUpdate(t)}
- $('#sub').textContent=`${S.videos} videos · ${S.host}`;
+ $o('#sub').textContent=`${S.videos} videos · ${S.host}`;
  // are your answers in yet?
  const mj=S.jobs.match,matching=mj&&mj.running,ap=$('#apply');
  ap.innerHTML=matching?`<a href="#home" onclick="HJ.open='match'" class="pill busy" style="text-decoration:none" title="${esc(mj.last||'')}">⟳ applying your answers… ${mj.started?Math.max(1,Math.round((Date.now()/1000-mj.started)/60))+' min':''}</a>
@@ -995,7 +996,7 @@ async function refresh(){
   '<span class="pill ok">✓ up to date</span>';
  homeSkeleton();loadOnThisDay();
  const setH=(el,h)=>{if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}};   // only touch what changed: no jumping
- setH($('#hsetup'),S.setup.length?`<div class="card" style="border-color:var(--warn)"><b>Finish setting up</b><ul>${S.setup.map(x=>`<li>${esc(x[1])}</li>`).join('')}</ul><button class="go" onclick="show('settings')">Open Settings</button></div>`:'');
+ setH($('#hsetup'),(S.setup||[]).length?`<div class="card" style="border-color:var(--warn)"><b>Finish setting up</b><ul>${(S.setup||[]).map(x=>`<li>${esc(x[1])}</li>`).join('')}</ul><button class="go" onclick="show('settings')">Open Settings</button></div>`:'');
  setH($('#hprog'),`<b>Faces scanned</b>${bar(S.scanned,S.videos)}${S.scan_err?` <span class="warn">· ${S.scan_err} couldn't be read</span> <a href="#library" onclick="LIB.show='fail'">see which</a>`:''}
   <br><br><b>Transcribed</b>${bar(S.transcribed,S.videos)}${S.tr_err?` <span class="mut">· ${S.tr_err} with no audio</span>`:''}`);
  const running=Object.keys(S.jobs).filter(k=>S.jobs[k].running);
@@ -1015,7 +1016,7 @@ async function refresh(){
  setH($('#hold'),old.length?`<details class="card"><summary class="mut">Older jobs (${old.length})</summary>${old.map(j=>
   `<p><b>${JOB[j]||j}</b> <span class="mut">finished ${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
- if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
+ if(!$('#spp').children.length)$o('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
  {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video, made only from appearances you've
   <b>confirmed</b> (✓), so it never guesses (tick “use guesses too” on a reel to include facefind's guesses). While one plays, the bar under it says which video
   that clip is from: open the source, or say it isn't them. It's rebuilt by itself after your answers change its clips.</p>`+
@@ -1035,15 +1036,15 @@ async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('su
   const c=CAT[f]||{};
   return {file:f,people:ps,seconds_on_screen:ps.reduce((a,r)=>a+ +r.seconds_on_screen,0),date:d.date||'',date_from:d.source||'',thumbnail:ps[0]&&ps[0].thumbnail,best_at:ps[0]&&ps[0].best_at,
    title:c.title||'',place:c.place||'',tags:c.tags||'',notes:c.notes||'',fav:c.favorite==='1'}});
- $('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option><option value="★" ${pref('v.who','')==='★'?'selected':''}>★ Favorites</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
+ $o('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option><option value="★" ${pref('v.who','')==='★'?'selected':''}>★ Favorites</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
   ${S.roots.length>1?`<select id="vf"><option value="*">All folders</option>${S.roots.map(r=>`<option value="${esc(r.label)}" ${pref('v.folder','*')===r.label?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`:''}
   ${yearSel('vy','v.year',all)}${whenSel('vw','v.when')}${sortSel('vs','v.sort','recent',['unsure'])}<input id="vq" placeholder="search names and folders">
   <span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
- $('#vp').value=pref('v.who','');
+ $o('#vp').value=pref('v.who','');
  const draw=page=>{const p=$('#vp').value,per=24;
   const f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:p==='★'?r.fav:r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$('#vf').value:'*')&&yearOk(r,$('#vy').value)&&whenOk(r.file,$('#vw').value)&&textOk(r,$('#vq').value)),$('#vs').value);
-  $('#vn').textContent=`${f.length} of ${all.length} processed videos`;
-  $('#vg').innerHTML=f.slice((page-1)*per,page*per).map(vidCard).join('')||'<p class="mut">Nothing matches. Loosen a filter, or process some videos in Library.</p>';
+  $o('#vn').textContent=`${f.length} of ${all.length} processed videos`;
+  $o('#vg').innerHTML=f.slice((page-1)*per,page*per).map(vidCard).join('')||'<p class="mut">Nothing matches. Loosen a filter, or process some videos in Library.</p>';
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
  wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q',vf:'v.folder'},draw);draw(1)}
 // ---------------------------------------------------------------- one video: what you know about it
@@ -1056,7 +1057,7 @@ async function ytVideo(file,btn){const [v,cor]=await Promise.all([fetch('/api/vi
  const title=(m.title||file.split('/').pop().replace(/\.[^.]+$/,''))+(nd?` (${nd})`:'');
  const tags=(m.tags||'').split(',').map(t=>t.trim()).filter(Boolean).map(t=>'#'+t.replace(/\s+/g,''));
  const desc=[m.title||'',[nd,m.place].filter(Boolean).join(' · '),who.length?'With '+who.join(', '):'',m.notes||'',tags.join(' '),'Home video.'].filter(Boolean).join('\n\n');
- $('#vyt').innerHTML=`<p class="mut small" style="margin:6px 0">Set it to <b>Unlisted</b> to share with family only (anyone with the link can watch; it isn't searchable). Names are only people you've confirmed.</p>
+ $o('#vyt').innerHTML=`<p class="mut small" style="margin:6px 0">Set it to <b>Unlisted</b> to share with family only (anyone with the link can watch; it isn't searchable). Names are only people you've confirmed.</p>
   <div class="bar2"><span class="mut" style="width:90px">Title</span><input readonly value="${esc(title.slice(0,100))}" style="flex:1" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
   <div class="bar2" style="margin-top:6px;align-items:flex-start"><span class="mut" style="width:90px">Description</span><textarea readonly rows="7" style="flex:1;font:13px monospace">${esc(desc)}</textarea><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
   <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}?dl=1">⬇ 1. Download the original (${(v.size/1e6).toFixed(0)} MB)</a>
@@ -1073,13 +1074,13 @@ async function drawShare(file){const el=$('#vsl');if(!el)return;const all=await 
    (S.public_url?'':' <span class="mut small">Set “Address for share links” in Settings so links work outside home.</span>')}
 async function unshare(t){if(confirm('Turn this link off? Anyone who has it won\'t be able to open it any more.'))await post('/api/unshare',{token:t})}
 async function loadBackups(){const el=$('#bklist');if(!el)return;const b=await (await fetch('/api/backups')).json();
- if(document.activeElement!==$('#bkdir'))$('#bkdir').value=b.dir;$('#bkkeep').value=b.keep;
+ if(document.activeElement!==$('#bkdir'))$o('#bkdir').value=b.dir;$o('#bkkeep').value=b.keep;
  el.innerHTML=b.list.length?`<table class="jtab" style="width:100%">${b.list.map(x=>`<tr><td>${esc(x.when)}</td><td class="mut small">${esc(x.name.split('_').slice(2).join(' ')||'daily')}</td>
   <td style="text-align:right"><button class="go" style="background:var(--warn);padding:3px 10px" onclick="restoreBk('${esc(q1(x.name))}')">Restore</button></td></tr>`).join('')}</table>`:'<p class="mut">None yet: the first one is made within the hour.</p>'}
 async function saveBk(){let j=await post('/api/setting',{section:'backup',key:'dir',value:$('#bkdir').value.trim()});
- if(j.ok)j=await post('/api/setting',{section:'backup',key:'keep',value:+$('#bkkeep').value||30});$('#bkm').textContent=j.ok?'Saved ✓':(j.error||'not saved');loadBackups()}
+ if(j.ok)j=await post('/api/setting',{section:'backup',key:'keep',value:+$('#bkkeep').value||30});$o('#bkm').textContent=j.ok?'Saved ✓':(j.error||'not saved');loadBackups()}
 async function restoreBk(n){if(!confirm('Put this backup back? Your answers, people, notes and reference photos go back to how they were then. (What you have now is backed up first, so you can undo this.)'))return;
- const j=await post('/api/restore',{name:n});$('#bkm').textContent=j.ok?'Restored ✓ — re-matching now (see Home)':(j.error||'failed');loadBackups()}
+ const j=await post('/api/restore',{name:n});$o('#bkm').textContent=j.ok?'Restored ✓ — re-matching now (see Home)':(j.error||'failed');loadBackups()}
 async function loadAnswerDays(){const el=$('#aday');if(!el)return;const d=await (await fetch('/api/answers_by_day')).json();
  el.innerHTML=d.length?`<table class="jtab" style="width:100%">${d.map(([day,c])=>`<tr><td>${esc(day)}</td><td class="mut">✓ ${c.yes} · ✗ ${c.no} · not a face ${c.noface}</td>
   <td style="text-align:right"><button class="go" style="background:var(--warn);padding:3px 10px" onclick="undoDay('${esc(q1(day))}',${c.yes+c.no+c.noface})">Take back that day's answers</button></td></tr>`).join('')}</table>`:'<p class="mut">No answers yet.</p>'}
@@ -1138,12 +1139,12 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
    <div id="vtr" style="max-height:420px;overflow:auto;margin-top:8px">${v.transcript.map(x=>`<div class="click lrow" data-s="${esc(x.said.toLowerCase())}" onclick="play('${f}',${Math.max(0,x.t-1)},'${f} @ ${hms(x.t)}')"><span class="mut">${hms(x.t)}</span> ${esc(x.said)}</div>`).join('')}</div>`:
    '<p class="mut">No transcript yet.</p>'}</div>`;
  drawShare(file);VP_FILE=file;fetch('/api/family').then(r=>r.json()).then(j=>{const c=$('#vfam');if(c)c.checked=j.items.some(x=>x.kind==='video'&&x.id===file)});
- const save=async(o)=>{const r=await post('/api/video',{file,...o});$('#vsaved').textContent=r.ok?'saved ✓':'';cache.catalog=undefined;setTimeout(()=>{const e=$('#vsaved');if(e)e.textContent=''},2500)};
- $('#vtitle').onchange=e=>save({title:e.target.value});$('#vplace').onchange=e=>save({place:e.target.value});
- $('#vtags').onchange=e=>save({tags:e.target.value});$('#vnotes').onchange=e=>save({notes:e.target.value});
- $('#vfav').onclick=e=>{const on=e.target.textContent!=='★';e.target.textContent=on?'★':'☆';save({favorite:on?'1':''})};
- $('#vdate').onchange=async e=>{const d=e.target.value.trim();if(!d)return;const r=await post('/api/date',{file,date:d});if(r.ok){$('#vsaved').textContent='saved ✓';cache.dates=undefined}};
- if($('#vtq'))$('#vtq').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#vtr .lrow').forEach(x=>x.hidden=q&&!x.dataset.s.includes(q))}}
+ const save=async(o)=>{const r=await post('/api/video',{file,...o});$o('#vsaved').textContent=r.ok?'saved ✓':'';cache.catalog=undefined;setTimeout(()=>{const e=$('#vsaved');if(e)e.textContent=''},2500)};
+ $o('#vtitle').onchange=e=>save({title:e.target.value});$o('#vplace').onchange=e=>save({place:e.target.value});
+ $o('#vtags').onchange=e=>save({tags:e.target.value});$o('#vnotes').onchange=e=>save({notes:e.target.value});
+ $o('#vfav').onclick=e=>{const on=e.target.textContent!=='★';e.target.textContent=on?'★':'☆';save({favorite:on?'1':''})};
+ $o('#vdate').onchange=async e=>{const d=e.target.value.trim();if(!d)return;const r=await post('/api/date',{file,date:d});if(r.ok){$o('#vsaved').textContent='saved ✓';cache.dates=undefined}};
+ if($('#vtq'))$o('#vtq').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#vtr .lrow').forEach(x=>x.hidden=q&&!x.dataset.s.includes(q))}}
 // copy works on plain http too (the clipboard API needs https, which a home server doesn't have)
 function copyText(input,btn){input.select();let ok=false;try{ok=document.execCommand('copy')}catch(e){}
  if(!ok&&navigator.clipboard)navigator.clipboard.writeText(input.value).then(()=>{},()=>{});
@@ -1169,7 +1170,8 @@ const busyReading=()=>{const s=getSelection();return (s&&!s.isCollapsed&&$('#hom
 const clog=o=>{try{navigator.sendBeacon?navigator.sendBeacon('/api/clientlog',JSON.stringify({...o,page:location.hash})):0}catch(e){}};
 window.addEventListener('error',e=>{clog({error:String(e.message),at:`${e.filename}:${e.lineno}:${e.colno}`,stack:e.error&&e.error.stack});
  banner(`<b>Something on this page went wrong:</b> ${esc(String(e.message))}. It's been logged. <button class="go" onclick="location.reload()">Reload</button>`)});
-window.addEventListener('unhandledrejection',e=>clog({error:'promise: '+String(e.reason&&e.reason.message||e.reason),stack:e.reason&&e.reason.stack}));
+window.addEventListener('unhandledrejection',e=>{if(e.reason&&e.reason.name==='AbortError')return;   // a slow Tigger: the banner already says so
+ clog({error:'promise: '+String(e.reason&&e.reason.message||e.reason),stack:e.reason&&e.reason.stack})});
 async function makeReport(btn){btn.disabled=true;btn.textContent='Writing…';const j=await post('/api/report');btn.disabled=false;btn.textContent='Make a problem report';
  if(j.ok){const a=document.createElement('a');a.href='/out/'+enc(j.file);a.download=j.file;document.body.appendChild(a);a.click();a.remove()}
  if(j.ok)btn.insertAdjacentHTML('afterend',` <a href="/out/${enc(j.file)}" download>Download ${esc(j.file)}</a> <span class="mut">— attach it when asking for help. Tokens and passwords are removed; file names and people's names are in it.</span>`)}
@@ -1186,14 +1188,14 @@ let searchSeq=0;
 async function loadSearch(page){page=page||1;const seq=++searchSeq;
  const q=$('#sq').value.trim(),P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n),mode=$('#sm').value;
  $('#sm').style.display=P.length>1?'':'none';
- if(!q&&!P.length){$('#sn').textContent='type words, pick people, or both';$('#st').innerHTML='';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';return}
- $('#sn').textContent='searching…';
+ if(!q&&!P.length){$o('#sn').textContent='type words, pick people, or both';$o('#st').innerHTML='';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';return}
+ $o('#sn').textContent='searching…';
  const r=await (await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(P.join('|'))}&mode=${mode}&sort=${$('#ss').value}&page=${page}`)).json();
  if(seq!==searchSeq)return;   // a newer search was typed meanwhile
- $('#sn').textContent=!r.indexed?'— run Build index first':`${r.total} matches`+(r.videos>1?` in ${r.videos} videos`:'');
+ $o('#sn').textContent=!r.indexed?'— run Build index first':`${r.total} matches`+(r.videos>1?` in ${r.videos} videos`:'');
  const what=m=>m.kind==='speech'?'“'+esc(m.said)+'”':m.kind==='together'?`<b>${m.who.map(esc).join(' + ')}</b> together for ${m.secs}s`:
   m.kind==='video'?m.who.map((p,i)=>`<b>${esc(p)}</b> ${m.counts[i]}×`).join(' · '):`<b>${esc(m.who[0])}</b> on screen until ${hms(m.until)}`;
- $('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+r.rows.map(m=>
+ $o('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+r.rows.map(m=>
   `<tr class="click" onclick="play('${esc(q1(m.file))}',${Math.max(0,m.t-2)},'${esc(q1(m.file))} @ ${hms(m.t)}')"><td>${esc(m.file)}</td><td>${hms(m.t)}</td><td>${what(m)}</td></tr>`).join('');
  for(const el of [$('#stp'),$('#sbp')])pager(el,r.total,100,page,p=>loadSearch(p));
  $('#stp').insertAdjacentHTML('afterbegin',r.total?`<div class="card bar2"><b>🎬 Make a reel of these</b>
@@ -1202,14 +1204,14 @@ async function loadSearch(page){page=page||1;const seq=++searchSeq;
   <button class="go" style="background:var(--mut)" onclick="searchFamily()">Add these ${r.videos} video${r.videos==1?'':'s'} to the family page</button><span id="srm" class="mut"></span></div>`:'')}
 async function searchFamily(){const P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n);
  const f=(await (await fetch(`/api/search?q=${encodeURIComponent($('#sq').value.trim())}&p=${encodeURIComponent(P.join('|'))}&mode=${$('#sm').value}&files=1`)).json()).files;
- const j=await post('/api/family',{items:f.map(x=>['video',x]),on:true});$('#srm').textContent=j.ok?`${f.length} added to the family page ✓`:(j.error||'failed')}
+ const j=await post('/api/family',{items:f.map(x=>['video',x]),on:true});$o('#srm').textContent=j.ok?`${f.length} added to the family page ✓`:(j.error||'failed')}
 async function searchReel(){const P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n);
  const j=await post('/api/search_reel',{title:$('#srt').value.trim(),q:$('#sq').value.trim(),people:P,mode:$('#sm').value});
- $('#srm').innerHTML=j.ok?'Making it — it will appear under <a href="#reels">Highlight reels</a> (see Home for progress).':esc(j.error||'failed')}
+ $o('#srm').innerHTML=j.ok?'Making it — it will appear under <a href="#reels">Highlight reels</a> (see Home for progress).':esc(j.error||'failed')}
 let searchTimer=null;const searchSoon=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadSearch(1),250)};
-$('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch(1)}};
-$('#sm').onchange=()=>loadSearch(1);$('#ss').value=pref('s.sort','name');$('#ss').onchange=()=>{setPref('s.sort',$('#ss').value);loadSearch(1)};
-$('#sq').oninput=searchSoon;
+$o('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch(1)}};
+$o('#sm').onchange=()=>loadSearch(1);$o('#ss').value=pref('s.sort','name');$o('#ss').onchange=()=>{setPref('s.sort',$('#ss').value);loadSearch(1)};
+$o('#sq').oninput=searchSoon;
 const ready=refresh();let refreshing=false;   // one status check at a time; never pile them up on a slow Tigger
 setInterval(()=>{if(refreshing||busyReading())return;refreshing=true;refresh().catch(()=>{}).finally(()=>{refreshing=false})},5000);
 window.onhashchange=()=>show(location.hash.slice(1)||'home');

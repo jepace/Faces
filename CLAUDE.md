@@ -230,6 +230,10 @@ as a way to find footage of Rory's late father.
   answers 416 to bad byte ranges. Content-Length < 0 refused. drawtext uses expansion=none.
 - Public links (/s/ /p/ /f/ /h/): errors become a plain message (no paths, no exception text); their lists are
   cached by `memo` (keyed on the answer CSVs' mtimes) so a playing video doesn't re-read CSVs per range request.
+- Page code that sets things on an element (`.onX=`, `.innerHTML=`, `.value=` …) uses `$o('#id')`, which returns a
+  stand-in when the element is gone (you moved to another page while it loaded on a slow Tigger). S.setup may be
+  missing before the first status. AbortError (status took >60 s) isn't logged as a page error; the banner says it,
+  and the server logs '/api/status took Ns (load, running jobs)' when status is slow.
 - 'Log out everywhere' (/api/logout_all) rotates the session secret. The login-failure table forgets old IPs.
 - The wall ignores '<unknown>'-style pseudo file names (traceback formatting).
 

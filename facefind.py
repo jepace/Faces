@@ -4137,7 +4137,15 @@ def cmd_ui(cfg, a):
                 if path == "/":
                     return self.send(ui_html(), "text/html; charset=utf-8")
                 if path == "/api/status":
-                    return self.send(status())
+                    t0 = time.time()
+                    st = status()
+                    dt = time.time() - t0
+                    if dt > 5:   # say why the page is waiting, where you'll see it
+                        load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0
+                        busy = [n for n, j in st.get("jobs", {}).items() if j.get("running")]
+                        console(f"the page's status check took {dt:.0f}s (Tigger load {load:.1f}; running: "
+                                f"{', '.join(busy) or 'nothing'})", info=True)
+                    return self.send(st)
                 if path == "/api/library":
                     return self.send(library())
                 if path == "/api/config":   # secrets stay on Tigger: the page only learns that they're set
