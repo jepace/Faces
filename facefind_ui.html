@@ -1060,8 +1060,8 @@ async function refresh(){
  $o('#sub').textContent=`${S.videos} videos · ${S.host}`;
  // are your answers in yet?
  const mj=S.jobs.match,matching=mj&&mj.running,ap=$('#apply');
- ap.innerHTML=matching?`<a href="#home" onclick="HJ.open='match'" class="pill busy" style="text-decoration:none" title="${esc(mj.last||'')}">⟳ applying your answers… ${mj.started?Math.max(1,Math.round((Date.now()/1000-mj.started)/60))+' min':''}</a>
-   <span class="mut" style="font-size:13px">${esc((mj.last||'').slice(0,70))}</span>${S.pending?` <span class="mut" style="font-size:13px">· ${S.pending} newer answer${S.pending>1?'s':''} go in next</span>`:''}`:
+ ap.innerHTML=matching?`<a href="#home" onclick="HJ.open='match'" class="pill busy" style="text-decoration:none" title="${esc(mj.last||'')}">⟳ applying your answers${mj.started?' · started '+Math.max(1,Math.round((Date.now()/1000-mj.started)/60))+' min ago':''}</a>
+   ${(()=>{const m=/(\d+)\/(\d+)/.exec(mj.last||'');return m?`<span class="mut" style="font-size:13px">${Math.round(100*m[1]/m[2])}% done</span>`:''})()}${S.pending?` <span class="mut" style="font-size:13px" title="answers you gave after this update started; nothing to do, they're applied automatically right after">· ${S.pending} newer answer${S.pending>1?'s':''} will be applied after it</span>`:''}`:
   S.pending?`<span class="pill bad">${S.pending} answer${S.pending>1?'s':''} not applied yet</span> <a href="javascript:void 0" onclick="post('/api/run/match',{others:true}).then(()=>setTimeout(refresh,800))">Apply now</a>`:
   (typeof rematchTimer!=='undefined'&&rematchTimer&&rematchWanted===false&&Date.now()-(window.lastAnswer||0)<6000)?'<span class="pill busy">⟳ applying in a moment…</span>':
   '<span class="pill ok">✓ up to date</span>';
