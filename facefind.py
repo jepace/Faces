@@ -2535,14 +2535,67 @@ def bring_back(cfg, ids):
 # ======================================================================= transcribe
 
 
+def transcriber_lock(cfg):
+    """Only one transcription at a time per library (whisper uses every core it's given): True = it's ours."""
+    f = cfg.out / "transcribe.running"
+    try:
+        host, pid = f.read_text().split()[:2]
+        fresh = time.time() - f.stat().st_mtime < LOCK_STALE
+        if host == HOST:
+            os.kill(int(pid), 0)   # still alive on this machine: busy
+            if int(pid) != os.getpid():
+                return False
+        elif fresh:
+            return False
+    except (OSError, ValueError):
+        pass
+    f.write_text(f"{HOST} {os.getpid()} {time.ctime()}\n")
+    return True
+
+
+def queue_transcripts(cfg, prefixes):
+    """Ask the running transcription to do these next (videos or folders)."""
+    with open(cfg.out / "transcribe_queue.txt", "a", encoding="utf-8") as fh:
+        for p in prefixes:
+            fh.write(p.strip() + "\n")
+
+
+def take_queue(cfg):
+    f = cfg.out / "transcribe_queue.txt"
+    if not f.exists():
+        return []
+    tmp = f.with_name(f.name + ".taking")
+    try:
+        os.replace(f, tmp)
+    except OSError:
+        return []
+    out = [x.strip() for x in tmp.read_text(encoding="utf-8").splitlines() if x.strip()]
+    tmp.unlink(missing_ok=True)
+    return list(dict.fromkeys(out))
+
+
 def cmd_transcribe(cfg, a):
+    if not transcriber_lock(cfg):   # one at a time: queue these for the one that's running
+        if cfg.only:
+            queue_transcripts(cfg, cfg.only)
+            print(f"A transcription is already running; it will do {', '.join(cfg.only)} next.")
+        else:
+            print("A transcription is already running (only one at a time, so Tigger stays usable).")
+        return
+    try:
+        _transcribe(cfg, a)
+    finally:
+        (cfg.out / "transcribe.running").unlink(missing_ok=True)
+
+
+def _transcribe(cfg, a):
     tr = cfg.tr
     if not tr.get("model"):
         sys.exit("Set [transcribe] model in the config (a whisper.cpp ggml .bin file).")
     exe = tr.get("whisper", "whisper-cli")
     if not shutil.which(exe) and not Path(exe).exists():
         sys.exit(f"Can't find whisper.cpp binary '{exe}'. Set [transcribe] whisper = ...")
-    threads = str(tr.get("threads", os.cpu_count() or 4))
+    threads = str(tr.get("threads", max(1, (os.cpu_count() or 4) // 2)))   # half the cores: the rest stays usable
     lang = tr.get("language", "en")
     sidecar = bool(tr.get("plex_sidecar", False))
     extra = [str(x) for x in tr.get("extra_args", [])]
@@ -2557,7 +2610,24 @@ def cmd_transcribe(cfg, a):
         todo = todo[:a.limit]
     print(f"{time.ctime()}  transcribe on {HOST}: {len(vids)} videos, {len(todo)} to transcribe.\n")
     t_start, media, done, busy, nerr, streak = time.time(), 0.0, 0, 0, 0, 0
-    for n, v in enumerate(todo, 1):
+    everything, seen, n = None, set(), 0
+    while True:
+        q = take_queue(cfg)   # videos asked for while this runs (Process on the page): they go next
+        if q:
+            everything = everything or list_videos(cfg, everything=True)
+            asked = [v for v in everything if any(rel(cfg, v) == p or rel(cfg, v).startswith(p.rstrip("/") + "/")
+                                                  for p in q)]
+            asked = [v for v in asked if v not in seen and not (cfg.subs_dir / (rel(cfg, v) + ".srt")).exists()]
+            todo = asked + [v for v in todo if v not in set(asked)]
+            print(f"   (queued: {len(asked)} video{'s' if len(asked) != 1 else ''} from {', '.join(q)}, done next)")
+        if not todo:
+            break
+        v = todo.pop(0)
+        if v in seen:
+            continue
+        seen.add(v)
+        n += 1
+        (cfg.out / "transcribe.running").touch()   # still alive
         r = rel(cfg, v)
         dest = cfg.subs_dir / (r + ".srt")
         err = dest.with_name(dest.name[:-4] + ".err")
@@ -2580,7 +2650,7 @@ def cmd_transcribe(cfg, a):
         release(dest)
         if isinstance(dur, str):
             err.write_text(dur + f"\n-- file: {probe(v)}")
-            print(f"[{n}/{len(todo)}] skipped {r}: {dur.strip().splitlines()[-1][:150] if dur.strip() else '?'}")
+            print(f"[{n}/{n + len(todo)}] skipped {r}: {dur.strip().splitlines()[-1][:150] if dur.strip() else '?'}")
             nerr += 1
             streak = 0 if dur.startswith("no audio") else streak + 1
             if streak == 5:
@@ -2598,11 +2668,16 @@ def cmd_transcribe(cfg, a):
         done += 1
         media += dur
         el = time.time() - t_start
-        print(f"[{n}/{len(todo)}] {r} ({fmt_t(dur)})  | {media / max(el, 1):.1f}x realtime,"
-              f" ETA {fmt_t(el / done * (len(todo) - n))}")
+        print(f"[{n}/{n + len(todo)}] {r} ({fmt_t(dur)})  | {media / max(el, 1):.1f}x realtime,"
+              f" ETA {fmt_t(el / done * len(todo))}")
     if busy:
         print(f"\n{busy} videos were done or in progress on another machine.")
     print(f"{time.ctime()}  transcribe finished.")
+    if done:   # new things said: searchable, and in the descriptions
+        try:
+            cmd_index(cfg, a)
+        except Exception:
+            log_error(cfg, "index after transcribe")
     if done + nerr and not getattr(a, "quiet_notify", False):
         notify(cfg, "transcribe finished", f"{done} videos transcribed, {nerr} skipped "
                     f"(most of those just have no sound). Took {fmt_t(time.time() - t_start)}.")
@@ -2695,12 +2770,32 @@ GENERIC_PARTS = re.compile(r"(?i)^(dcim|\d{3}[a-z_]{0,8}|camera( roll)?|videos?|
 GENERIC_NAME = re.compile(r"(?i)^(img|mvi|mov|vid|dsc|dscn|pxl|gopr|gp|clip|video|movie|mah|m2u|00)[-_ ]?\d*([-_ ]\d+)*(\(\d+\))?$|^\d+$")
 
 
+JUNK_WORDS = {"todo", "misc", "backup", "backups", "export", "exports", "copy", "copies", "unsorted", "sort", "sorted",
+              "temp", "tmp", "old", "new", "stuff", "random", "dump", "files", "data", "folder", "untitled", "final",
+              "edit", "edits", "raw", "import", "imported", "upload", "uploads", "download", "downloads", "dupes",
+              "duplicates", "test", "keep", "delete", "later", "done", "other", "various", "mixed", "archive", "check"}
+
+
+def reasonable_title(p):
+    """Does a folder or file name read like a title someone gave it ('Ireland 2015 trip', "Sloane's 5th birthday"),
+    rather than filing debris ('__TODO', 'New folder (2)', 'backup_old_3', 'DCIM', '20150704_123456')?"""
+    t = re.sub(r"[_.]+", " ", p).strip()
+    if GENERIC_PARTS.match(p.strip()) or GENERIC_NAME.match(p.strip()) or not t:
+        return False
+    if p.strip().startswith(("_", "~", ".", "$")) or re.search(r"\(\d{1,2}\)$|copy|[0-9a-f]{8,}", p, re.I):
+        return False
+    words = re.findall(r"[A-Za-z][A-Za-z']+", t)
+    letters = sum(len(w) for w in words)
+    return (1 <= len(words) <= 8 and letters >= 3 and letters >= len(t.replace(" ", "")) * 0.5
+            and not any(w.lower() in JUNK_WORDS for w in words))
+
+
 def describe(cfg, file, date, people, maybe, secs, lines, meta):
     """A plain description from what facefind knows: where it sits, when, who, how long, a few things said."""
-    parts = [p for p in Path(file).parts[:-1] if not GENERIC_PARTS.match(p.strip())]
+    # your folders are only trusted when a name reads like a title: the nearest one, plus the file's own name
+    parts = [p for p in Path(file).parts[:-1] if reasonable_title(p)]
     stem = Path(file).stem
-    name = meta.get("title") or (" · ".join(parts[-2:]) + ("" if GENERIC_NAME.match(stem) else
-                                                           (" · " if parts else "") + stem)).strip(" ·")
+    name = meta.get("title") or " · ".join(([parts[-1]] if parts else []) + ([stem] if reasonable_title(stem) else []))
     # the date is written out anyway: take it out of the name, tidy what's left, capitalise
     name = re.sub(r"(?<!\d)(19|20)\d\d([-_. ]?\d\d){0,2}(?!\d)", " ", name)
     name = re.sub(r"[_]+", " ", name)
@@ -3508,7 +3603,12 @@ def start_background(cfg, name, args):
     pidf = logs / f"{name}.pid"
     try:
         os.kill(int(pidf.read_text()), 0)
-        print(f"   ({name} is already running; it will get to these too)")
+        if name == "transcribe":   # the running one does these next (it would otherwise never get to them)
+            queue_transcripts(cfg, [x[7:] if x.startswith("--only=") else x for i, x in enumerate(args)
+                                    if x.startswith("--only=") or (i and args[i - 1] == "--only")])
+            print("   (a transcription is already running; it does these next)")
+        else:
+            print(f"   ({name} is already running; it will get to these too)")
         return
     except (OSError, ValueError):
         pass

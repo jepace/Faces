@@ -444,6 +444,37 @@ class TestDescriptions(unittest.TestCase):
                         .startswith("Lake day, 2003 (Tahoe)."))
 
 
+class TestTranscribeQueue(unittest.TestCase):
+    def test_one_transcriber_others_queue(self):
+        lib = Library()
+        try:
+            self.assertTrue(ff.transcriber_lock(lib.cfg))
+            other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            try:   # pretend another process holds it
+                (lib.cfg.out / "transcribe.running").write_text(f"{ff.HOST} {other.pid} now\n")
+                self.assertFalse(ff.transcriber_lock(lib.cfg))
+                ff.queue_transcripts(lib.cfg, ["Trips/Ireland", "a.mp4", "a.mp4"])
+                self.assertEqual(ff.take_queue(lib.cfg), ["Trips/Ireland", "a.mp4"])
+                self.assertEqual(ff.take_queue(lib.cfg), [])
+            finally:
+                other.kill()
+                other.wait()
+            self.assertTrue(ff.transcriber_lock(lib.cfg))     # its holder is gone: free again
+        finally:
+            lib.close()
+
+
+class TestReasonableTitles(unittest.TestCase):
+    def test_only_names_that_read_like_titles(self):
+        ok = ["Ireland 2015", "Sloane's 5th birthday", "Primavera Sound (2009)", "Christmas at Grandmas"]
+        junk = ["__TODO", "New folder (2)", "backup_old_3", "DCIM", "100APPLE", "20150704_123456", "Copy of Christmas",
+                "a8f9c2d1e4b7", "stuff to sort", "IMG_9256", "MVI_0042", "misc"]
+        for t in ok:
+            self.assertTrue(ff.reasonable_title(t), t)
+        for t in junk:
+            self.assertFalse(ff.reasonable_title(t), t)
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()

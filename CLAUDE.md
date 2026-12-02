@@ -35,6 +35,11 @@ as a way to find footage of Rory's late father.
   empty brackets dropped) or your title, the date written out, place, confirmed people + 'probably' (score ≥0.5,
   not ✗'d), length, up to 3 transcript lines (`pick_lines`). Shown on the video page, used by For YouTube when you
   have no notes, and on the family page. No AI 'what's happening' (needs a vision model). TestDescriptions.
+  Folder/file names are used only if `reasonable_title` (words, not JUNK_WORDS/generic camera names/(2)/hashes/copies).
+- Transcription is serial: `transcriber_lock` (out/transcribe.running, host+pid, refreshed per video) allows one per
+  library; others (Process, run, a second click) `queue_transcripts` into transcribe_queue.txt and exit; the running
+  one `take_queue`s before every video (queued go first), uses half the cores by default, and runs `index` at the end
+  (descriptions get the new lines). start_background queues instead of claiming 'it will get to these'. TestTranscribeQueue.
 - `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV (reel_s = where each clip
   starts in the reel) and a `.sig` of its clips. `reels` (started by match in the background) rebuilds any reel whose
   clips changed. The Reels tab shows the clip playing (/api/reel/<key>) with 'Source video' and '✗ Not X' (marks that
