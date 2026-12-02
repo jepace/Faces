@@ -35,9 +35,13 @@ as a way to find footage of Rory's late father.
   starts in the reel) and a `.sig` of its clips. `reels` (started by match in the background) rebuilds any reel whose
   clips changed. The Reels tab shows the clip playing (/api/reel/<key>) with 'Source video' and '✗ Not X' (marks that
   person's segments inside the clip via /api/correct_many).
-- Reels start with a 5 s title slide (`make_intro`: picture via `person_picture_file`, name, born–died from config/About
-  else clip years, relation, clip count; drawtext via textfile=; same 1280x720/30/h264/aac48k as clips; reel_s includes
-  it). clips_sig has an 'intro1' salt, so existing reels rebuild once. TestReelIntro.
+- Reel cards (`make_slide`, same 1280x720/30/h264/aac48k as clips, drawtext via textfile=): `make_intro` 5 s (picture,
+  name, relation, 'Home videos from Y to Y', clip count; never born–died: it read like a headstone) and `make_card`
+  2.5 s before each new source video (`nice_date`, catalog title · place). reel_s counts the cards. clips_sig salt
+  'intro2' rebuilds old reels once. The person page (/p/) also shows no born–died. TestReelIntro, TestReelCards.
+- Person pages (`person_page_link`, shares.csv file='person:<key>', note='guesses' = include unconfirmed):
+  /p/<tok> (page: picture, About, reel, videos), /p/<tok>/v/<n> (by index in `person_videos`, never by name),
+  /reel, /pic. Default = videos with a ✓ only. /s/ and /p/ tokens can't be swapped. Card on the person page.
 - Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
   with fixes; loads the face models and does a 5 s whisper test run), `status` (progress + next step). Config defaults to `./facefind.toml`.
 - `ui`: stdlib `http.server` web page (HTML/JS in facefind_ui.html; LOGIN_HTML/SHARE_HTML stay inline). It reads the CSVs, streams

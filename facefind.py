@@ -2980,7 +2980,7 @@ def reel_clips(cfg, name, pad=2, min_length=2, max_clip=60):
 
 def clips_sig(merged, extra=""):
     import hashlib
-    return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro1" + extra)
+    return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro2" + extra)
                         .encode()).hexdigest()[:16]
 
 
@@ -3009,29 +3009,21 @@ def person_picture_file(cfg, key):
     return faces[0] if faces else None
 
 
-def make_intro(cfg, key, merged, dest, W=1280, H=720, secs=5):
-    """The reel's title slide: their picture, name, years, who they are, how much footage. Same format as the clips."""
-    p = cfg.people[key]
-    about = read_about(cfg).get(key, {})
-    born, died = p.get("born") or "", (about.get("died") or "").strip()
-    years = f"{born} – {died}" if born and died else f"born {born}" if born else \
-        f"{merged[0][0][:4]} – {merged[-1][0][:4]}"
-    total = sum(c[3] for c in merged)
-    lines = [(p["name"], 64, "white"), (years, 36, "0xdddddd")]
-    if about.get("relation"):
-        lines.append((about["relation"], 30, "0xbbbbbb"))
-    lines.append((f"{len(merged)} clips · {fmt_t(total)}", 26, "0x999999"))
-    pic = person_picture_file(cfg, key)
+def make_slide(cfg, lines, dest, pic=None, secs=5.0, W=1280, H=720):
+    """A title card: [(text, size, colour)] lines, centred (or beside a picture). Same format as the reel's clips
+    (1280x720, 30 fps, h264 + 48 kHz stereo aac) so they join without re-encoding. -> its length, or 0 on failure."""
     td = Path(tempfile.mkdtemp(dir=cfg.tmp))
     try:
-        filt, y, x0 = [], 220, (W // 2 + 40 if pic else None)
+        filt, total = [], sum(size + 28 for _, size, _ in lines) - 28
+        y = (H - total) // 2
         for i, (txt, size, col) in enumerate(lines):
             tf = td / f"t{i}.txt"
             tf.write_text(txt, encoding="utf-8")   # a text file: no escaping trouble with quotes or colons
-            xpos = str(x0) if pic else "(w-text_w)/2"
+            xpos = str(W // 2 + 40) if pic else "(w-text_w)/2"
             filt.append(f"drawtext=textfile='{tf}':fontsize={size}:fontcolor={col}:x={xpos}:y={y}")
             y += size + 28
-        fade = f"fade=in:st=0:d=0.8,fade=out:st={secs - 0.8}:d=0.8"
+        fd = min(0.8, secs / 4)
+        fade = f"fade=in:st=0:d={fd},fade=out:st={secs - fd}:d={fd}"
         base = f"color=c=0x1c1c1c:s={W}x{H}:r=30:d={secs}"
         if pic:
             graph = (f"[1:v]scale=360:360:force_original_aspect_ratio=increase,crop=360:360,format=yuv420p[p];"
@@ -3046,11 +3038,50 @@ def make_intro(cfg, key, merged, dest, W=1280, H=720, secs=5):
                "-t", str(secs), str(dest)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            print(f"  (no title slide: {r.stderr.strip()[-200:]})")
+            print(f"  (no title card: {r.stderr.strip()[-200:]})")
             return 0.0
         return float(secs)
     finally:
         shutil.rmtree(td, ignore_errors=True)
+
+
+def make_intro(cfg, key, merged, dest):
+    """The reel's opening card: their picture, name, who they are, and what's in it (no born–died dates:
+    it's a celebration, not a headstone)."""
+    p = cfg.people[key]
+    about = read_about(cfg).get(key, {})
+    y0, y1 = merged[0][0][:4], merged[-1][0][:4]
+    span = f"Home videos from {y0} to {y1}" if y0 != y1 else f"Home videos from {y0}"
+    lines = [(p["name"], 64, "white")]
+    if about.get("relation"):
+        lines.append((about["relation"], 32, "0xdddddd"))
+    lines.append((span, 30, "0xbbbbbb"))
+    total = sum(c[3] for c in merged)
+    lines.append((f"{len(merged)} clips · {fmt_t(total).lstrip('0:') or '0'}", 24, "0x999999"))
+    return make_slide(cfg, lines, dest, pic=person_picture_file(cfg, key), secs=5.0)
+
+
+def nice_date(d):
+    """'2004-12-25' -> 'December 25, 2004'; '2004-12' -> 'December 2004'; '2004' stays."""
+    import calendar
+    m = re.fullmatch(r"(\d{4})(?:-(\d\d)(?:-(\d\d))?)?", d or "")
+    if not m:
+        return d or ""
+    y, mo, da = m.groups()
+    if not mo:
+        return y
+    name = calendar.month_name[int(mo)]
+    return f"{name} {int(da)}, {y}" if da else f"{name} {y}"
+
+
+def make_card(cfg, date, file, dest):
+    """The short card before each new video in a reel: when it was, and its title and place if you've said."""
+    meta = read_catalog(cfg).get(file, {})
+    lines = [(nice_date(date) or "Date unknown", 52, "white")]
+    sub = " · ".join(x for x in (meta.get("title", ""), meta.get("place", "")) if x)
+    if sub:
+        lines.append((sub, 30, "0xcccccc"))
+    return make_slide(cfg, lines, dest, secs=2.5)
 
 
 def cmd_reel(cfg, a):
@@ -3089,6 +3120,7 @@ def cmd_reel(cfg, a):
         if lead:
             parts.append(intro)
             print(f"  title slide ({lead:.0f}s)")
+        at, starts, prev = lead, [], None   # where each clip starts in the reel (after the cards)
         for i, (d, f, s, ln) in enumerate(merged, 1):
             src = vpath(cfg, f)
             if not src.exists():
@@ -3111,8 +3143,17 @@ def cmd_reel(cfg, a):
             if p.returncode != 0:
                 print(f"  [{i}/{len(merged)}] couldn't cut {f}: {p.stderr.strip()[-150:]}")
                 continue
+            if f != prev and not getattr(a, "no_intro", False):   # a new video: its card first
+                card = os.path.join(td, f"{i:05d}_card.mp4")
+                cl = make_card(cfg, d, f, card)
+                if cl:
+                    parts.append(card)
+                    at += cl
+            prev = f
             parts.append(part)
             used.append((d, f, s, ln))
+            starts.append(at)
+            at += ln
             print(f"  [{i}/{len(merged)}] {d}  {f} @ {fmt_t(s)} ({ln:.0f}s)")
         if not used:
             sys.exit("No clips could be cut.")
@@ -3128,8 +3169,8 @@ def cmd_reel(cfg, a):
         os.replace(tmp_out, out)
     # the clip list of what's really in it (a clip that couldn't be cut isn't), and what it was made from
     write_csv(rdir / f"{key}.csv", ["#", "date", "file", "from", "length_s", "reel_at", "reel_s"],
-              [[i + 1, d, f, fmt_t(s), round(ln), fmt_t(lead + sum(c[3] for c in used[:i])),
-                round(lead + sum(c[3] for c in used[:i]), 2)] for i, (d, f, s, ln) in enumerate(used)])
+              [[i + 1, d, f, fmt_t(s), round(ln), fmt_t(starts[i]), round(starts[i], 2)]
+               for i, (d, f, s, ln) in enumerate(used)])
     (rdir / f"{key}.sig").write_text(clips_sig(merged))
     print(f"\nDone: {out}  (clip list with timestamps: {key}.csv)")
 
@@ -3706,6 +3747,8 @@ def cmd_ui(cfg, a):
                 return True
             if not post and re.fullmatch(r"/s/[A-Za-z0-9_-]{20,40}(/v)?", path):   # a share link: just that video
                 return True
+            if not post and re.fullmatch(r"/p/[A-Za-z0-9_-]{20,40}(/v/\d{1,5}|/reel|/pic)?", path):   # a person page
+                return True
             if post:   # a form on some other website can't make your browser change things here
                 origin = self.headers.get("Origin") or self.headers.get("Referer") or ""
                 host = urllib.parse.urlparse(origin).netloc
@@ -3813,11 +3856,34 @@ def cmd_ui(cfg, a):
             try:
                 if path == "/login":
                     return self.send(LOGIN_HTML, "text/html; charset=utf-8")
+                m = re.fullmatch(r"/p/([A-Za-z0-9_-]{20,40})(?:/v/(\d{1,5})|/(reel)|/(pic))?", path)
+                if m:   # someone opened a page about a person
+                    sh = share_lookup(cfg, m.group(1))
+                    key = sh["file"][7:] if sh and sh["file"].startswith("person:") else None
+                    if not key or key not in cfg.people:
+                        return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
+                    vids = person_videos(cfg, key, sh.get("note") == "guesses")
+                    if m.group(2) is not None:   # one of their videos (by its place in the list, never by name)
+                        i = int(m.group(2))
+                        if i >= len(vids):
+                            return self.send("not found", "text/plain", 404)
+                        if qs.get("dl") == "1":
+                            share_lookup(cfg, m.group(1), "downloads")
+                        return self.send_file(inside_video(cfg, vids[i][0]), download=qs.get("dl") == "1")
+                    if m.group(3):
+                        f = cfg.out / "reels" / f"{key}.mp4"
+                        return self.send_file(f, download=qs.get("dl") == "1") if f.exists() else \
+                            self.send("not found", "text/plain", 404)
+                    if m.group(4):
+                        f = person_picture_file(cfg, key)
+                        return self.send_file(f) if f else self.send("not found", "text/plain", 404)
+                    share_lookup(cfg, m.group(1), "views")
+                    return self.send(person_page_html(cfg, key, m.group(1), vids), "text/html; charset=utf-8")
                 m = re.fullmatch(r"/s/([A-Za-z0-9_-]{20,40})(/v)?", path)
                 if m:   # someone opened a share link
                     import html
                     sh = share_lookup(cfg, m.group(1), None if m.group(2) else "views")
-                    if not sh:
+                    if not sh or sh["file"].startswith("person:"):
                         return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
                     src = inside_video(cfg, sh["file"])
                     if m.group(2):
@@ -4147,6 +4213,13 @@ def cmd_ui(cfg, a):
                 inside_video(cfg, j["file"])
                 tok = share_link(cfg, j["file"], str(j.get("note", ""))[:200])
                 return self.send({"ok": True, "token": tok, "path": f"/s/{tok}"})
+            if path == "/api/person_page":   # a page about one person, for family
+                j = json.loads(self.body())
+                if j.get("key") not in cfg.people:
+                    raise ValueError("unknown person")
+                tok = person_page_link(cfg, j["key"], bool(j.get("guesses")))
+                return self.send({"ok": True, "token": tok, "path": f"/p/{tok}",
+                                  "videos": len(person_videos(cfg, j["key"], bool(j.get("guesses"))))})
             if path == "/api/unshare":   # turn a link off (it stays listed, marked off)
                 j = json.loads(self.body())
                 with SHARE_LOCK:
@@ -4610,6 +4683,49 @@ def share_link(cfg, file, note=""):
         return tok
 
 
+def person_page_link(cfg, key, guesses=False):
+    """A permanent link to a page about one person (their videos: confirmed ones, or guesses too)."""
+    import secrets
+    tag = "person:" + key
+    with SHARE_LOCK:
+        rows = read_shares(cfg)
+        for r in rows:
+            if r["file"] == tag and r.get("off") != "1":
+                r["note"] = "guesses" if guesses else ""
+                write_shares(cfg, rows)
+                return r["token"]
+        tok = secrets.token_urlsafe(18)
+        rows.append(dict(token=tok, file=tag, created=time.strftime("%Y-%m-%d %H:%M"), note="guesses" if guesses else "",
+                         off="", views=0, downloads=0, last_used=""))
+        write_shares(cfg, rows)
+        return tok
+
+
+def person_videos(cfg, key, guesses=False):
+    """The videos a person page shows, oldest first: [(file, start seconds, date)]. Confirmed (✓) ones only,
+    unless guesses: then everything facefind matched too. Never ones marked 'nobody we know' or duplicates."""
+    name = cfg.people[key]["name"]
+    yes = {}
+    for c in read_corrections(cfg):
+        if c["person"] in (key, name) and c["verdict"] == "yes":
+            yes[c["file"]] = min(yes.get(c["file"], 1e9), float(c["seconds"]))
+    found = {}
+    sf = cfg.out / "segments.csv"
+    if sf.exists():
+        for g in csv.DictReader(open(sf, encoding="utf-8")):
+            if g["person"] == name:
+                found[g["file"]] = min(found.get(g["file"], 1e9), hms_to_s(g["start"]))
+    pick = dict(found) if guesses else {}
+    pick.update({f: min(t, found.get(f, t)) for f, t in yes.items()})
+    skip = excluded(cfg) | set(dupes(cfg))
+    dates = {}
+    df = cfg.out / "dates.csv"
+    if df.exists():
+        dates = {x["file"]: x["date"] for x in csv.DictReader(open(df, encoding="utf-8")) if x.get("source") != "file time"}
+    return sorted(((f, max(0.0, t - 2), dates.get(f, "")) for f, t in pick.items() if f not in skip),
+                  key=lambda x: (x[2] or "9999", x[0]))
+
+
 def share_lookup(cfg, token, count=None):
     """The video behind a live link (None if unknown or turned off); count = 'views' / 'downloads'."""
     import hmac
@@ -4623,6 +4739,34 @@ def share_lookup(cfg, token, count=None):
             hit["last_used"] = time.strftime("%Y-%m-%d %H:%M")
             write_shares(cfg, rows)
         return hit
+
+
+def person_page_html(cfg, key, tok, vids):
+    import html
+    e = html.escape
+    p = cfg.people[key]
+    about = read_about(cfg).get(key, {})
+    yrs = sorted(d[:4] for _, _, d in vids if d[:4].isdigit())
+    years = (f"Home videos from {yrs[0]} to {yrs[-1]}" if yrs[0] != yrs[-1] else f"Home videos from {yrs[0]}") if yrs else ""
+    cat = read_catalog(cfg)
+    has_pic = person_picture_file(cfg, key) is not None
+    reel = (cfg.out / "reels" / f"{key}.mp4").exists()
+    items = "".join(f"""<div class="v"><video controls preload="none" playsinline src="/p/{tok}/v/{i}#t={t:.0f}"></video>
+      <div><b>{e(cat.get(f, {}).get("title") or Path(f).stem)}</b> <span class="m">{e(" · ".join(x for x in (d, cat.get(f, {}).get("place", "")) if x))}</span>
+      <a href="/p/{tok}/v/{i}?dl=1">⬇ download</a></div></div>""" for i, (f, t, d) in enumerate(vids))
+    return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>{e(p["name"])}</title><style>body{{font:16px system-ui,sans-serif;background:#f6f5f1;color:#222;
+margin:0;padding:16px}}@media(prefers-color-scheme:dark){{body{{background:#1c1c1c;color:#eee}}}}main{{max-width:980px;margin:auto}}
+header{{display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin-bottom:16px}}header img{{width:140px;height:140px;object-fit:cover;border-radius:50%}}
+h1{{margin:0;font-size:34px}}.m{{opacity:.7}}video{{width:100%;border-radius:10px;background:#000}}.grid{{display:grid;
+grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px}}.v div{{margin-top:4px}}a{{color:#2e6e5e}}
+p.notes{{white-space:pre-wrap;max-width:70ch}}</style></head><body><main>
+<header>{f'<img src="/p/{tok}/pic" alt="">' if has_pic else ''}<div><h1>{e(p["name"])}</h1>
+<div class="m">{e(about.get("relation", ""))}</div><div class="m">{e(years)}</div></div></header>
+{f'<p class="notes">{e(about["notes"])}</p>' if about.get("notes") else ''}
+{f'<h2>Highlights</h2><video controls preload="metadata" playsinline src="/p/{tok}/reel"></video><p><a href="/p/{tok}/reel?dl=1">⬇ download the highlights</a></p>' if reel else ''}
+<h2>{len(vids)} video{'s' if len(vids) != 1 else ''}</h2><div class="grid">{items or '<p class="m">None yet.</p>'}</div>
+</main></body></html>"""
 
 
 SHARE_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

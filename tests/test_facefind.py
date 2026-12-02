@@ -225,6 +225,32 @@ class TestReelIntro(unittest.TestCase):
             lib.close()
 
 
+class TestReelCards(unittest.TestCase):
+    def test_wording(self):
+        self.assertEqual(ff.nice_date("2004-12-25"), "December 25, 2004")
+        self.assertEqual(ff.nice_date("2004-12"), "December 2004")
+        self.assertEqual(ff.nice_date("2004"), "2004")
+        lib = Library()
+        try:
+            seen = []
+            real = ff.make_slide
+            ff.make_slide = lambda cfg, lines, dest, pic=None, secs=5.0: (seen.append([t for t, _, _ in lines]), secs)[1]
+            try:
+                ff.save_about(lib.cfg, "dad", {"died": "2019", "relation": "Rory's father"})
+                ff.make_intro(lib.cfg, "dad", [("1989-06-01", "a.mp4", 0, 10), ("2003", "b.mp4", 0, 20)], lib.dir / "x")
+                ff.write_catalog(lib.cfg, [{"file": "b.mp4", "title": "Lake day", "place": "Tahoe"}])
+                ff.make_card(lib.cfg, "2003-07-04", "b.mp4", lib.dir / "y")
+            finally:
+                ff.make_slide = real
+            intro, card = seen
+            self.assertFalse(any("2019" in t for t in intro))          # a celebration, not a headstone
+            self.assertIn("Home videos from 1989 to 2003", intro)
+            self.assertIn("Rory's father", intro)
+            self.assertEqual(card, ["July 4, 2003", "Lake day · Tahoe"])
+        finally:
+            lib.close()
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()
@@ -719,6 +745,38 @@ class TestLogin(unittest.TestCase):
                 self.assertNotEqual(code, 200, path)
         code, _, _ = self.req(f"/s/{tok}", {"x": 1})                      # links are read-only
         self.assertIn(code, (401, 403, 404))
+
+    def test_person_page_shows_only_their_confirmed_videos(self):
+        lib, cfg = self.lib, self.lib.cfg
+        for n in ("tom1.mp4", "tom2.mp4", "guess.mp4", "private.mp4"):
+            (lib.dir / "vids" / n).write_bytes(n.encode() * 10)
+        ff.write_csv(cfg.out / "segments.csv", ["file", "person", "start", "end", "length_s", "peak_score", "frames",
+                     "peak_at", "box", "frame_wh", "rgroup"],
+                     [[f, "Dad", "0:00:10", "0:00:20", 10, 0.6, 5, 12, "1 1 50 50", "640 480", "0-0"]
+                      for f in ("tom1.mp4", "tom2.mp4", "guess.mp4")])
+        ff.add_correction(cfg, "tom1.mp4", 12, "dad", "yes")
+        ff.add_correction(cfg, "tom2.mp4", 12, "dad", "yes")
+        ff.save_about(cfg, "dad", {"relation": "Rory's father", "notes": "<script>alert(1)</script> loved the lake"})
+        tok = ff.person_page_link(cfg, "dad")
+        code, _, body = self.req(f"/p/{tok}")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Rory&#x27;s father", body)
+        self.assertNotIn(b"<script>alert", body)                       # notes can't inject anything
+        self.assertIn(b"2 videos", body)                               # confirmed only: no guess.mp4
+        self.assertNotIn(b"guess", body)
+        self.assertNotIn(b"private", body)
+        self.assertEqual(self.req(f"/p/{tok}/v/0")[2], b"tom1.mp4" * 10)
+        self.assertEqual(self.req(f"/p/{tok}/v/1?dl=1")[0], 200)
+        for path in (f"/p/{tok}/v/2", f"/p/{tok}/v/99", f"/p/{tok}/v/-1", f"/p/{tok}/v/../../video/private.mp4",
+                     f"/p/{tok}/x", f"/p/{tok[:-1]}", "/p/" + "B" * 24):
+            code, _, body = self.req(path)
+            self.assertNotEqual(code, 200, path)
+            self.assertNotIn(b"private", body)
+        self.assertIn(b"3 videos", self.req(f"/p/{ff.person_page_link(cfg, 'dad', guesses=True)}")[2])
+        self.assertEqual(ff.person_page_link(cfg, "dad"), tok)          # same link; the option just changes
+        tok2 = ff.share_link(cfg, "tom1.mp4")                          # a video link can't be used as a page
+        self.assertEqual(self.req(f"/p/{tok2}")[0], 404)
+        self.assertEqual(self.req(f"/s/{tok}")[0], 404)                # nor a page link as a video
 
     def test_turned_off_link_stops_working(self):
         tok = ff.share_link(self.lib.cfg, "x.mp4", note="for grandma")
