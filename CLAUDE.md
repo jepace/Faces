@@ -43,6 +43,9 @@ as a way to find footage of Rory's late father.
   people, mode (together when 2+ names)} and starts `reel search-<slug>`. `search_clips` turns SearchIndex rows
   (each now has `end`) into padded, merged, date-ordered clips; `cut_reel` is shared with person reels (intro_fn
   differs). `reels` rebuilds them when their clips change; Reels tab shows titles (status reeltitle), no ✗ buttons.
+- YouTube: Reels tab '▶ For YouTube' (`forYouTube`, page only): title, description with chapters from the reel's cards
+  (0:00 + one per new source video, ≥10 s apart, ≥3 or none; a too-close first one joins 0:00), download, link to
+  youtube.com/upload. No API upload (needs a Google Cloud OAuth client + pip libs); suggest Unlisted.
 - Person pages (`person_page_link`, shares.csv file='person:<key>', note='guesses' = include unconfirmed):
   /p/<tok> (page: picture, About, reel, videos), /p/<tok>/v/<n> (by index in `person_videos`, never by name),
   /reel, /pic. Default = videos with a ✓ only. /s/ and /p/ tokens can't be swapped. Card on the person page.

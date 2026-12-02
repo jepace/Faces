@@ -437,6 +437,25 @@ async function pvAnswer(btn,idx,key,v){const {r,segs}=PC[idx],p=S.people.find(x=
  const c=btn.closest('.card')||bar.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed (${items.length} appearance${items.length>1?'s':''})</b>`:`<b>✗ Not ${esc(p.name)} — it'll look for who it really is</b>`;
  c.style.opacity=v==='yes'?.75:.5;cache.corrections=undefined;rematchSoon()}
 // reels: which source video is playing, open it, or say it isn't them
+// YouTube: a title, and a description whose chapters come from the reel's cards (0:00 intro, then each new video)
+async function forYouTube(btn){const card=btn.closest('.reel'),key=card.dataset.key,r=await (await fetch('/api/reel/'+key)).json(),
+ cat=await csv('catalog').catch(()=>[]),title=card.querySelector('b').textContent;
+ const ts=t=>{t=Math.max(0,Math.floor(t));const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=String(t%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${s}`:`${m}:${s}`};
+ const ch=[[0,title]];let prev=null;
+ for(const c of r.clips){if(c.file===prev)continue;prev=c.file;const at=Math.max(0,(+c.reel_s)-2.5),m=cat.find(x=>x.file===c.file)||{};
+  const nd=c.date&&/^\d{4}-\d\d-\d\d$/.test(c.date)?new Date(c.date+'T12:00').toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}):(c.date||'');
+  const label=[nd,m.title,m.place].filter(Boolean).join(' — ');const lb=label||c.file.split('/').pop();
+  if(at-ch[ch.length-1][0]>=10)ch.push([at,lb]);else if(ch.length===1)ch[0][1]=title+' · '+lb}   // too close to the start: join the first chapter
+ const years=r.clips.map(c=>(c.date||'').slice(0,4)).filter(Boolean).sort(),span=years.length?(years[0]===years[years.length-1]?years[0]:years[0]+'–'+years[years.length-1]):'';
+ const desc=`${title}: home videos${span?' from '+span:''}.\n\n`+(ch.length>=3?ch.map(([t,l])=>`${ts(t)} ${l}`).join('\n'):'')+'\n\nMade with facefind.';
+ let box=card.querySelector('.ytbox');if(!box){card.querySelector('video').insertAdjacentHTML('beforebegin','<div class="ytbox card" style="margin:8px 0"></div>');box=card.querySelector('.ytbox')}
+ box.innerHTML=`<b>For YouTube</b> <span class="mut small">set it to <b>Unlisted</b> to share with family only (anyone with the link can watch; it isn't searchable)</span>
+  <div class="bar2" style="margin-top:6px"><span class="mut" style="width:90px">Title</span><input readonly value="${esc(title+(span?' ('+span+')':''))}" style="flex:1" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
+  <div class="bar2" style="margin-top:6px;align-items:flex-start"><span class="mut" style="width:90px">Description</span><textarea readonly rows="${Math.min(14,ch.length+5)}" style="flex:1;font:13px monospace">${esc(desc)}</textarea><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
+  ${ch.length<3?'<p class="mut small">(YouTube needs at least 3 chapters 10 s apart; this reel is too short for chapters, so the description has none.)</p>':''}
+  <p><a class="go" style="display:inline-block;text-decoration:none" href="/out/reels/${encodeURIComponent(key)}.mp4" download="${esc(title)}.mp4">⬇ 1. Download the video</a>
+   <a class="go" style="display:inline-block;text-decoration:none" href="https://www.youtube.com/upload" target="_blank" rel="noopener">2. Open YouTube upload ↗</a>
+   <span class="mut small">3. paste the title and description</span></p>`}
 async function wireReels(){const seg=await csv('segments').catch(()=>[]);
  const fam=await (await fetch('/api/family')).json();
  for(const cb of document.querySelectorAll('#reels .rfam'))cb.checked=fam.items.some(x=>x.kind==='reel'&&x.id===cb.closest('.reel').dataset.key);
@@ -951,6 +970,7 @@ async function refresh(){
   that clip is from: open the source, or say it isn't them. It's rebuilt by itself after your answers change its clips.</p>`+
   S.people.map(p=>`<button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
   S.reels.map(r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc((S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r)}</b> <span class="rstale mut"></span>
+   <button class="go" style="float:right;margin-left:8px;padding:3px 10px" onclick="forYouTube(this)">▶ For YouTube</button>
    <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(r.replace(/\.mp4$/,''))}']],on:this.checked})"> on the family page</label>
    <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
    <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details open><summary class="mut">All clips, by video</summary><div class="rclips"></div></details></div>`).join(''); if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;wireReels()}}
