@@ -141,6 +141,7 @@ class Cfg:
         self.ui = c.get("ui", {})
         self.play_cache_gb = float(self.ui.get("play_cache_gb", 20))
         self.public_url = str(self.ui.get("public_url", "")).rstrip("/")   # what share links start with
+        self.backup = c.get("backup", {})
         self.notify = c.get("notify", {})
         self.tr = c.get("transcribe", {})
         if self.tr.get("model"):
@@ -148,12 +149,14 @@ class Cfg:
         self.faces_dir = self.out / "faces"
         self.subs_dir = self.out / "transcripts"
         WRITABLE.extend(Path(x).resolve() for x in [self.out, self.models, self.tmp,
+                                                    self.backup.get("dir") or path.resolve().parent / "backups",
                                                     *(p["refs"] for p in self.people.values())])
         cp = path.resolve()   # the config and the password file, and their atomic-write temp files
         WRITE_FILES.update({cp, cp.with_name(cp.name + ".part"), cp.with_name("facefind.auth"),
                             cp.with_name("facefind.auth.part")})
         READABLE.extend(Path(x).resolve() for x in [cp.parent, *(root for _, root in self.roots)])
         for x in [cp.parent, *(root for _, root in self.roots), self.out, self.models, self.tmp,
+                  self.backup.get("dir") or cp.parent / "backups",
                   *(p["refs"] for p in self.people.values())]:   # facefind's own areas: no symlinks inside them
             USER_ROOTS.add((os.path.normpath(os.path.abspath(str(x))), os.path.realpath(str(x))))
         self.wall = bool(c.get("security", {}).get("wall", True))
@@ -328,7 +331,7 @@ def added_time(v):
     return 0
 
 
-def console(msg):
+def console(msg, info=False):
     """One line on the console (the window facefind runs in), so trouble is visible there too.
     The same message is shown at most once a minute, with a count of how often it happened."""
     msg = " ".join(str(msg).split())[:300]
@@ -339,7 +342,8 @@ def console(msg):
     more = f" (and {n} more times)" if n else ""
     _said[msg] = (0, time.time())
     try:
-        print(f"{time.strftime('%H:%M:%S')}  ! {msg}{more}  — details in out/errors.log", file=sys.stderr, flush=True)
+        print(f"{time.strftime('%H:%M:%S')}  {'' if info else '! '}{msg}{more}"
+              + ("" if info else "  — details in out/errors.log"), file=sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
 
@@ -3751,6 +3755,10 @@ def cmd_ui(cfg, a):
                         title=html.escape(meta.get("title") or Path(sh["file"]).stem), token=m.group(1),
                         sub=html.escape(" · ".join(x for x in (d, meta.get("place", "")) if x)),
                         mb=round(src.stat().st_size / 1e6)), "text/html; charset=utf-8")
+                if path == "/api/backups":
+                    return self.send({"dir": str(backup_dir(cfg)), "keep": int(cfg.backup.get("keep", 30)),
+                                      "list": [dict(name=x.name, when=time.strftime("%Y-%m-%d %H:%M",
+                                                    time.localtime(x.stat().st_mtime))) for x in list_backups(cfg)]})
                 if path == "/api/shares":   # every link you've given out
                     return self.send(read_shares(cfg)[::-1])
                 if path == "/":
@@ -4048,6 +4056,14 @@ def cmd_ui(cfg, a):
                     if it["person"] in cfg.people and it["verdict"] in ("yes", "no", "noface"):
                         add_correction(cfg, it["file"], float(it["t"]), it["person"], it["verdict"], it.get("box", ""))
                 return self.send({"ok": True, "n": len(j["items"])})
+            if path == "/api/backup_now":
+                d = make_backup(cfg, "by-hand", force=True)
+                return self.send({"ok": True, "name": d.name})
+            if path == "/api/restore":
+                b = restore_backup(cfg, json.loads(self.body())["name"])
+                console(f"restored the backup {b.name}", info=True)
+                start("match", ["match", str(cfg.path), "--then-others"])
+                return self.send({"ok": True})
             if path == "/api/share":   # a permanent link to one video, for family
                 j = json.loads(self.body())
                 inside_video(cfg, j["file"])
@@ -4235,6 +4251,19 @@ def cmd_ui(cfg, a):
                            "ui": {"play_cache_gb", "windows_path", "mac_path", "public_url"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
                                       "smtp_user", "smtp_password"}}
+                if sec == "backup" and key == "dir":     # the one folder the page may set: checked first
+                    if val:
+                        d = check_backup_dir(cfg, str(val))
+                        WRITABLE.append(Path(os.path.realpath(d)))   # checked above: the wall may write there now
+                        USER_ROOTS.add((os.path.normpath(str(d)), os.path.realpath(d)))
+                        d.mkdir(parents=True, exist_ok=True)
+                        val = str(d)
+                    config_set(cfg.path, sec, key, val)
+                    reload()
+                    return self.send({"ok": True})
+                if sec == "backup" and key == "keep":
+                    val = max(1, min(1000, int(val)))
+                    allowed["backup"] = {"keep"}
                 if key not in allowed.get(sec, ()):
                     raise ValueError("that setting can't be changed here")
                 config_set(cfg.path, sec, key, val)
@@ -4310,6 +4339,18 @@ def cmd_ui(cfg, a):
             console(f"can't read {len(bad)} of {k} videos checked (e.g. {bad[0]}). {hint}")
     except Exception:
         log_error(cfg, "checking the videos can be read")
+    def daily_backup():   # once a day, while the page is up (skipped when nothing changed)
+        while True:
+            try:
+                b = list_backups(cfg)
+                if not b or time.time() - b[0].stat().st_mtime > 86400:
+                    d = make_backup(cfg)
+                    if d:
+                        console(f"backed up your answers, people and refs to {d}", info=True)
+            except Exception:
+                log_error(cfg, "daily backup")
+            time.sleep(3600)
+    threading.Thread(target=daily_backup, daemon=True).start()
     srv = Server((a.host, a.port), H)
     shown = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
     print(f"facefind is open at  http://{shown}:{a.port}   (Ctrl-C to close it)")
@@ -4553,6 +4594,113 @@ def session_ok(auth, token):
         return False
 
 
+# ======================================================================= backups
+
+BACKUP_OUT = ["corrections.csv", "people.csv", "catalog.csv", "shares.csv", "dates.csv", "excluded.csv",
+              "review_later.csv", "dup_choices.csv", "moved.csv", "helpers.csv", "others/later"]
+SYSTEM_DIRS = ["/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/lib", "/boot",
+               "/dev", "/proc", "/sys", "/root", "/var/db", "/var/run", "/usr/local/etc", "/usr/local/bin",
+               "/usr/local/sbin", "/usr/local/lib"]
+
+
+def backup_dir(cfg):
+    return Path(cfg.backup.get("dir") or cfg.path.parent / "backups")
+
+
+def check_backup_dir(cfg, d):
+    """A folder the page may set for backups: a full path, not a system folder, not inside the videos."""
+    p = Path(d)
+    if not p.is_absolute() or ".." in p.parts:
+        raise ValueError("use a full path, like /tank/backups/facefind")
+    real = Path(os.path.realpath(p))
+    if any(real == Path(x) or Path(x) in real.parents for x in SYSTEM_DIRS) or real == Path("/"):
+        raise ValueError("not a system folder")
+    if any(real == r.resolve() or r.resolve() in real.parents for _, r in cfg.roots):
+        raise ValueError("not inside the videos (they're read-only)")
+    if p.exists() and (p.is_symlink() or not p.is_dir()):
+        raise ValueError("that's not a plain folder")
+    return p
+
+
+def backup_sources(cfg):
+    """(path, name inside the backup) for everything you've put work into."""
+    out = [(cfg.out / x, "out/" + x) for x in BACKUP_OUT]
+    out += [(p["refs"], f"refs/{k}") for k, p in cfg.people.items()]
+    out += [(cfg.path, "config/" + cfg.path.name), (auth_file(cfg), "config/facefind.auth")]
+    return [(src, name) for src, name in out if src.exists()]
+
+
+def _newest(paths):
+    t = 0
+    for p in paths:
+        for f in ([p] if p.is_file() else p.rglob("*")):
+            try:
+                t = max(t, f.stat().st_mtime)
+            except OSError:
+                pass
+    return t
+
+
+def list_backups(cfg):
+    d = backup_dir(cfg)
+    return sorted((x for x in d.iterdir() if x.is_dir() and not x.name.endswith(".part")), reverse=True) \
+        if d.is_dir() else []
+
+
+def make_backup(cfg, why="daily", force=False):
+    """Copy your answers, people, notes, refs and config into backups/<date time>/ (atomically).
+    Skipped when nothing changed since the newest backup. Keeps [backup] keep (30) of them."""
+    src = backup_sources(cfg)
+    old = list_backups(cfg)
+    if not force and old and _newest([s for s, _ in src]) <= old[0].stat().st_mtime:
+        return None
+    dest = backup_dir(cfg) / (time.strftime("%Y-%m-%d_%H%M%S") + ("" if why == "daily" else "_" + why))
+    part = dest.with_name(dest.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+    for s, name in src:
+        t = part / name
+        t.parent.mkdir(parents=True, exist_ok=True)
+        (shutil.copytree if s.is_dir() else shutil.copy2)(s, t)
+    os.chmod(part, 0o700)   # it holds the password hash and your notes
+    os.replace(part, dest)
+    for x in list_backups(cfg)[int(cfg.backup.get("keep", 30)):]:   # oldest go
+        shutil.rmtree(x, ignore_errors=True)
+    return dest
+
+
+def restore_backup(cfg, name):
+    """Put a backup back. The current state is backed up first, so this can be undone too."""
+    b = backup_dir(cfg) / Path(name).name
+    if not b.is_dir() or b.name.endswith(".part"):
+        raise ValueError("no such backup")
+    make_backup(cfg, "before-restore", force=True)
+    for s, n in backup_sources(cfg) + [(cfg.out / x, "out/" + x) for x in BACKUP_OUT] + \
+            [(p["refs"], f"refs/{k}") for k, p in cfg.people.items()]:
+        src = b / n
+        if not src.exists():
+            continue
+        if src.is_dir():
+            shutil.rmtree(s, ignore_errors=True)
+            shutil.copytree(src, s)
+        else:
+            if not s.parent.is_dir():
+                s.parent.mkdir(parents=True)
+            shutil.copy2(src, s)
+    return b
+
+
+def cmd_backup(cfg, a):
+    if a.restore:
+        print(f"Restored {restore_backup(cfg, a.restore)} (what was there before is in a 'before-restore' backup).")
+        return
+    if a.list:
+        for x in list_backups(cfg):
+            print(x.name)
+        return
+    d = make_backup(cfg, "by-hand", force=True)
+    print(f"Backed up to {d}")
+
+
 def cmd_password(cfg, a):
     """Set (or remove) the password for the web page."""
     if a.remove:
@@ -4636,6 +4784,9 @@ def main():
     cmd("thumbs", "cut the Review face pictures ahead of time (match starts this by itself)")
     cmd("reels", "rebuild highlight reels whose clips changed (match starts this by itself)")
     cmd("report", "write a problem report (one text file to attach when asking for help)")
+    p = cmd("backup", "back up your answers, people, notes and refs (the page does this daily by itself)")
+    p.add_argument("--list", action="store_true", help="list backups")
+    p.add_argument("--restore", metavar="NAME", help="put a backup back (the current state is backed up first)")
     p = cmd("password", "set the password for the web page (needed before it's reachable from outside)")
     p.add_argument("--remove", action="store_true", help="remove the password")
     cmd("notify", "send a test notification (see [notify] in the config)")
@@ -4689,7 +4840,7 @@ def main():
         sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "password": cmd_password, "thumbs": cmd_thumbs, "reels": cmd_reels, "process": cmd_process,
+     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "password": cmd_password, "backup": cmd_backup, "thumbs": cmd_thumbs, "reels": cmd_reels, "process": cmd_process,
      "notify": lambda cfg, a: print("Sent." if notify(cfg, "test", "Notifications work.")
                                    else "Nothing sent. Set up [notify] in the config first."), "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 

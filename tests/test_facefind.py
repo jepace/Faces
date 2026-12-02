@@ -132,6 +132,56 @@ class TestCorrections(unittest.TestCase):
             lib.close()
 
 
+class TestBackups(unittest.TestCase):
+    def test_backup_restore_and_undo(self):
+        lib = Library()
+        try:
+            cfg, o = lib.cfg, lib.cfg.out
+            ff.add_correction(cfg, "a.mp4", 5, "dad", "yes")
+            (lib.dir / "refs" / "dad" / "p1.jpg").write_bytes(b"photo")
+            ff.save_about(cfg, "dad", {"notes": "loved the lake"})
+            b1 = ff.make_backup(cfg)
+            self.assertTrue((b1 / "out" / "corrections.csv").exists())
+            self.assertTrue((b1 / "refs" / "dad" / "p1.jpg").exists())
+            self.assertTrue((b1 / "config" / "facefind.toml").exists())
+            self.assertEqual(b1.parent, lib.dir / "backups")              # next to the config by default
+            self.assertIsNone(ff.make_backup(cfg))                         # nothing changed: no new copy
+            # disaster: answers wiped, a photo deleted
+            (o / "corrections.csv").write_text("file,seconds,time,person,verdict,added,box\n")
+            (lib.dir / "refs" / "dad" / "p1.jpg").unlink()
+            ff.restore_backup(cfg, b1.name)
+            self.assertEqual(len(ff.read_corrections(cfg)), 1)
+            self.assertTrue((lib.dir / "refs" / "dad" / "p1.jpg").exists())
+            self.assertEqual(ff.read_about(cfg)["dad"]["notes"], "loved the lake")
+            undo = [b for b in ff.list_backups(cfg) if b.name.endswith("before-restore")]
+            self.assertEqual(len(undo), 1)                                # the wiped state was kept too
+            self.assertEqual(len(ff.read_corrections(types.SimpleNamespace(out=undo[0] / "out"))), 0)
+        finally:
+            lib.close()
+
+    def test_keeps_only_the_newest(self):
+        lib = Library()
+        try:
+            lib.cfg.backup = {"keep": 3}
+            for i in range(5):
+                ff.make_backup(lib.cfg, f"n{i}", force=True)
+                time.sleep(1.01)
+            self.assertEqual(len(ff.list_backups(lib.cfg)), 3)
+        finally:
+            lib.close()
+
+    def test_backup_folder_must_be_safe(self):
+        lib = Library()
+        try:
+            for bad in ("/etc", "/etc/facefind", "relative/dir", str(lib.dir / "vids" / "b"), "/", "/root/x",
+                        "/tmp/../etc"):
+                with self.assertRaises(ValueError, msg=bad):
+                    ff.check_backup_dir(lib.cfg, bad)
+            ff.check_backup_dir(lib.cfg, str(lib.dir / "elsewhere"))
+        finally:
+            lib.close()
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()
@@ -337,6 +387,15 @@ class TestSafety(unittest.TestCase):
         code, _ = self.post_code("/api/upload/dad?name=../../evil.sh", b"x".decode())
         self.assertFalse((self.lib.dir / "evil.sh").exists())
         self.assertNotEqual(self.post_code("/api/run/rm", {})[0], 200)   # only known jobs run
+
+    def test_page_cannot_put_backups_in_system_folders(self):
+        for bad in ("/etc", "/usr/local/etc/x", str(self.lib.dir / "vids"), "rel"):
+            code, _ = self.post_code("/api/setting", {"section": "backup", "key": "dir", "value": bad})
+            self.assertNotEqual(code, 200, bad)
+        good = str(self.lib.dir / "bk")
+        self.assertEqual(self.post_code("/api/setting", {"section": "backup", "key": "dir", "value": good})[0], 200)
+        self.assertEqual(self.post_code("/api/backup_now", {})[0], 200)            # and the wall lets it write there
+        self.assertTrue(any((self.lib.dir / "bk").iterdir()))
 
     def test_spreadsheets_are_only_written_in_its_own_folders(self):
         with self.assertRaises(PermissionError):

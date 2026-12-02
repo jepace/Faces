@@ -151,6 +151,11 @@ as a way to find footage of Rory's late father.
 - Remote: contrib/nginx/faces.conf (tailnet-only allow 100.64.0.0/10, TLS 1.2+, HSTS, proxy_buffering off, 1 h
   timeouts, 200 MB uploads, certbot DNS-01 + cron renew with deploy hook in its header), tested with nginx 1.24.
   /video/<rel>?dl=1 sends Content-Disposition: attachment. `ui` warns when bound beyond localhost without a password.
+- Backups (`make_backup`/`restore_backup`/`list_backups`, `backup` command, Settings card): out/ answer files
+  (BACKUP_OUT), every refs/<key>, the config and facefind.auth → <[backup] dir, default config dir/backups>/<date>/
+  (atomic .part, 0700, skipped if nothing changed, keep 30). The ui makes one daily (thread). Restore backs up the
+  current state first ('before-restore') and re-matches. [backup] dir is the only folder the page may set:
+  `check_backup_dir` (full path, not SYSTEM_DIRS, not inside videos, not a link) then it joins WRITABLE. TestBackups.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
   SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
 - Reference selection (`choose_ref_faces`): in each photo, it picks the face that agrees best with the person's
