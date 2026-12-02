@@ -3402,7 +3402,7 @@ def cmd_ui(cfg, a):
             self.end_headers()
             self.wfile.write(body)
 
-        def send_file(self, f):
+        def send_file(self, f, download=False):
             ctype = {".jpg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4",
                      ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
                      ".csv": "text/csv", ".txt": "text/plain; charset=utf-8"}.get(f.suffix.lower(), "application/octet-stream")
@@ -3423,6 +3423,10 @@ def cmd_ui(cfg, a):
             self.send_header("Content-Length", str(end - start + 1))
             if m:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            if download:   # save it, don't play it (works the same through nginx and on phones)
+                ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", f.name)
+                self.send_header("Content-Disposition", f"attachment; filename=\"{ascii_name}\"; "
+                                 f"filename*=UTF-8''{urllib.parse.quote(f.name)}")
             self.end_headers()
             with open(f, "rb") as fh:
                 fh.seek(start)
@@ -3470,7 +3474,7 @@ def cmd_ui(cfg, a):
                 if path.startswith("/out/"):
                     return self.send_file(inside(cfg.out, path[5:]))
                 if path.startswith("/video/"):
-                    return self.send_file(inside_video(cfg, path[7:]))
+                    return self.send_file(inside_video(cfg, path[7:]), download=qs.get("dl") == "1")
                 if path.startswith("/api/playable/"):
                     r = path[14:]
                     src = inside_video(cfg, r)
@@ -4894,7 +4898,7 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
   ${Object.entries(v.paths).map(([who,p])=>`<div class="bar2" style="margin-top:6px"><span class="mut" style="width:70px">${esc(who)}</span>
    <input readonly value="${esc(p)}" style="flex:1;font-family:monospace;font-size:13px" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>`).join('')}
   ${Object.keys(v.paths).length<2?'<p class="mut small">To also see the Windows or Mac path here, set how they see the share in Settings → Your videos.</p>':''}
-  <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}" download="${esc(file.split('/').pop())}">⬇ Download original (${(v.size/1e6).toFixed(0)} MB)</a></p></div>
+  <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}?dl=1" download="${esc(file.split('/').pop())}">⬇ Download original (${(v.size/1e6).toFixed(0)} MB)</a></p></div>
  <div class="card"><b>What was said</b>${v.transcript.length?`<input id="vtq" placeholder="find in the transcript" style="margin-left:10px">
    <div id="vtr" style="max-height:420px;overflow:auto;margin-top:8px">${v.transcript.map(x=>`<div class="click lrow" data-s="${esc(x.said.toLowerCase())}" onclick="play('${f}',${Math.max(0,x.t-1)},'${f} @ ${hms(x.t)}')"><span class="mut">${hms(x.t)}</span> ${esc(x.said)}</div>`).join('')}</div>`:
    '<p class="mut">No transcript yet.</p>'}</div>`;

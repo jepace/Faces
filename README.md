@@ -414,3 +414,17 @@ Go ahead. facefind fingerprints every video, so the next scan or match notices a
 and carries everything over: its scan (no re-scan), transcript, your answers, dates, notes, "nobody we know",
 Later and duplicate choices. Each move is listed in `out/moved.csv`. A video that's simply offline (its drive
 isn't mounted) is left alone, and an edited video (different contents) counts as a new one.
+
+## Using it away from home (faces.pacehouse.com via nginx + Tailscale)
+
+facefind has **no login**: anyone who reaches the page can watch and download every video and change answers.
+Keep it on your tailnet. `contrib/nginx/faces.conf` is a ready config (tailnet-only, streaming video, big
+downloads, photo uploads); the steps are at its top:
+
+1. `sysrc facefind_ui_host=127.0.0.1 && service facefind restart` (only nginx talks to facefind)
+2. DNS: `faces.pacehouse.com` → Tigger's Tailscale address (`tailscale ip -4`, a 100.x.y.z)
+3. Certificate with the DNS challenge (Let's Encrypt can't reach a 100.x address), or plain http on the tailnet
+4. Copy the config into nginx, fix the certificate paths, `nginx -t && service nginx reload`
+
+Downloads ("Download original" on a video's page) stream straight through nginx without being copied to disk
+first, and are sent as files to save, on phones too.

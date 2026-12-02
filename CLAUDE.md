@@ -118,6 +118,9 @@ as a way to find footage of Rory's late father.
   How strict, guessed videos with ✓/✗). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
 - `people.csv` (`read_about`/`save_about`, /api/about/<key>): aka, relation, died, notes per person, edited in the
   person page's About card (saves on change); status sends it as `about`. Name/born stay in the config.
+- Remote: contrib/nginx/faces.conf (tailnet-only allow 100.64.0.0/10, proxy_buffering off, 1 h timeouts, 200 MB uploads),
+  tested with nginx 1.24 (600 MB download byte-identical, Range 206, outsider 403). /video/<rel>?dl=1 sends
+  Content-Disposition: attachment. facefind itself has no auth: never expose it beyond the tailnet without one.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
   SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
 - Reference selection (`choose_ref_faces`): in each photo, it picks the face that agrees best with the person's

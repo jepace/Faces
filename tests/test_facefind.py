@@ -255,6 +255,18 @@ class TestWebPage(unittest.TestCase):
         time.sleep(0.5)
         self.assertIn("! ", (self.lib.dir / "ui.log").read_text())
 
+    def test_download_original_is_saved_not_played(self):
+        # through nginx (and on phones) the browser only saves the file if the server says so
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/video/x.mp4?dl=1", timeout=30) as r:
+            self.assertIn("attachment", r.headers.get("Content-Disposition", ""))
+            self.assertIn('filename="x.mp4"', r.headers["Content-Disposition"])
+            self.assertEqual(r.read(), b"not really a video")
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/video/x.mp4", headers={"Range": "bytes=4-9"})
+        with urllib.request.urlopen(req, timeout=30) as r:   # playing still streams in pieces
+            self.assertEqual(r.status, 206)
+            self.assertIsNone(r.headers.get("Content-Disposition"))
+            self.assertEqual(r.read(), b"really")
+
     def test_review_later_and_bring_back(self):
         it = {"file": "x.mp4", "person": "Dad", "t": 5}
         self.assertTrue(self.post("/api/review_later", {"items": [it], "on": True})["ok"])
