@@ -177,7 +177,7 @@ function wire(map,draw){for(const [id,key] of Object.entries(map)){const el=$('#
 // a person's picture: the one you chose, else their first reference face, else their best moment in a video
 function avatar(p){const f=p.faces.find(f=>!f.startsWith('NOT_USED')),
  s=!p.picture&&!f&&(cache.summary||[]).filter(r=>r.person===p.name&&r.thumbnail).sort((a,b)=>b.best_score-a.best_score)[0],
- u=p.picture||(f?`/out/refs_check/${p.key}/${encodeURIComponent(f)}`:s?thumbOf(s):'');
+ u=(p.picture&&p.picture.startsWith('/api/crop?')&&!p.picture.includes('clean=1')?p.picture+'&clean=1':p.picture)||(f?`/out/refs_check/${p.key}/${encodeURIComponent(f)}`:s?thumbOf(s):'');
  if(!u&&!cache.summary)csv('summary').then(()=>document.querySelectorAll('div.av[data-k]').forEach(d=>{const q=S.people.find(x=>x.key===d.dataset.k);if(q)d.outerHTML=avatar(q)})).catch(()=>{});
  return u?`<img class="av" src="${esc(u)}" style="object-fit:cover">`:`<div class="av" data-k="${p.key}"></div>`}
 async function setPic(key,u,btn){if((await post(`/api/picture/${key}?u=${encodeURIComponent(u)}`,{})).ok){S=await getStatus();
@@ -438,7 +438,7 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const ySpan=x=>{const i=items.indexOf(x);return `<span class="tf ${x.unused?'bad':''}" id="tf${i}" title="${esc(x.file)} @ ${x.time} — click to watch${x.unused?' — not used: doesn\'t look like the rest, probably tagged by mistake':''}">
    <span class="click" onclick="play('${esc(q1(x.file))}',${+x.t||+x.seconds||0},'${esc(q1(x.file))} @ ${x.time}')">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}</span>
    ${x.unused?'<em class="nu">not used</em>':''}
-   ${x.box?picBtn(p,`/api/crop?file=${encodeURIComponent(x.file)}&t=${x.t}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.wh)}`):''}<button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`};
+   ${x.box?picBtn(p,`/api/crop?file=${encodeURIComponent(x.file)}&t=${x.t}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.wh)}&clean=1`):''}<button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`};
  const ys=Object.keys(batches).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).flatMap(f=>batches[f]);
  const badP=photos.map((x,i)=>[x,i]).filter(([x])=>x.crop&&!x.used),badY=ys.filter(x=>x.unused);
  // the ones facefind isn't using go first, in their own box: they're what needs a look

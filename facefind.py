@@ -1646,10 +1646,11 @@ class SearchIndex:
         return out
 
 
-def crop_path(cfg, file, t, box):
-    """Where the Review picture of one appearance is kept (the web page and the thumbs job agree)."""
+def crop_path(cfg, file, t, box, clean=False):
+    """Where the Review picture of one appearance is kept (the web page and the thumbs job agree).
+    clean=True: the same face without the yellow box (for a person's picture)."""
     import hashlib
-    key = hashlib.sha1(f"{file}|{t}|{box}|marked".encode()).hexdigest()[:20]
+    key = hashlib.sha1(f"{file}|{t}|{box}|{'clean' if clean else 'marked'}".encode()).hexdigest()[:20]
     return cfg.out / "crops" / f"{key}.jpg"
 
 
@@ -3318,7 +3319,7 @@ def person_picture_file(cfg, key):
     if u.startswith("/api/crop?"):
         q = dict(urllib.parse.parse_qsl(u.split("?", 1)[1]))
         try:
-            f = crop_path(cfg, q["file"], q["t"], q["box"])
+            f = crop_path(cfg, q["file"], q["t"], q["box"], clean=True)
             if not f.exists():
                 grab_face(cfg, vpath(cfg, q["file"]), float(q["t"]), [float(v) for v in q["box"].split()],
                           [int(v) for v in q["wh"].split()], f, mark=False)
@@ -4590,7 +4591,8 @@ def cmd_ui(cfg, a):
                                        "wh": wh} for i in idx])
                 if path == "/api/crop":   # one face, cut from a video frame, cached
                     src = inside_video(cfg, qs["file"])
-                    dest = crop_path(cfg, qs["file"], qs["t"], qs["box"])
+                    clean = qs.get("clean") == "1"
+                    dest = crop_path(cfg, qs["file"], qs["t"], qs["box"], clean)
                     if not dest.exists():
                         box = [float(x) for x in qs["box"].split()]
                         wh = [int(x) for x in qs["wh"].split()]
@@ -4598,7 +4600,7 @@ def cmd_ui(cfg, a):
                         if bad.exists():
                             return self.send(bad.read_text(), "text/plain", 404)
                         try:
-                            ok = grab_face(cfg, src, float(qs["t"]), box, wh, dest, mark=True)
+                            ok = grab_face(cfg, src, float(qs["t"]), box, wh, dest, mark=not clean)
                             why = "" if ok else f"ffmpeg couldn't get a frame at {qs['t']}s: {probe(src)}"
                         except Exception as e:
                             ok, why = False, f"{type(e).__name__}: {e}"

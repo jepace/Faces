@@ -1275,3 +1275,14 @@ class TestReelRemake(unittest.TestCase):
         d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.assertIn("↻ Re-make now", open(os.path.join(d, "facefind_ui.html")).read())
         self.assertIn('search-[\\w-]+", k)', open(os.path.join(d, "facefind.py")).read())
+
+
+class TestPictureHasNoBox(unittest.TestCase):
+    """A face starred as someone's picture showed the yellow 'which face' box (user report)."""
+    def test_clean(self):
+        import facefind as ff
+        cfg = types.SimpleNamespace(out=Path("/x"))
+        self.assertNotEqual(ff.crop_path(cfg, "a.mp4", "1", "1 2 3 4"), ff.crop_path(cfg, "a.mp4", "1", "1 2 3 4", clean=True))
+        src = open(ff.__file__).read()
+        self.assertIn('q["box"], clean=True)', src)
+        self.assertIn("mark=not clean", src)
