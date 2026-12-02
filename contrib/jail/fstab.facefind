@@ -1,0 +1,5 @@
+# /etc/fstab.facefind — what the jail can see. Change the left column to your real folders.
+# videos: READ-ONLY (ro). Add one line per extra video folder (and the same paths in facefind.toml).
+/tank/media/home-videos   /usr/local/jails/facefind/media      nullfs  ro  0 0
+# facefind's own folder: read-write (results, refs, models, config)
+/usr/src/Faces            /usr/local/jails/facefind/facefind   nullfs  rw  0 0

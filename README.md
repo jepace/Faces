@@ -455,3 +455,14 @@ if you move or rename the video.
 For family without Tailscale, give the links their own public name, `share.pacehouse.com`, which answers nothing
 but share links (setup at the top of `contrib/nginx/faces.conf`: forward port 443 on the router, or use Tailscale
 Funnel). Then set **Settings → Address for share links** to `https://share.pacehouse.com`.
+
+## The wall
+
+Inside facefind, every file it opens, lists, deletes or renames and every program it starts goes through a check:
+it may **read** only the videos and its own folder (plus what Python and OpenCV need), **write** only its results,
+refs, models, scratch folder and its config, and **start** only ffmpeg, ffprobe, nice and whisper.cpp. Anything else
+is refused and logged on the console ("facefind's wall blocked: …").
+
+For a wall the operating system enforces (ffmpeg included, and even as root), run facefind in a FreeBSD jail where
+the videos are mounted read-only and nothing else of Tigger is visible: `contrib/jail/` (setup.sh, jail.conf,
+fstab.facefind). The jail kit hasn't been tried on a real FreeBSD box yet; read each step.

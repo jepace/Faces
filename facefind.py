@@ -101,7 +101,16 @@ class Cfg:
             self.roots.append((label, root))
         self.out = P(c.get("out", "facefind_out"))
         self.models = P(c.get("models", "models"))
-        self.tmp = str(P(c["tmp"])) if c.get("tmp") else None
+        # scratch: its own private folder (never all of /tmp: the wall lets facefind write here)
+        self.tmp = str(P(c["tmp"])) if c.get("tmp") else \
+            os.path.join(tempfile.gettempdir(), f"facefind-{os.getuid() if hasattr(os, 'getuid') else 'user'}")
+        try:
+            os.makedirs(self.tmp, mode=0o700, exist_ok=True)
+            st = os.lstat(self.tmp)
+            if not c.get("tmp") and (os.path.islink(self.tmp) or (hasattr(os, "getuid") and st.st_uid != os.getuid())):
+                self.tmp = tempfile.mkdtemp(prefix="facefind-")   # someone else's, or a link: make our own
+        except OSError:
+            pass
         s = c.get("scan", {})
         self.interval = float(s.get("interval", 2.0))
         self.workers = int(s.get("workers", max(1, (os.cpu_count() or 2) // 2)))
@@ -138,8 +147,13 @@ class Cfg:
             self.tr["model"] = str(P(self.tr["model"]))
         self.faces_dir = self.out / "faces"
         self.subs_dir = self.out / "transcripts"
-        WRITABLE.extend(Path(x).resolve() for x in [self.out, path.resolve().parent, self.tmp or tempfile.gettempdir(),
+        WRITABLE.extend(Path(x).resolve() for x in [self.out, self.models, self.tmp,
                                                     *(p["refs"] for p in self.people.values())])
+        cp = path.resolve()   # the config and the password file, and their atomic-write temp files
+        WRITE_FILES.update({cp, cp.with_name(cp.name + ".part"), cp.with_name("facefind.auth"),
+                            cp.with_name("facefind.auth.part")})
+        READABLE.extend(Path(x).resolve() for x in [cp.parent, *(root for _, root in self.roots)])
+        self.wall = bool(c.get("security", {}).get("wall", True))
 
 
 STILL_EXTS = IMAGE_EXTS | {".heic", ".heif", ".dng", ".gif"}
@@ -436,14 +450,120 @@ def drop_root(config):
     os.environ.update(HOME=u.pw_dir, USER=u.pw_name, LOGNAME=u.pw_name)
 
 
-WRITABLE = []   # folders facefind may write in (its out/, refs, config folder, scratch); set by Cfg
+WRITABLE = []        # folders facefind may write in (out/, refs, models, scratch); set by Cfg
+WRITE_FILES = set()  # single files it may write (the config, the password file)
+READABLE = []        # extra folders it may read (the videos, its own folder); set by Cfg
+
+
+def _under(p, dirs):
+    return any(p == d or d in p.parents for d in dirs)
 
 
 def may_write(path):
     p = Path(path).resolve()
-    if WRITABLE and not any(p == w or w in p.parents for w in WRITABLE):
+    if WRITABLE and not (_under(p, WRITABLE) or p in WRITE_FILES):
         raise PermissionError(f"facefind won't write outside its own folders: {p}")
     return p
+
+
+# ---------------------------------------------------------------- the wall
+# facefind may run as root. Every file open, listing, delete, rename and program start in this process goes
+# through `_wall`: it may READ only the videos, its own folder and what Python/OpenCV need to run, WRITE only
+# its out/, refs/, models/, scratch and its config/password files, and START only ffmpeg, ffprobe, nice,
+# whisper.cpp and itself. Anything else raises PermissionError (and is logged). ffmpeg runs in its own process,
+# outside this wall: for a wall the OS enforces, use the jail (contrib/jail).
+_WALL = {"on": False, "progs": set()}
+_SYS_READ = ["/dev/null", "/dev/urandom", "/dev/random", "/dev/tty", "/proc", "/sys", "/usr/share", "/usr/local/share",
+             "/usr/lib", "/usr/local/lib", "/lib", "/lib64", "/usr/lib64", "/etc/ssl", "/usr/local/etc/ssl",
+             "/etc/localtime", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/services",
+             "/etc/protocols", "/etc/mime.types", "/usr/local/etc/mime.types", "/etc/httpd/mime.types",
+             "/etc/httpd/conf/mime.types", "/etc/apache/mime.types", "/etc/apache2/mime.types",
+             "/usr/local/etc/httpd/conf/mime.types", "/etc/pki", "/etc/ca-certificates", "/var/db/zoneinfo",
+             "/usr/share/zoneinfo", "/etc/os-release", "/usr/local/etc/fonts", "/etc/fonts", "/etc/ld.so.cache",
+             "/etc/gai.conf", "/etc/host.conf", "/etc/locale.alias", "/var/run/ld-elf.so.hints"]
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_RMTREE = __import__("threading").local()   # a folder removal the wall already approved, in this thread
+
+
+def _wall_read_ok(p):
+    sysdirs = [Path(x) for x in _SYS_READ] + [Path(x).resolve() for x in
+               {sys.prefix, sys.base_prefix, sys.exec_prefix, *[q for q in sys.path if q]} if x]
+    return _under(p, sysdirs) or _under(p, READABLE) or _under(p, WRITABLE) or p in WRITE_FILES \
+        or _under(p, [Path(__file__).resolve().parent])
+
+
+def _wall_path(x):
+    if isinstance(x, int) or x is None:
+        return None
+    if isinstance(x, bytes):
+        x = os.fsdecode(x)
+    return Path(os.path.realpath(os.path.abspath(os.fspath(x))))
+
+
+def _wall_say(what):
+    msg = f"facefind's wall blocked: {what}"
+    try:
+        print(f"{time.strftime('%H:%M:%S')}  ! {msg}", file=sys.__stderr__, flush=True)
+    except Exception:
+        pass
+    raise PermissionError(msg)
+
+
+def _wall(event, args):
+    if not _WALL["on"]:
+        return
+    if event == "open":
+        path, mode, flags = args
+        p = _wall_path(path)
+        if p is None:
+            return
+        writing = (mode and any(c in mode for c in "wax+")) or (isinstance(flags, int) and flags & _WRITE_FLAGS)
+        if writing and not (_under(p, WRITABLE) or p in WRITE_FILES or str(p) == os.devnull):
+            _wall_say(f"writing {p}")
+        if not writing and not _wall_read_ok(p):
+            _wall_say(f"reading {p}")
+    elif event in ("os.listdir", "os.scandir"):
+        p = _wall_path(args[0] if args else ".")
+        if p is not None and not _wall_read_ok(p):
+            _wall_say(f"listing {p}")
+    elif event in ("os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.utime", "os.truncate",
+                   "shutil.rmtree", "os.rename", "os.symlink", "os.link"):
+        if event == "shutil.rmtree":   # check the folder once; its insides are then removed relative to it
+            p = _wall_path(args[0])
+            if p is None or not _under(p, WRITABLE):
+                _wall_say(f"removing folder {p}")
+            _RMTREE.root = p
+            return
+        if event in ("os.remove", "os.rmdir") and len(args) > 1 and isinstance(args[1], int) and args[1] >= 0 \
+                and not os.path.isabs(os.fsdecode(args[0]) if not isinstance(args[0], int) else "/"):   # dir_fd-relative
+            name = os.fsdecode(args[0]) if not isinstance(args[0], int) else ""
+            if getattr(_RMTREE, "root", None) is not None and name and "/" not in name and name not in ("..", "."):
+                return   # inside the folder removal approved above
+            _wall_say(f"{event} {name!r} relative to an open folder")
+        _RMTREE.root = None
+        for a in (args[:2] if event in ("os.rename", "os.symlink", "os.link") else args[:1]):
+            p = _wall_path(a)
+            if p is not None and not (_under(p, WRITABLE) or p in WRITE_FILES):
+                _wall_say(f"{event} on {p}")
+    elif event in ("subprocess.Popen", "os.posix_spawn"):
+        exe, argv = args[0], args[1]
+        prog = os.fsdecode(exe if exe else (argv[0] if isinstance(argv, (list, tuple)) else str(argv).split()[0]))
+        if os.path.basename(prog) not in _WALL["progs"] and os.path.realpath(prog) != os.path.realpath(sys.executable):
+            _wall_say(f"starting {prog}")
+    elif event in ("os.system", "os.exec", "os.spawn", "os.fork", "os.forkpty", "pty.spawn"):
+        _wall_say(event)
+
+
+def install_wall(cfg):
+    """Turn the wall on for this process (and the jobs it starts: they turn on their own). Can't be turned off."""
+    if not cfg.wall or _WALL["on"]:
+        return
+    _WALL["progs"] = {"ffmpeg", "ffprobe", "nice", os.path.basename(str(cfg.tr.get("whisper", "whisper-cli"))),
+                      "whisper-cli", os.path.basename(sys.executable)}
+    import mimetypes   # warm up what http.server and friends read on first use, before the wall goes up
+    mimetypes.init()
+    sys.addaudithook(_wall)
+    _WALL["on"] = True
 
 
 def write_csv(path, header, rows):
@@ -5218,12 +5338,29 @@ ready.then(()=>show(location.hash.slice(1)||'home')).catch(()=>{});
 SECRET_KEYS = {"token", "smtp_password", "smtp_user", "ntfy", "email_to", "email_from"}
 
 
+def git_version(d):
+    """Which commit this is, read from .git directly (no git program needed)."""
+    try:
+        g = Path(d) / ".git"
+        head = (g / "HEAD").read_text().strip()
+        if head.startswith("ref: "):
+            ref = head[5:]
+            f = g / ref
+            if f.exists():
+                return f"{ref.split('/')[-1]} {f.read_text().strip()[:9]}"
+            for line in (g / "packed-refs").read_text().splitlines():
+                if line.endswith(" " + ref):
+                    return f"{ref.split('/')[-1]} {line[:9]}"
+        return head[:9]
+    except OSError:
+        return "unknown version"
+
+
 def make_report(cfg, path=None):
     """One text file with everything needed to diagnose a problem. Secrets are removed;
     video file names and people's names are left in, because they're needed to diagnose."""
     import contextlib
     import io
-    import platform
     out = []
     add = lambda title, body: out.append(f"\n===== {title} =====\n{str(body).rstrip()}\n")
 
@@ -5239,11 +5376,11 @@ def make_report(cfg, path=None):
         except Exception as e:
             return f"({e})"
     me = Path(__file__).resolve()
-    ver = cmd_out(["git", "-C", str(me.parent), "log", "-1", "--format=%h %cd %s", "--date=short"])
+    ver = git_version(me.parent)
     out.append(f"facefind problem report  {time.strftime('%Y-%m-%d %H:%M:%S')}  host {HOST}\n"
                f"Secrets (tokens, passwords, notification address) are removed.\n")
     bi = cv2.getBuildInformation()
-    add("versions", f"facefind {ver}\npython {sys.version.split()[0]} on {platform.platform()}\n"
+    add("versions", f"facefind {ver}\npython {sys.version.split()[0]} on {" ".join(os.uname()[i] for i in (0, 2, 4)) if hasattr(os, "uname") else sys.platform}\n"
         f"opencv {cv2.__version__} numpy {np.__version__}  cpus {os.cpu_count()}\n"
         + "\n".join(l.strip() for l in bi.splitlines() if re.search(r"Parallel framework|DNN|Platform:", l)) +
         f"\nffmpeg: {cmd_out(['ffmpeg', '-version']).splitlines()[0] if shutil.which('ffmpeg') else 'NOT FOUND'}"
@@ -5552,6 +5689,7 @@ def main():
     cfg = Cfg(a.config)
     set_only(cfg, getattr(a, "only", None))
     cfg.out.mkdir(parents=True, exist_ok=True)
+    install_wall(cfg)
     if a.command not in ("ui", "status", "doctor", "report"):
         sys.stdout = Tee(sys.stdout, cfg.out / "facefind.log", f"[{a.command}] ")
         sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")

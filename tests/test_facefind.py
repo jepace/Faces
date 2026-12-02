@@ -355,6 +355,69 @@ class TestSafety(unittest.TestCase):
             lib.close()
 
 
+WALL_PROBE = r"""
+import importlib.util, os, subprocess, sys, json
+spec = importlib.util.spec_from_file_location("ff", sys.argv[1]); ff = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ff)
+cfg = ff.Cfg(sys.argv[2]); ff.install_wall(cfg)
+res = {}
+def t(name, fn):
+    try:
+        fn(); res[name] = "allowed"
+    except PermissionError:
+        res[name] = "blocked"
+    except OSError:
+        res[name] = "allowed"   # got past the wall (and then the file simply wasn't there)
+lib = os.path.dirname(sys.argv[2])
+t("read a video", lambda: open(os.path.join(lib, "vids", "x.mp4"), "rb").read())
+t("write results", lambda: open(os.path.join(lib, "out", "r.csv"), "w").write("ok"))
+t("write the config", lambda: open(sys.argv[2], "a").write(""))
+t("read /etc/passwd", lambda: open("/etc/passwd").read())
+t("read a home folder", lambda: os.listdir(os.path.expanduser("~root")))
+t("write /etc", lambda: open("/etc/facefind_wall_test", "w"))
+t("write into the videos", lambda: open(os.path.join(lib, "vids", "evil.mp4"), "w"))
+t("delete a video", lambda: os.remove(os.path.join(lib, "vids", "x.mp4")))
+t("rename a video out", lambda: os.rename(os.path.join(lib, "vids", "x.mp4"), os.path.join(lib, "out", "x.mp4")))
+t("change facefind's code", lambda: open(sys.argv[1], "a"))
+t("../ out of results", lambda: open(os.path.join(lib, "out", "..", "..", "escape.txt"), "w"))
+t("run a shell", lambda: subprocess.run(["sh", "-c", "true"]))
+t("run anything else", lambda: subprocess.run(["ls"], capture_output=True))
+t("os.system", lambda: os.system("true"))
+t("run ffprobe", lambda: subprocess.run(["ffprobe", "-version"], capture_output=True))
+import shutil, tempfile
+os.makedirs(os.path.join(lib, "out", "junk", "a"), exist_ok=True)
+open(os.path.join(lib, "out", "junk", "a", "f"), "w").write("x")
+t("remove a folder in results", lambda: shutil.rmtree(os.path.join(lib, "out", "junk")))
+t("remove the videos folder", lambda: shutil.rmtree(os.path.join(lib, "vids")))
+def fd_trick():
+    fd = os.open(os.path.join(lib, "vids"), os.O_RDONLY)
+    os.remove("x.mp4", dir_fd=fd)
+t("delete a video via a folder handle", fd_trick)
+t("scratch files", lambda: tempfile.TemporaryDirectory(dir=cfg.tmp).cleanup())
+print(json.dumps(res))
+"""
+
+
+class TestWall(unittest.TestCase):
+    def test_wall_allows_only_media_reads_and_own_writes(self):
+        lib = Library()
+        try:
+            (lib.dir / "vids" / "x.mp4").write_bytes(b"video")
+            probe = lib.dir / "probe.py"
+            probe.write_text(WALL_PROBE)
+            out = subprocess.run([sys.executable, str(probe), str(ROOT / "facefind.py"), str(lib.cfg_path)],
+                                 capture_output=True, text=True, timeout=60)
+            res = json.loads(out.stdout.strip().splitlines()[-1])
+            allowed = {"read a video", "write results", "write the config", "run ffprobe",
+                       "remove a folder in results", "scratch files"}
+            for k, v in res.items():
+                self.assertEqual(v, "allowed" if k in allowed else "blocked", k)
+            self.assertTrue((lib.dir / "vids" / "x.mp4").exists())
+            self.assertFalse(Path("/etc/facefind_wall_test").exists())
+        finally:
+            lib.close()
+
+
 @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and Path("/proc/self/status").exists(),
                      "needs to be run as root (on Linux) to check that facefind gives root up")
 class TestDropsRoot(unittest.TestCase):

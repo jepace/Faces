@@ -126,6 +126,12 @@ as a way to find footage of Rory's late father.
   locks the page (never fails open). TestSafety / TestDropsRoot cover these.
   Media is read-only but group-readable (like Plex's): facefind's user joins that group (`pw groupmod G -m facefind`);
   `unreadable_videos` (doctor + ui start) samples videos and prints that command. TestMediaGroup covers it.
+- The wall (`install_wall`, in main after Cfg; `[security] wall = false` turns it off): a sys.addaudithook that allows
+  reads only under READABLE (videos roots, config dir), WRITABLE, Python/system lib+share dirs and a few /etc files;
+  writes only under WRITABLE (out, models, refs, scratch) + WRITE_FILES (config, auth, their .part) + /dev/null;
+  programs only ffmpeg/ffprobe/nice/whisper/python; os.system/exec/fork refused. shutil.rmtree checks its root once,
+  then allows the dir_fd-relative unlinks inside it. Scratch is a private <tmp>/facefind-<uid> (never all of /tmp).
+  ffmpeg subprocesses are outside it: the OS-level wall is the jail (contrib/jail: videos nullfs ro). TestWall.
 - Login (`gate()` on every GET/POST when facefind.auth exists next to the config: PBKDF2-SHA256 600k, 0600, with a
   session secret; `password` command or Settings → /api/password, which rotates the secret = everyone logged out).
   Cookie ff_session = expiry.HMAC, 30 days, HttpOnly, SameSite=Lax, Secure behind https (X-Forwarded-Proto).
