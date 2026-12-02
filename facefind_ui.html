@@ -4,7 +4,8 @@
 :root{--bg:#faf8f5;--card:#fff;--ink:#222;--mut:#777;--acc:#2a6f62;--line:#e6e1da;--warn:#b5532b}
 @media (prefers-color-scheme:dark){:root{--bg:#1b1a19;--card:#262523;--ink:#eee;--mut:#999;--acc:#6cc1ae;--line:#3a3835;--warn:#e98a5f}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-header{padding:16px 20px 0}h1{margin:0;font-size:22px}h1 small{color:var(--mut);font-weight:400;font-size:14px}#apply{margin-left:8px}#apply .pill{font-size:12px}
+#top{position:sticky;top:0;z-index:5;background:var(--bg);box-shadow:0 1px 0 var(--line)}
+header{padding:10px 20px 0}h1{margin:0;font-size:22px}h1 small{color:var(--mut);font-weight:400;font-size:14px}#apply{margin-left:8px}#apply .pill{font-size:12px}
 nav{display:flex;gap:4px;padding:12px 16px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 nav button{border:0;background:none;padding:8px 14px;border-radius:8px;cursor:pointer;color:var(--ink);font-size:15px}
 nav button.on{background:var(--acc);color:#fff}
@@ -26,7 +27,9 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 .thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
 a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
 .av{width:64px;height:64px;border-radius:50%;object-fit:cover;background:var(--line);flex:none}.big .av{width:96px;height:96px}
-.pager{display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
+html{scroll-padding-top:120px}   /* things scrolled into view don't hide under the sticky header */
+.pager button.on{background:var(--acc);color:#fff;border-color:var(--acc);opacity:1}
+.pager{flex-wrap:wrap;display:flex;gap:8px;align-items:center;justify-content:center;margin:8px 0 18px}.pager button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}.pager button:disabled{opacity:.4;cursor:default}
 .chips span{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:1px 8px;margin:2px;font-size:13px;cursor:pointer}.chips span:hover{background:var(--acc);color:#fff}.chips span.on{background:var(--acc);color:#fff;border-color:var(--acc)}
 .bar2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .rc.cur{outline:3px solid var(--acc)}
@@ -59,8 +62,8 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 .photos .bad img{outline:3px solid var(--warn);opacity:.6}.photos span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .photos button{font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:2px 6px;cursor:pointer}
 </style></head><body>
-<header><h1>facefind <small id="sub"></small> <small id="apply"></small></h1></header>
-<nav id="tabs"></nav>
+<div id="top"><header><h1>facefind <small id="sub"></small> <small id="apply"></small></h1></header>
+<nav id="tabs"></nav></div>
 <main>
 <section id="home"></section>
 <section id="people"></section>
@@ -97,9 +100,18 @@ function show(h,keep){const [t,arg,sub]=h.split('/');if(!T[t])return show('home'
  if(t==='people')arg?loadPerson(decodeURIComponent(arg),sub):loadPeople();
  if(t==='videos')arg?loadVideoPage(decodeURIComponent(arg)):loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='review')loadReview();if(t==='settings')loadSettings();if(!keep)window.scrollTo(0,0)}
 // ---- paging: render(page) draws a page; pager() draws Prev / Page x of y / Next
+// « First ‹ Prev 1 … 4 5 [6] 7 8 … 40 Next › Last »  (+ type a page number); a new page starts at its top
 function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.innerHTML='';return}
- el.className='pager';el.innerHTML=`<button ${page<=1?'disabled':''}>‹ Prev</button><span class="mut">Page ${page} of ${n}</span><button ${page>=n?'disabled':''}>Next ›</button>`;
- const [p,,x]=el.children;p.onclick=()=>{go(page-1);el.scrollIntoView({block:'nearest'})};x.onclick=()=>{go(page+1)}}
+ const nums=[...new Set([1,page-2,page-1,page,page+1,page+2,n])].filter(x=>x>=1&&x<=n).sort((a,b)=>a-b);
+ let h=`<button data-p="1" ${page<=1?'disabled':''} title="first page">« First</button><button data-p="${page-1}" ${page<=1?'disabled':''}>‹ Prev</button>`,last=0;
+ for(const x of nums){if(x-last>1)h+='<span class="mut">…</span>';h+=`<button data-p="${x}" class="${x===page?'on':''}" ${x===page?'disabled':''}>${x}</button>`;last=x}
+ h+=`<button data-p="${page+1}" ${page>=n?'disabled':''}>Next ›</button><button data-p="${n}" ${page>=n?'disabled':''} title="last page">Last »</button>
+  <span class="mut">page</span><input type="number" min="1" max="${n}" value="${page}" style="width:64px" title="go to page"><span class="mut">of ${n}</span>`;
+ el.className='pager';el.innerHTML=h;
+ const to=p=>{p=Math.max(1,Math.min(n,p|0));if(p===page)return;go(p);
+  const sec=el.closest('section');requestAnimationFrame(()=>scrollTo(0,sec?Math.max(0,sec.getBoundingClientRect().top+scrollY-$('#top').offsetHeight-8):0))};
+ el.querySelectorAll('button[data-p]').forEach(b=>b.onclick=()=>to(+b.dataset.p));
+ const inp=el.querySelector('input');inp.onchange=()=>to(+inp.value);inp.onkeydown=e=>{if(e.key==='Enter')to(+inp.value)}}
 function guessDate(f){const m=f.match(/((?:19|20)\d\d)(?:[-_. ]?(\d\d))?(?:[-_. ]?(\d\d))?/);return m?[m[1],m[2],m[3]].filter(Boolean).join('-'):''}
 const dateOf=r=>r.date||guessDate(r.file);
 const thumbOf=r=>r.thumbnail?'/out/'+enc('thumbs/'+r.thumbnail.split('thumbs/').pop()):'';
