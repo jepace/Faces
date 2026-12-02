@@ -126,6 +126,10 @@ as a way to find footage of Rory's late father.
   `job_info`), link to its log on Home. FaceDB.sync prints progress on big (re)builds even when quiet.
 - Header shows whether answers are applied: status `pending` = corrections/ref files newer than segments.csv
   (match writes it last); 'Apply now' runs match --then-others.
+- Nothing moves under the mouse: a finished job never redraws People/Videos/Search; `offerUpdate` shows a floating
+  '↻ Updated: show the latest' (#upd). Answered person cards keep their height (.pcb min-height, short text);
+  ✕'d faces stay in place dimmed (`gone()`, .tf.gone), never removed. The header is one line (ellipsis), so its
+  changing text can't grow the sticky header and push the page. TestPageDoesntMove.
 - Header + tabs are one sticky #top (html scroll-padding-top keeps scrolled-to things clear of it). `pager()`:
   « First ‹ Prev 1 … p±2 … n Next › Last » + a page-number box; changing page scrolls to the top of that section.
 - UI status/library are cheap: the video list is cached (`video_names`, refreshed in a background thread every

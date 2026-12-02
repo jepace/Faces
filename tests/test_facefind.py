@@ -350,6 +350,20 @@ class TestDates(unittest.TestCase):
             lib.close()
 
 
+class TestPageDoesntMove(unittest.TestCase):
+    """Tagging on a person's page: the page kept redrawing under the mouse and the wrong button got hit."""
+
+    def test_jobs_finishing_never_redraw_the_page_you_are_on(self):
+        ui = (ROOT / "facefind_ui.html").read_text()
+        refresh = ui[ui.index("async function refresh(){"):]
+        refresh = refresh[:refresh.index("\n$('#sub')") if "\n$('#sub')" in refresh else 3000]
+        self.assertIn("offerUpdate(t)", refresh)
+        self.assertNotIn("show(t,true)", refresh.split("offerUpdate(t)")[0][-400:])
+        # answered faces/cards stay in place (dimmed), never removed
+        self.assertNotIn("e.remove()", ui[ui.index("async function unteach("):ui.index("async function unteach(") + 800])
+        self.assertIn("gone(el)", ui)
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()

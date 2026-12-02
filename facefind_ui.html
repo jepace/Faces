@@ -5,7 +5,7 @@
 @media (prefers-color-scheme:dark){:root{--bg:#1b1a19;--card:#262523;--ink:#eee;--mut:#999;--acc:#6cc1ae;--line:#3a3835;--warn:#e98a5f}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 #top{position:sticky;top:0;z-index:5;background:var(--bg);box-shadow:0 1px 0 var(--line)}
-header{padding:10px 20px 0}h1{margin:0;font-size:22px}h1 small{color:var(--mut);font-weight:400;font-size:14px}#apply{margin-left:8px}#apply .pill{font-size:12px}
+header{padding:10px 20px 0}header h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}   /* one line, always: a growing header would push the page down */h1{margin:0;font-size:22px}h1 small{color:var(--mut);font-weight:400;font-size:14px}#apply{margin-left:8px}#apply .pill{font-size:12px}
 nav{display:flex;gap:4px;padding:12px 16px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
 nav button{border:0;background:none;padding:8px 14px;border-radius:8px;cursor:pointer;color:var(--ink);font-size:15px}
 nav button.on{background:var(--acc);color:#fff}
@@ -23,6 +23,9 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 .jtab tr.on td{background:#8882}.jtab td{padding:5px 6px;border-top:1px solid #8882}
 .sreel button[onclick^="reelNot"],.sreel .tf button{display:none}
 .ptabs a{padding:8px 16px;border-radius:20px;text-decoration:none;color:inherit;border:1px solid #8884;font-weight:600}.ptabs a.on{background:var(--acc);color:#fff;border-color:var(--acc)}.ptabs a.on .mut{color:#fffc}
+#upd{position:fixed;right:18px;bottom:18px;z-index:8;box-shadow:0 2px 10px #0006}
+.tf.gone{opacity:.25;pointer-events:none}.tf.gone::after{content:"✕";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;color:#e0442b}
+.thumb{aspect-ratio:4/3;object-fit:cover;background:var(--line)}
 .tf .pic{position:absolute;left:2px;top:2px;cursor:pointer;color:#fff8;text-shadow:0 0 3px #000;font-size:15px;line-height:1}.tf .pic:hover,.tf .pic.on{color:#fc3}
 .thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
 a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
@@ -436,8 +439,7 @@ async function unteach(idx,block){const its=idx.map(i=>TEACH.items[i]),rows=its.
  const reject=its.every(x=>x.verdict==='yes');
  if(idx.length>1&&!confirm(`None of these ${idx.length} are ${TEACH.p.name}? They go back to be named.`))return;
  const r=await post('/api/uncorrect_many',{rows,reject});if(!r.ok)return;
- for(const i of idx){const e=$('#tf'+i)||$('#tn'+i);if(e)e.remove()}
- if(block&&!block.querySelector('.tf'))block.remove();
+ for(const i of idx){const e=$('#tf'+i)||$('#tn'+i);if(e)gone(e)}
  cache.corrections=undefined;rematchSoon()}
 // a video on someone's page: the face it picked, how sure, and ✓ / ✗ for the whole video
 function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a.peak_score)[0],sc=+r.best_score||0,f=esc(q1(r.file)),parts=r.file.split('/'),nm=parts.pop(),d=realDate(r);
@@ -448,7 +450,7 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
    `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(q1(p.name))} @ ${r.best_at}')">`}
   <div style="margin:6px 0" title="${esc(r.file)}"><b>${esc(nm)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
   <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(p.name))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
-  <div class="bar2 pcb" style="margin-top:8px"><button class="go" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
+  <div class="bar2 pcb" style="margin-top:8px;min-height:40px"><button class="go" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
    <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
 // each card keeps the appearances it was drawn with, so its buttons work even after a re-match
 // has changed the results underneath it
@@ -459,7 +461,7 @@ async function pvAnswer(btn,idx,key,v){const {r,segs}=PC[idx],p=S.people.find(x=
  const was=bar.innerHTML;bar.innerHTML='<span class="mut">saving…</span>';
  const res=await post('/api/correct_many',{items}).catch(e=>({ok:false,msg:String(e)}));
  if(!res.ok){bar.innerHTML=was+`<span class="warn small">Couldn't save that (${esc(res.msg||'no answer from Tigger')}). Try again.</span>`;return}
- const c=btn.closest('.card')||bar.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed (${items.length} appearance${items.length>1?'s':''})</b>`:`<b>✗ Not ${esc(p.name)} — it'll look for who it really is</b>`;
+ const c=btn.closest('.card')||bar.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed</b>`:`<b>✗ Not ${esc(p.name)}</b>`;
  c.style.opacity=v==='yes'?.75:.5;cache.corrections=undefined;rematchSoon()}
 // reels: which source video is playing, open it, or say it isn't them
 // YouTube: a title, and a description whose chapters come from the reel's cards (0:00 intro, then each new video)
@@ -529,7 +531,9 @@ async function removeP(key){const p=S.people.find(x=>x.key===key);
 async function undoC(file,seconds,person,btn){if((await post('/api/uncorrect',{file,seconds,person})).ok){btn.closest('tr').remove();cache.corrections=undefined}}
 // ✕ on a photo / named face: not them. A face named from a video goes back to be named.
 async function setAside(key,photo,el){
- if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){el.remove();rematchSoon()}}
+ if((await post(`/api/setaside/${key}?photo=${encodeURIComponent(photo)}`)).ok){gone(el);rematchSoon()}}
+// an answered face stays where it was (dimmed, crossed out), so the rest don't slide under your mouse
+function gone(e){e.classList.add('gone');e.querySelectorAll('button,.pic').forEach(b=>b.remove());e.onclick=null;e.querySelectorAll('[onclick]').forEach(x=>x.onclick=null)}
 
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
 
@@ -952,6 +956,9 @@ function homeSkeleton(){if($('#hjobs'))return;
 async function setPw(){const n=$('#pwn').value;if(n.length<8){$('#pwm').textContent='at least 8 characters';return}
  const j=await post('/api/password',{current:($('#pwc')||{}).value||'',new:n});
  if(j.ok){$('#pwm').textContent='Saved. Log in with it now.';setTimeout(()=>location.href='/login',1200)}else $('#pwm').textContent=j.error||'not saved'}
+function offerUpdate(t){let b=$('#upd');if(!b){document.body.insertAdjacentHTML('beforeend','<button id="upd" class="go"></button>');b=$('#upd')}
+ b.textContent='↻ Updated: show the latest';b.hidden=false;b.onclick=()=>{b.hidden=true;const y=scrollY;show(location.hash.slice(1),true);setTimeout(()=>scrollTo(0,y),300)}}
+window.addEventListener('hashchange',()=>{const b=$('#upd');if(b)b.hidden=true});   // a new page is drawn fresh anyway
 async function refresh(){
  const was=S.jobs||{};S=await getStatus();
  // a job just finished: its results are new, so forget what this page had loaded
@@ -959,8 +966,8 @@ async function refresh(){
   if(typeof rematchWanted!=='undefined'&&rematchWanted&&!(S.jobs.match&&S.jobs.match.running)){rematchWanted=false;post('/api/run/match',{others:true})}
   const t=location.hash.slice(1);
   if(was.match&&was.match.running&&!S.jobs.match.running&&$('#player').style.display==='flex')$('#pmsg').textContent='Updated. Your corrections are in effect everywhere.';
-  const typing=[...document.querySelectorAll('#people input')].some(i=>i.value||i===document.activeElement);
-  if(/^(people|videos|search)/.test(t)){if($('#player').style.display==='flex'||(t.startsWith('people')&&typing))needRedraw=true;else show(t,true)}}
+  // never redraw a page under your mouse: offer the update instead (a floating button, so nothing moves)
+  if(/^(people|videos|search)/.test(t))offerUpdate(t)}
  $('#sub').textContent=`${S.videos} videos · ${S.host}`;
  // are your answers in yet?
  const mj=S.jobs.match,matching=mj&&mj.running,ap=$('#apply');
