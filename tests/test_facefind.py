@@ -1,0 +1,256 @@
+"""Regression tests: each one is a bug that really happened (or the rule that fixed it).
+
+Run from the repo:   python3 -m unittest discover -s tests -v
+Only the standard library, numpy and facefind's own needs; no test data, no network.
+Tests that need ffmpeg or the face models skip themselves when those aren't there.
+"""
+import csv
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("facefind", ROOT / "facefind.py")
+ff = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ff)
+
+
+def unit(rng, n, base, noise):
+    e = base + rng.normal(scale=noise, size=(n, 128))
+    return (e / np.linalg.norm(e, axis=1, keepdims=True)).astype(np.float32)
+
+
+class Library:
+    """A throwaway facefind setup: config, empty videos folder, out/."""
+
+    def __init__(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="facefind_test_"))
+        (self.dir / "vids").mkdir()
+        (self.dir / "refs" / "dad").mkdir(parents=True)
+        self.cfg_path = self.dir / "facefind.toml"
+        self.cfg_path.write_text('videos = "vids"\nout = "out"\nmodels = "models"\n\n'
+                                 '[people.dad]\nname = "Dad"\n', encoding="utf-8")
+        self.cfg = ff.Cfg(self.cfg_path)
+        self.cfg.out.mkdir(parents=True, exist_ok=True)
+
+    def close(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class TestRules(unittest.TestCase):
+    def test_added_time_tolerates_missing_and_odd_values(self):
+        # a corrections row with an empty 'added' took the whole page down (500 on /api/status)
+        self.assertEqual(ff.added_time(""), 0)
+        self.assertEqual(ff.added_time(None), 0)
+        self.assertEqual(ff.added_time("garbage"), 0)
+        self.assertGreater(ff.added_time("2026-12-01 13:49"), 0)
+        self.assertGreater(ff.added_time("2026-12-01"), 0)
+
+    def test_person_score_needs_several_close_refs(self):
+        # with many refs, a stranger close to ONE of them by chance must not score like a real match
+        S = np.array([[0.9, 0.1, 0.1, 0.1],     # close to one ref only
+                      [0.6, 0.6, 0.6, 0.1]], np.float32)
+        s = ff.person_score(S)
+        self.assertAlmostEqual(float(s[0]), (0.9 + 0.1 + 0.1) / 3, places=5)
+        self.assertGreater(s[1], s[0])
+        self.assertEqual(float(ff.person_score(np.array([[0.7]], np.float32))[0]), np.float32(0.7))  # one ref: itself
+
+    def test_drop_outliers_sets_aside_a_wrong_tag_but_keeps_baby_photos(self):
+        rng = np.random.default_rng(1)
+        adult, baby = rng.normal(size=128), rng.normal(size=128)
+        R = np.concatenate([unit(rng, 8, adult, .6), unit(rng, 3, baby, .5), unit(rng, 1, rng.normal(size=128), .01)])
+        lib = Library()
+        try:
+            cfg = types.SimpleNamespace(ref_agree=0.30, people={"dad": {"name": "Dad"}}, out=lib.cfg.out)
+            rows = {"dad": [{"file": f"v{i}.mp4", "seconds": str(i)} for i in range(6)]}   # the last 6 are ✓ answers
+            refs = {"dad": R.copy()}
+            ff.drop_outliers(cfg, refs, rows)
+            self.assertEqual(len(refs["dad"]), 11)                       # only the stranger went
+            unused = list(csv.DictReader(open(lib.cfg.out / "unused_refs.csv")))
+            self.assertEqual([(u["file"], u["seconds"]) for u in unused], [("v5.mp4", "5")])
+        finally:
+            lib.close()
+
+    def test_facelike_drops_small_unsure_and_odd_shaped_boxes(self):
+        cfg = types.SimpleNamespace(min_face=36, min_score=0.8)
+        d = {"box": np.array([[0, 0, 80, 90],    # fine
+                              [0, 0, 20, 24],    # too small
+                              [0, 0, 80, 90],    # not sure it's a face
+                              [0, 0, 200, 60]],  # long thin box: not face-shaped
+                             np.float32),
+             "score": np.array([0.95, 0.95, 0.6, 0.95], np.float32)}
+        self.assertEqual(ff.facelike(cfg, d).tolist(), [True, False, False, False])
+
+    def test_seek_args_land_on_the_exact_frame(self):
+        # a plain fast seek lands on a keyframe in .mts/.ts files: the wrong picture
+        before, after = ff.seek_args(100.0)
+        self.assertEqual(before, ["-ss", "97.00", "-i"])
+        self.assertEqual(after, ["-ss", "3.00"])
+        self.assertEqual(ff.seek_args(1.0)[0][1], "0.00")   # never before the start
+
+    def test_console_shows_a_repeated_error_once_a_minute(self):
+        msgs = []
+        real = sys.stderr
+        sys.stderr = types.SimpleNamespace(write=msgs.append, flush=lambda: None)
+        try:
+            for _ in range(5):
+                ff.console("test: same problem again")
+        finally:
+            sys.stderr = real
+        self.assertEqual(sum("same problem again" in m for m in msgs), 1)
+
+
+class TestCorrections(unittest.TestCase):
+    def test_answers_saved_at_the_same_moment_all_arrive_intact(self):
+        # parallel saves could interleave and leave a broken row (e.g. with no 'added' time)
+        lib = Library()
+        try:
+            ts = [threading.Thread(target=ff.add_correction, args=(lib.cfg, "a.mp4", i, "dad", "no"))
+                  for i in range(60)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+            rows = list(csv.DictReader(open(lib.cfg.out / "corrections.csv", encoding="utf-8")))
+            self.assertEqual(len(rows), 60)
+            self.assertTrue(all(r["verdict"] == "no" and r["added"] for r in rows))
+        finally:
+            lib.close()
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class TestWebPage(unittest.TestCase):
+    """Start the real `ui` on an empty library and talk to it like the page does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lib = Library()
+        # an answer with no 'added' time (the row that broke the page)
+        (cls.lib.cfg.out / "corrections.csv").write_text(
+            "file,seconds,time,person,verdict,added,box\nx.mp4,5.0,0:00:05,dad,no,,\n", encoding="utf-8")
+        (cls.lib.dir / "vids" / "x.mp4").write_bytes(b"not really a video")
+        cls.port = free_port()
+        cls.log = open(cls.lib.dir / "ui.log", "w")
+        cls.proc = subprocess.Popen([sys.executable, str(ROOT / "facefind.py"), "ui", "--port", str(cls.port)],
+                                    cwd=cls.lib.dir, stdout=cls.log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(10)
+        cls.log.close()
+        cls.lib.close()
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=30) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def post(self, path, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(), method="POST")
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+
+    def test_status_answers_even_with_a_bad_corrections_row(self):
+        code, body = self.get("/api/status")
+        self.assertEqual(code, 200, body)
+        self.assertIn("people", json.loads(body))
+
+    def test_an_error_says_what_went_wrong_not_404(self):
+        # a damaged results file used to come back as "404 not found", hiding the reason
+        seg = self.lib.cfg.out / "segments.csv"
+        seg.write_text("file,person,start,end,length_s,peak_score,frames,peak_at,box,frame_wh,rgroup\n"
+                       "x.mp4,Dad,garbled,0:00:04,4,0.6,2,1.0,1 1 50 50,640 480,0-0\n", encoding="utf-8")
+        try:
+            code, body = self.get("/api/review_groups")
+            self.assertEqual(code, 500)
+            self.assertIn("ValueError", body)
+            # a picture that can't be cut still says why (the page shows it under 'no picture')
+            code, body = self.get("/api/crop?file=x.mp4&t=1&box=1%201%2050%2050&wh=640%20480")
+            self.assertEqual(code, 404)
+            self.assertTrue(body.strip())
+        finally:
+            seg.unlink()
+
+    def test_errors_show_on_the_console(self):
+        self.get("/api/crop?file=x.mp4&t=alsobad&box=1&wh=1")
+        time.sleep(0.5)
+        self.assertIn("! ", (self.lib.dir / "ui.log").read_text())
+
+    def test_review_later_and_bring_back(self):
+        it = {"file": "x.mp4", "person": "Dad", "t": 5}
+        self.assertTrue(self.post("/api/review_later", {"items": [it], "on": True})["ok"])
+        rows = list(csv.DictReader(open(self.lib.cfg.out / "review_later.csv")))
+        self.assertEqual(len(rows), 1)
+        self.post("/api/review_later", {"items": [it], "on": False})
+        self.assertEqual(list(csv.DictReader(open(self.lib.cfg.out / "review_later.csv"))), [])
+
+    def test_about_is_saved_to_people_csv(self):
+        self.assertTrue(self.post("/api/about/dad", {"relation": "Rory's father", "notes": "two\nlines"})["ok"])
+        about = json.loads(self.get("/api/status")[1])["people"][0]["about"]
+        self.assertEqual(about["relation"], "Rory's father")
+        self.assertEqual(about["notes"], "two\nlines")
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and (ROOT / "models").is_dir()
+                     and any((ROOT / "models").glob("*.onnx")) and os.environ.get("FACEFIND_TEST_FACE"),
+                     "needs ffmpeg, the face models and FACEFIND_TEST_FACE=<a photo with one face>")
+class TestScanTimes(unittest.TestCase):
+    def test_boxes_sit_on_the_face_in_moving_video(self):
+        # scan times used to be half an interval early, so boxes landed beside moving faces
+        lib = Library()
+        try:
+            v = lib.dir / "vids" / "moving.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=960x540:d=12:r=30",
+                            "-i", os.environ["FACEFIND_TEST_FACE"], "-filter_complex",
+                            "[1]scale=160:-2[f];[0][f]overlay=x='t*60':y=150", "-pix_fmt", "yuv420p", str(v)], check=True)
+            lib.cfg.models = ROOT / "models"
+            ff.scan_init(lib.cfg.models, lib.cfg.det_score)
+            dest = lib.dir / "x.npz"
+            ff._scan_video(v, dest, lib.cfg)
+            d = np.load(dest)
+            self.assertGreater(len(d["t"]), 3)
+            import cv2
+            for t, b in zip(d["t"], d["box"]):
+                f = lib.dir / "f.jpg"
+                a1, a2 = ff.seek_args(float(t))
+                subprocess.run(["ffmpeg", "-v", "error", "-y", *a1, str(v), *a2, "-frames:v", "1",
+                                "-vf", ff.video_filter(lib.cfg, fps=False), str(f)], check=True)
+                faces = ff.detect(ff._det, cv2.imread(str(f)))
+                self.assertTrue(len(faces))
+                self.assertLess(abs(faces[0][0] - b[0]), 20, f"box off by {abs(faces[0][0] - b[0]):.0f}px at {t}s")
+        finally:
+            lib.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -400,3 +400,10 @@ like `1998/` or `2003-07-04`, else the file's modified time). It also writes
 | Quick cameos missed | `interval = 1` (needs a re-scan) |
 | Small, turned or blurry faces missed in old video | lower **Face detection sensitivity** in Settings (0.5–0.6), then **Re-scan** those videos in Library |
 | Whisper writes "Thank you." over silent clips | known Whisper quirk on silence; try `extra_args = ["--no-speech-thold", "0.6"]` |
+
+## Tests
+
+    python3 -m unittest discover -s tests -v
+
+Each test is a bug that really happened. One test (face boxes in moving video) also needs ffmpeg, the face
+models and a photo with one face: `FACEFIND_TEST_FACE=/path/to/face.jpg python3 -m unittest discover -s tests`.

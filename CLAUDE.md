@@ -166,6 +166,9 @@ as a way to find footage of Rory's late father.
   and video playback errors (with ffprobe info) to /api/clientlog. Keep new code paths logging that way.
 
 ## Conventions
+- Tests: `python3 -m unittest discover -s tests` (stdlib only). Every bug the user hits gets a regression test in
+  tests/test_facefind.py before it's called fixed. TestWebPage runs the real `ui` on a temp library; TestScanTimes
+  needs ffmpeg + models + FACEFIND_TEST_FACE=<photo with one face> (skips otherwise). Run them before every push.
 - Always commit and push to `main` (the user's standing instruction). No feature branches.
 - The outputs are spreadsheets (CSV). The user loves a spreadsheet.
 - Never commit personal data: refs, outputs, the real config. See .gitignore.
