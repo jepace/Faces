@@ -1313,3 +1313,13 @@ class TestSeekNotPulledBack(unittest.TestCase):
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         self.assertIn("done=true;v.oncanplay=v.onseeked=null", html)
         self.assertNotIn("v.oncanplay=jump;v.onseeked=jump};", html)
+
+
+class TestSortReverse(unittest.TestCase):
+    """Every sort menu has a ⇅ that flips it (user request): Videos, person check, Library, Review, Search (server)."""
+    def test_rev(self):
+        d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        html = open(os.path.join(d, "facefind_ui.html")).read()
+        for x in ("'vs')", "'pps')", "sortRows(objs,view,'lv')", "revBtn('ro','r.rev')", 'id="ssr"', "&rev=${pref('s.rev'"):
+            self.assertIn(x, html)
+        self.assertIn('qs.get("rev") == "1"', open(os.path.join(d, "facefind.py")).read())

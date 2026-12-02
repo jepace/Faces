@@ -146,6 +146,7 @@ as a way to find footage of Rory's late father.
 - Answers can be taken back where they were given: person 'Is this X?' cards show '✓ Confirmed · Undo · Change to ✗'
   (`pvUndo`/`pvChange`, PC[idx].sent), Review group cards an Undo (`rgUndo`, g.undo restores the buttons).
   `undoAnswers` → /api/uncorrect_many, which matches file + person + seconds within 0.06 s (times are rounded on save).
+- Every sort menu has ⇅ (`sortSel` adds it, `revBtn` for other selects; pref <key>.rev; `sortRows(rows,how,id)`; Search sends rev=1 to the server). TestSortReverse.
 - Header + tabs are one sticky #top (html scroll-padding-top keeps scrolled-to things clear of it). `pager()`:
   « First ‹ Prev 1 … p±2 … n Next › Last » + a page-number box; changing page scrolls to the top of that section.
 - UI status/library are cheap: the video list is cached (`video_names`, refreshed in a background thread every

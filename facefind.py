@@ -4485,6 +4485,8 @@ def cmd_ui(cfg, a):
                     proc = {r: v["mtime"] for r, v in FaceDB(cfg).meta["videos"].items()}
                     res = searcher.search(cfg, qs.get("q", ""), people, qs.get("mode", "together"),
                                           qs.get("sort", "name"), dates, proc)
+                    if qs.get("rev") == "1":   # ⇅ on the page
+                        res = list(reversed(res))
                     if qs.get("files") == "1":   # every video in the results (for 'add all to the family page')
                         return self.send({"files": list(dict.fromkeys(m["file"] for m in res))})
                     page, per = max(1, int(qs.get("page", 1))), 100

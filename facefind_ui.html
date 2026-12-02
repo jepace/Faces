@@ -78,7 +78,7 @@ a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
 <section id="search"><div class="card"><input id="sq" placeholder='what was said: birthday   cake or candles   "happy birthday"   -grandma' style="width:100%">
 <div class="bar2" style="margin-top:10px"><span class="mut">Who:</span><span id="spp" class="chips" style="flex:1"></span>
 <select id="sm"><option value="together">on screen together</option><option value="video">in the same video</option><option value="any">any of them</option></select>
-<select id="ss"><option value="name">In file order</option><option value="recent">Recently processed first</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+<select id="ss"><option value="name">In file order</option><option value="recent">Recently processed first</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><button class="go rev" id="ssr" title="reverse the order" style="padding:3px 9px;background:var(--mut)" onclick="setPref('s.rev',pref('s.rev','')?'':'1');this.style.background=pref('s.rev','')?'var(--acc)':'var(--mut)';loadSearch(1)">⇅</button>
 <span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
 <section id="library"></section>
@@ -152,15 +152,17 @@ const procT=f=>(cache.lib&&cache.lib[f]&&cache.lib[f].m)||0;
 const niceD=d=>/^\d{4}-\d\d-\d\d$/.test(d)?new Date(d+'T12:00').toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}):/^\d{4}-\d\d$/.test(d)?new Date(d+'-15T12:00').toLocaleDateString(undefined,{year:'numeric',month:'long'}):d;
 const realDate=r=>r.date_from==='file time'?'':(dateOf(r)||'');
 const SORTS=[['recent','Recently processed'],['unsure','Least sure first'],['newest','Newest first'],['oldest','Oldest first'],['time','Most screen time'],['name','Name A–Z']];
-const sortSel=(id,key,def,skip=[])=>`<select id="${id}" title="Sort order">${SORTS.filter(([k])=>!skip.includes(k)).map(([k,v])=>`<option value="${k}" ${pref(key,def)===k?'selected':''}>${v}</option>`).join('')}</select>`;
+const sortSel=(id,key,def,skip=[])=>`<select id="${id}" title="Sort order" data-rk="${key}.rev">${SORTS.filter(([k])=>!skip.includes(k)).map(([k,v])=>`<option value="${k}" ${pref(key,def)===k?'selected':''}>${v}</option>`).join('')}</select><button class="go rev ${pref(key+'.rev','')?'on':''}" title="reverse the order" style="padding:3px 9px;background:${pref(key+'.rev','')?'var(--acc)':'var(--mut)'}" onclick="const s=$o('#${id}'),k=s.dataset.rk,r=!pref(k,'');setPref(k,r?'1':'');this.style.background=r?'var(--acc)':'var(--mut)';s.dispatchEvent(new Event('change'))">⇅</button>`;
+const revBtn=(id,key)=>`<button class="go rev" title="reverse the order" style="padding:3px 9px;background:${pref(key,'')?'var(--acc)':'var(--mut)'}" onclick="const s=$o('#${id}'),k='${key}',r=!pref(k,'');setPref(k,r?'1':'');this.style.background=r?'var(--acc)':'var(--mut)';s.dispatchEvent(new Event('change'))">⇅</button>`;
+const revOf=id=>{const s=$('#'+id);return !!(s&&s.dataset.rk&&pref(s.dataset.rk,''))};
 const byName=(a,b)=>a.file.localeCompare(b.file,undefined,{numeric:true});
-function sortRows(rows,how){const D=realDate;
+function sortRows(rows,how,id){const D=realDate;
  const k={recent:(a,b)=>procT(b.file)-procT(a.file)||byName(a,b),
   newest:(a,b)=>(!D(a))-(!D(b))||D(b).localeCompare(D(a))||byName(a,b),     // undated at the end
   oldest:(a,b)=>(!D(a))-(!D(b))||D(a).localeCompare(D(b))||byName(a,b),
   time:(a,b)=>(+b.seconds_on_screen||0)-(+a.seconds_on_screen||0)||byName(a,b),
   unsure:(a,b)=>(+a.best_score||0)-(+b.best_score||0)||byName(a,b),name:byName}[how]||byName;
- return rows.slice().sort(k)}
+ const out=rows.slice().sort(k);return id&&revOf(id)?out.reverse():out}
 const WHEN=[['any','Processed any time'],['today','Processed today'],['week','Processed this week'],['month','Processed this month']];
 const whenSel=(id,key)=>`<select id="${id}">${WHEN.map(([k,v])=>`<option value="${k}" ${pref(key,'any')===k?'selected':''}>${v}</option>`).join('')}</select>`;
 const whenOk=(f,w)=>{if(w==='any')return true;const t=procT(f)*1000;if(!t)return false;const d=new Date();
@@ -346,7 +348,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
  $o('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$o('#ppq').value.toLowerCase(),per=24,
-   f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))),$o('#pps').value);
+   f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))),$o('#pps').value,'pps');
   $o('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
   $o('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
   $o('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>personCard(r,segsBy[r.file]||[],p)).join('');faceProgress('#ppg');
@@ -628,11 +630,11 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  $o('#review').innerHTML=`<div class="card"><p style="margin-top:0">Every appearance facefind found by itself (the face it means is boxed in yellow). Is it really them? <b>Y</b> = yes, <b>N</b> = no, <b>X</b> = not a face at all, <b>Space</b> = play that moment.
    Answers are saved as corrections, so it learns from each one.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}
-  <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>
+  <select id="ro"><option value="time">In video order</option><option value="unsure">Least sure first</option></select>${revBtn('ro','r.rev')}
   <label class="mut"><input type="checkbox" id="rh" ${pref('r.hide','1')==='1'?'checked':''}> hide checked</label><span id="rn" class="mut"></span></div></div><div class="grid" id="rg"></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
  $o('#ro').value=pref('r.order','time');
- const draw=()=>{const f=$o('#rv').value,list=per[f].slice().sort($o('#ro').value==='unsure'?(a,b)=>a.peak_score-b.peak_score:(a,b)=>secs(a.start)-secs(b.start));
+ const draw=()=>{const f=$o('#rv').value,list=per[f].slice().sort($o('#ro').value==='unsure'?(a,b)=>a.peak_score-b.peak_score:(a,b)=>secs(a.start)-secs(b.start));if(pref('r.rev',''))list.reverse();
   const shown=$('#rh').checked?list.filter(g=>!g.v):list,done=list.length-list.filter(g=>!g.v).length;
   $o('#rn').textContent=`${done} of ${list.length} checked`;
   RV={file:f,list:shown,i:0};
@@ -789,7 +791,7 @@ async function loadLibrary(){
   <div class="bar2"><input id="lq" placeholder="filter by name" value="${esc(LIB.q)}"><select id="ls">
   <option value="all">All videos</option><option value="todo">Not processed yet</option><option value="fail">Couldn't be read</option><option value="done">Processed</option><option value="notr">Not transcribed</option><option value="dup">Duplicates</option></select>
   ${S.roots.length>1?`<select id="lf"><option value="*">All folders</option>${S.roots.map(r=>`<option value="${esc(r.label)}">${esc(r.name)}</option>`).join('')}</select>`:''}
-  <select id="lv"><option value="tree">As folders</option><option value="recent">Recently processed first</option><option value="newest">Newest first (date filmed)</option><option value="oldest">Oldest first (date filmed)</option><option value="name">All, A–Z</option></select>
+  <select id="lv" data-rk="l.rev"><option value="tree">As folders</option><option value="recent">Recently processed first</option><option value="newest">Newest first (date filmed)</option><option value="oldest">Oldest first (date filmed)</option><option value="name">All, A–Z</option></select>${revBtn('lv','l.rev')}
   ${whenSel('lw','l.when')}
   <span id="lc" class="mut"></span></div></div>
   <div class="card" id="ltree"></div>
@@ -820,7 +822,7 @@ function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r]))
  const view=pref('l.view','tree');
  if(view==='tree')walk(tree,'',0);
  else{const D=LIB.dates,objs=files.map(f=>({file:f,date:(D[f]||{}).date||'',date_from:(D[f]||{}).source||''}));
-  const sorted=sortRows(objs,view).map(o=>o.file),per=200,pg=Math.min(LIB.page||1,Math.ceil(sorted.length/per)||1);LIB.page=pg;
+  const sorted=sortRows(objs,view,'lv').map(o=>o.file),per=200,pg=Math.min(LIB.page||1,Math.ceil(sorted.length/per)||1);LIB.page=pg;
   rows.push('<div id="lpt"></div>');for(const r of sorted.slice((pg-1)*per,pg*per))rows.push(libRow(r,0,true));rows.push('<div id="lpb"></div>');
   setTimeout(()=>{for(const el of [$('#lpt'),$('#lpb')])if(el)pager(el,sorted.length,per,pg,p=>{LIB.page=p;drawLib()})})}
  $o('#lc').textContent=`${files.length} videos`;
@@ -1109,7 +1111,7 @@ async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('su
   <span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
  $o('#vp').value=pref('v.who','');
  const draw=page=>{const p=$o('#vp').value,per=24;
-  const f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:p==='★'?r.fav:r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$o('#vf').value:'*')&&yearOk(r,$o('#vy').value)&&whenOk(r.file,$o('#vw').value)&&textOk(r,$o('#vq').value)),$o('#vs').value);
+  const f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:p==='★'?r.fav:r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$o('#vf').value:'*')&&yearOk(r,$o('#vy').value)&&whenOk(r.file,$o('#vw').value)&&textOk(r,$o('#vq').value)),$o('#vs').value,'vs');
   $o('#vn').textContent=`${f.length} of ${all.length} processed videos`;
   $o('#vg').innerHTML=f.slice((page-1)*per,page*per).map(vidCard).join('')||'<p class="mut">Nothing matches. Loosen a filter, or process some videos in Library.</p>';
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
@@ -1278,13 +1280,14 @@ async function loadSearch(page){page=page||1;const seq=++searchSeq;
  const q=$o('#sq').value.trim(),P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n),mode=$o('#sm').value;
  $('#sm').style.display=P.length>1?'':'none';
  $('#st').parentElement.hidden=false;$('#ss').style.display='';
- if(!q&&!P.length){$o('#sn').textContent='';$('#ss').style.display='none';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';
+ $o('#ssr').style.background=pref('s.rev','')?'var(--acc)':'var(--mut)';$('#ssr').style.display='';
+ if(!q&&!P.length){$o('#sn').textContent='';$('#ss').style.display='none';$('#ssr').style.display='none';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';
   const top=[...document.querySelectorAll('#spp span[data-n]')].slice(0,2).map(x=>x.dataset.n);
   $o('#st').innerHTML=`<tr><td class="mut" style="padding:10px 4px">Type what was said, click people, or both. For example:
    ${['birthday','christmas','"happy birthday"','I love you'].map(w=>`<a href="#search" class="vl" onclick="event.preventDefault();$o('#sq').value=this.textContent;loadSearch(1)">${esc(w)}</a>`).join(' · ')}
    ${top.length==2?` · <a href="#search" class="vl" onclick="event.preventDefault();for(const n of ${esc(JSON.stringify(top))})document.querySelector('#spp [data-n=&quot;'+CSS.escape(n)+'&quot;]').classList.add('on');loadSearch(1)">${esc(top.join(' + '))} together</a>`:''}</td></tr>`;return}
  $o('#sn').textContent='searching…';
- const r=await (await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(P.join('|'))}&mode=${mode}&sort=${$o('#ss').value}&page=${page}`)).json();
+ const r=await (await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(P.join('|'))}&mode=${mode}&sort=${$o('#ss').value}&rev=${pref('s.rev','')?1:0}&page=${page}`)).json();
  if(seq!==searchSeq)return;   // a newer search was typed meanwhile
  $o('#sn').textContent=!r.indexed?'— run Build index first':`${r.total} match${r.total==1?"":"es"}`+(r.videos>1?` in ${r.videos} videos`:'');
  const what=m=>m.kind==='speech'?'“'+esc(m.said)+'”':m.kind==='together'?`<b>${m.who.map(esc).join(' + ')}</b> together for ${m.secs}s`:
