@@ -461,7 +461,9 @@ Funnel). Then set **Settings → Address for share links** to `https://share.pac
 Inside facefind, every file it opens, lists, deletes or renames and every program it starts goes through a check:
 it may **read** only the videos and its own folder (plus what Python and OpenCV need), **write** only its results,
 refs, models, scratch folder and its config, and **start** only ffmpeg, ffprobe, nice and whisper.cpp. Anything else
-is refused and logged on the console ("facefind's wall blocked: …").
+is refused and logged on the console ("facefind's wall blocked: …"). Two more hard rules: only full paths
+(no relative paths, no `..`), and no symbolic links inside facefind's folders or the videos (the top folders
+themselves may be links). If some videos are symlinks, `doctor` lists them: point `videos` at the real folder.
 
 For a wall the operating system enforces (ffmpeg included, and even as root), run facefind in a FreeBSD jail where
 the videos are mounted read-only and nothing else of Tigger is visible: `contrib/jail/` (setup.sh, jail.conf,

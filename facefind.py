@@ -78,7 +78,7 @@ class Cfg:
             sys.exit(f"Can't find the config file '{path}'.\n"
                      f"Make one with:  python3 facefind.py init")
         base = path.resolve().parent
-        self.path = path
+        self.path = Path(os.path.abspath(path))   # always a full path (the wall refuses relative ones)
         try:
             c = tomllib.loads(path.read_text(encoding="utf-8"))
         except tomllib.TOMLDecodeError as e:
@@ -153,6 +153,9 @@ class Cfg:
         WRITE_FILES.update({cp, cp.with_name(cp.name + ".part"), cp.with_name("facefind.auth"),
                             cp.with_name("facefind.auth.part")})
         READABLE.extend(Path(x).resolve() for x in [cp.parent, *(root for _, root in self.roots)])
+        for x in [cp.parent, *(root for _, root in self.roots), self.out, self.models, self.tmp,
+                  *(p["refs"] for p in self.people.values())]:   # facefind's own areas: no symlinks inside them
+            USER_ROOTS.add((os.path.normpath(os.path.abspath(str(x))), os.path.realpath(str(x))))
         self.wall = bool(c.get("security", {}).get("wall", True))
 
 
@@ -408,15 +411,19 @@ def unreadable_videos(cfg, sample=200):
     import pwd
     vids = list_videos(cfg, everything=True)
     pick = vids[::max(1, len(vids) // sample)][:sample]
-    bad = []
+    bad, links = [], []
     for v in pick:
         try:
             with open(v, "rb") as fh:
                 fh.read(1)
-        except OSError:
-            bad.append(v)
+        except OSError as e:
+            (links if "symbolic link" in str(e) else bad).append(v)
     hint = ""
-    if bad:
+    if links:
+        hint = (f"{len(links)} are symbolic links (e.g. {links[0]}), which facefind refuses inside its folders. "
+                "Point `videos` / `more_videos` at the real folders instead. ")
+        bad = links + bad
+    elif bad:
         try:
             st = bad[0].stat()
             me = pwd.getpwuid(os.geteuid()).pw_name
@@ -453,6 +460,7 @@ def drop_root(config):
 WRITABLE = []        # folders facefind may write in (out/, refs, models, scratch); set by Cfg
 WRITE_FILES = set()  # single files it may write (the config, the password file)
 READABLE = []        # extra folders it may read (the videos, its own folder); set by Cfg
+USER_ROOTS = set()   # (as written, real) for every facefind area: links inside these are refused
 
 
 def _under(p, dirs):
@@ -493,11 +501,30 @@ def _wall_read_ok(p):
 
 
 def _wall_path(x):
+    """The real location of a path, after the two hard rules: full paths only (no relative paths, no '..'),
+    and no symbolic links inside facefind's own areas (videos, results, refs, models, config folder, scratch)."""
     if isinstance(x, int) or x is None:
         return None
-    if isinstance(x, bytes):
-        x = os.fsdecode(x)
-    return Path(os.path.realpath(os.path.abspath(os.fspath(x))))
+    raw = os.fsdecode(x) if isinstance(x, bytes) else os.fspath(x)
+    if not os.path.isabs(raw):
+        rt = getattr(_RMTREE, "root", None)
+        if rt is not None and raw and os.sep not in raw and raw not in (".", ".."):
+            return rt / raw   # a bare name inside a folder removal already approved (see shutil.rmtree below)
+        _wall_say(f"relative path {raw!r} (full paths only)")
+    rt = getattr(_RMTREE, "root", None)
+    if rt is not None and not (os.path.realpath(raw) == str(rt) or os.path.realpath(raw).startswith(str(rt) + os.sep)):
+        _RMTREE.root = None   # a full path elsewhere: that folder removal has finished
+    if ".." in Path(raw).parts:
+        _wall_say(f"'..' in {raw!r}")
+    lit, real = os.path.normpath(raw), os.path.realpath(raw)
+    for root_lit, root_real in USER_ROOTS:
+        for root in (root_lit, root_real):
+            if lit == root or lit.startswith(root.rstrip(os.sep) + os.sep):
+                expect = os.path.join(root_real, os.path.relpath(lit, root)) if lit != root else root_real
+                if os.path.normpath(expect) != real:
+                    _wall_say(f"symbolic link in {raw!r} (it leads to {real})")
+                return Path(real)
+    return Path(real)
 
 
 def _wall_say(what):
@@ -523,7 +550,7 @@ def _wall(event, args):
         if not writing and not _wall_read_ok(p):
             _wall_say(f"reading {p}")
     elif event in ("os.listdir", "os.scandir"):
-        p = _wall_path(args[0] if args else ".")
+        p = _wall_path(args[0] if args and args[0] is not None else os.getcwd())
         if p is not None and not _wall_read_ok(p):
             _wall_say(f"listing {p}")
     elif event in ("os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.utime", "os.truncate",
@@ -532,7 +559,7 @@ def _wall(event, args):
             p = _wall_path(args[0])
             if p is None or not _under(p, WRITABLE):
                 _wall_say(f"removing folder {p}")
-            _RMTREE.root = p
+            _RMTREE.root = p   # set after the check above (which clears it)
             return
         if event in ("os.remove", "os.rmdir") and len(args) > 1 and isinstance(args[1], int) and args[1] >= 0 \
                 and not os.path.isabs(os.fsdecode(args[0]) if not isinstance(args[0], int) else "/"):   # dir_fd-relative
@@ -5686,6 +5713,7 @@ def main():
         for k in tomllib.loads(Path(a.config).read_text(encoding="utf-8")).get("people", {}):
             config_remove_person(a.config, k)   # start with nobody; add people in the page
     drop_root(a.config)
+    a.config = os.path.abspath(a.config)
     cfg = Cfg(a.config)
     set_only(cfg, getattr(a, "only", None))
     cfg.out.mkdir(parents=True, exist_ok=True)

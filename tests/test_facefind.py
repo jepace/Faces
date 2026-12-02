@@ -394,6 +394,14 @@ def fd_trick():
     os.remove("x.mp4", dir_fd=fd)
 t("delete a video via a folder handle", fd_trick)
 t("scratch files", lambda: tempfile.TemporaryDirectory(dir=cfg.tmp).cleanup())
+# full paths only, and no symbolic links inside facefind's areas
+os.chdir(os.path.join(lib, "out"))
+t("relative path", lambda: open("r.csv", "w"))
+t("relative read", lambda: open("../vids/x.mp4", "rb"))
+t("'..' in a full path", lambda: open(os.path.join(lib, "out", "..", "out", "r2.csv"), "w"))
+t("symlinked video (to another video!)", lambda: open(os.path.join(lib, "vids", "link.mp4"), "rb").read())
+t("symlink out of results", lambda: open(os.path.join(lib, "out", "etclink", "passwd")).read())
+t("relative after a removal", lambda: (shutil.rmtree(os.path.join(lib, "out", "junk2"), ignore_errors=True), open("r3.csv", "w")))
 print(json.dumps(res))
 """
 
@@ -403,6 +411,9 @@ class TestWall(unittest.TestCase):
         lib = Library()
         try:
             (lib.dir / "vids" / "x.mp4").write_bytes(b"video")
+            (lib.dir / "out" / "junk2").mkdir(parents=True)
+            os.symlink(lib.dir / "vids" / "x.mp4", lib.dir / "vids" / "link.mp4")   # links, made before the wall
+            os.symlink("/etc", lib.dir / "out" / "etclink")
             probe = lib.dir / "probe.py"
             probe.write_text(WALL_PROBE)
             out = subprocess.run([sys.executable, str(probe), str(ROOT / "facefind.py"), str(lib.cfg_path)],

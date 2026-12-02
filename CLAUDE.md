@@ -132,6 +132,10 @@ as a way to find footage of Rory's late father.
   programs only ffmpeg/ffprobe/nice/whisper/python; os.system/exec/fork refused. shutil.rmtree checks its root once,
   then allows the dir_fd-relative unlinks inside it. Scratch is a private <tmp>/facefind-<uid> (never all of /tmp).
   ffmpeg subprocesses are outside it: the OS-level wall is the jail (contrib/jail: videos nullfs ro). TestWall.
+  Two hard rules in `_wall_path`: full paths only (relative or any '..' refused; config path made absolute in main),
+  and no symbolic links INSIDE facefind's areas (USER_ROOTS: videos roots, out, refs, models, config dir, scratch;
+  the roots themselves may be links). Only exception: bare names inside a shutil.rmtree the wall approved
+  (_RMTREE, cleared by the next full path outside it). doctor names symlinked videos.
 - Login (`gate()` on every GET/POST when facefind.auth exists next to the config: PBKDF2-SHA256 600k, 0600, with a
   session secret; `password` command or Settings → /api/password, which rotates the secret = everyone logged out).
   Cookie ff_session = expiry.HMAC, 30 days, HttpOnly, SameSite=Lax, Secure behind https (X-Forwarded-Proto).
