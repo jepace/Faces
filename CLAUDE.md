@@ -118,6 +118,12 @@ as a way to find footage of Rory's late father.
   How strict, guessed videos with ✓/✗). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
 - `people.csv` (`read_about`/`save_about`, /api/about/<key>): aka, relation, died, notes per person, edited in the
   person page's About card (saves on change); status sends it as `about`. Name/born stay in the config.
+- Runs as root on Tigger, so: `drop_root()` (first thing in main) becomes FACEFIND_USER or the config file's owner
+  (stays root, with a warning, only if that's root); rc.d exports FACEFIND_USER and binds the ui to 127.0.0.1.
+  The page can't set folders or programs (videos/out/models/tmp/more_videos, transcribe whisper/model): config file
+  only, shown disabled in Settings. /api/stop only for existing job names; --only=VALUE; uploads images only; bodies
+  ≤60 MB. `write_csv` refuses paths outside WRITABLE (out, config dir, refs, tmp). An unreadable/broken facefind.auth
+  locks the page (never fails open). TestSafety / TestDropsRoot cover these.
 - Login (`gate()` on every GET/POST when facefind.auth exists next to the config: PBKDF2-SHA256 600k, 0600, with a
   session secret; `password` command or Settings → /api/password, which rotates the secret = everyone logged out).
   Cookie ff_session = expiry.HMAC, 30 days, HttpOnly, SameSite=Lax, Secure behind https (X-Forwarded-Proto).

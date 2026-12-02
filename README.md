@@ -429,3 +429,12 @@ certificate. `contrib/nginx/faces.conf` has everything, with the steps at its to
 
 Logins last 30 days. Eight wrong passwords from one address lock it out for 15 minutes (shown on the console).
 Downloads stream straight through nginx and arrive as files to save, on phones too.
+
+## Running as root (don't)
+
+facefind gives up root by itself as soon as it starts: it becomes the user in `FACEFIND_USER` (the rc.d script
+sets it from `facefind_user`) or the owner of `facefind.toml`. Give it its own user so that anything wrong in it
+can only touch facefind's own files (steps at the top of `contrib/rc.d/facefind`): it needs to *read* the videos
+and *write* only its config, `facefind_out/`, `refs/` and `models/`. The page can't change folders or programs
+(those are set in `facefind.toml` only), can't reach files outside the videos and `facefind_out/`, and can only
+start facefind's own jobs.

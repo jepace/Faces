@@ -2,6 +2,14 @@
 #
 # facefind: keep the scan/match/transcribe job going, and the web page up, across reboots.
 #
+# Give facefind its own user first, so nothing in it can touch the rest of Tigger (it gives up root by
+# itself anyway, becoming the owner of facefind.toml, but only if that isn't root):
+#   pw useradd facefind -d /nonexistent -s /usr/sbin/nologin -c "facefind"
+#   chown -R facefind:facefind /usr/src/Faces/facefind.toml /usr/src/Faces/facefind.auth \
+#         /usr/src/Faces/facefind_out /usr/src/Faces/refs /usr/src/Faces/models
+#   # the videos only need to be READABLE by it (they usually are; nothing is ever written there)
+#   sysrc facefind_user=facefind
+#
 # Install:
 #   cp contrib/rc.d/facefind /usr/local/etc/rc.d/facefind
 #   chmod 555 /usr/local/etc/rc.d/facefind
@@ -10,12 +18,12 @@
 #   service facefind start
 #
 # Optional settings (sysrc name=value):
-#   facefind_user=root                         # who it runs as (needs to read videos, write out/)
+#   facefind_user=facefind                     # who it runs as (reads videos; writes only out/, refs/, config)
 #   facefind_python=/usr/local/bin/python3.12
 #   facefind_config=${facefind_dir}/facefind.toml
 #   facefind_watch=24                          # hours between checks for new videos
 #   facefind_ui_port=8765                      # set to "" for no web page
-#   facefind_ui_host=0.0.0.0                   # 127.0.0.1 = only from Tigger itself
+#   facefind_ui_host=127.0.0.1                 # behind nginx (contrib/nginx); 0.0.0.0 = the whole network
 #
 # Logs: /var/log/facefind.log and /var/log/facefind_ui.log (plus out/facefind.log).
 # If it crashes, daemon(8) restarts it a minute later. Finished videos are never redone.
@@ -37,11 +45,12 @@ load_rc_config $name
 : ${facefind_config:=${facefind_dir}/facefind.toml}
 : ${facefind_watch:=24}
 : ${facefind_ui_port:=8765}
-: ${facefind_ui_host:=0.0.0.0}
+: ${facefind_ui_host:=127.0.0.1}
 
 pidfile=/var/run/${name}.pid
 ui_pidfile=/var/run/${name}_ui.pid
 command=/usr/sbin/daemon
+export FACEFIND_USER=${facefind_user}   # facefind drops to this user even if daemon(8) leaves it root
 command_args="-r -R 60 -P ${pidfile} -o /var/log/facefind.log -u ${facefind_user} \
   ${facefind_python} -u ${facefind_dir}/facefind.py run ${facefind_config} --watch ${facefind_watch}"
 start_precmd=facefind_precmd

@@ -137,6 +137,8 @@ class Cfg:
             self.tr["model"] = str(P(self.tr["model"]))
         self.faces_dir = self.out / "faces"
         self.subs_dir = self.out / "transcripts"
+        WRITABLE.extend(Path(x).resolve() for x in [self.out, path.resolve().parent, self.tmp or tempfile.gettempdir(),
+                                                    *(p["refs"] for p in self.people.values())])
 
 
 STILL_EXTS = IMAGE_EXTS | {".heic", ".heif", ".dng", ".gif"}
@@ -385,7 +387,40 @@ def fmt_t(sec):
     return f"{sec // 3600:d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
 
 
+def drop_root(config):
+    """Never keep running as root. Started as root (e.g. by rc.d), become the user named by
+    FACEFIND_USER, or else the owner of the config file; Unix permissions then decide what it can touch
+    (the videos only need to be readable). Only if the config itself is root's does it stay root, loudly."""
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    import pwd
+    try:
+        who = os.environ.get("FACEFIND_USER")
+        u = pwd.getpwnam(who) if who else pwd.getpwuid(Path(config).stat().st_uid)
+    except (KeyError, OSError):
+        u = None
+    if not u or u.pw_uid == 0:
+        print("WARNING: facefind is running as root. Give it its own user (see contrib/rc.d/facefind):\n"
+              "         anything wrong in it could then only touch facefind's own files.", file=sys.stderr)
+        return
+    os.setgroups(os.getgrouplist(u.pw_name, u.pw_gid))
+    os.setgid(u.pw_gid)
+    os.setuid(u.pw_uid)
+    os.environ.update(HOME=u.pw_dir, USER=u.pw_name, LOGNAME=u.pw_name)
+
+
+WRITABLE = []   # folders facefind may write in (its out/, refs, config folder, scratch); set by Cfg
+
+
+def may_write(path):
+    p = Path(path).resolve()
+    if WRITABLE and not any(p == w or w in p.parents for w in WRITABLE):
+        raise PermissionError(f"facefind won't write outside its own folders: {p}")
+    return p
+
+
 def write_csv(path, header, rows):
+    may_write(path)
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(header)
@@ -3952,7 +3987,7 @@ def cmd_ui(cfg, a):
                     args.append("--captions")
                 for o in j.get("only") or []:
                     inside_video(cfg, o)                      # only paths inside the library
-                    args += ["--only", o]
+                    args.append(f"--only={o}")
                 if j.get("retry_errors") and name in ("scan", "transcribe", "run"):
                     args.append("--retry-errors")
                 if j.get("rescan") and name in ("scan", "process") and j.get("only"):
@@ -3966,18 +4001,24 @@ def cmd_ui(cfg, a):
                 start(name, args)
                 return self.send({"ok": True})
             if path.startswith("/api/reel/"):   # older page versions
+                if path[10:] not in cfg.people:
+                    raise ValueError("unknown person")
                 start("reel", ["reel", path[10:], str(cfg.path), "--captions"])
                 return self.send({"ok": True})
             if path.startswith("/api/stop/"):
+                if path[10:] not in job_names():   # a job this page knows, nothing else
+                    raise ValueError("unknown job")
                 stop(path[10:])
                 return self.send({"ok": True})
             if path == "/api/setting":
                 j = json.loads(self.body())
                 sec, key, val = j.get("section"), j["key"], j["value"]
-                allowed = {None: {"videos", "out", "models", "tmp", "more_videos"},
+                # folders and programs are NOT settable from the page: facefind runs them / reads them as
+                # whoever it runs as, so a page that can change them could read any file or run any command
+                allowed = {None: set(),
                            "scan": {"interval", "workers", "timeout_hours", "retries", "max_width", "det_score"},
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree", "min_score"},
-                           "transcribe": {"enabled", "whisper", "model", "language", "threads", "plex_sidecar"},
+                           "transcribe": {"enabled", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
                            "ui": {"play_cache_gb", "windows_path", "mac_path"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
@@ -4792,7 +4833,10 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
    (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
  h+=`<p class="mut">These are saved straight into ${esc(S.config)}. You can also edit that file by hand; the page picks up changes.</p>`;
  $('#settings').innerHTML=h;
- $('#settings').querySelectorAll('input[data-k],textarea[data-k]').forEach(i=>i.onchange=async()=>{let v=i.dataset.lines?i.value.split('\n').map(x=>x.trim()).filter(Boolean):i.type==='checkbox'?i.checked:i.value.trim();
+ for(const i of $('#settings').querySelectorAll('[data-k]'))if(['videos','more_videos','tmp','whisper','model'].includes(i.dataset.k)){
+  i.readOnly=true;i.disabled=true;i.title='Change this in facefind.toml on Tigger: for safety the page can\'t change folders or programs.';
+  i.insertAdjacentHTML('afterend','<div class="mut small">set in facefind.toml (the page can\'t change folders or programs)</div>')}
+ $('#settings').querySelectorAll('input[data-k]:not([disabled]),textarea[data-k]:not([disabled])').forEach(i=>i.onchange=async()=>{let v=i.dataset.lines?i.value.split('\n').map(x=>x.trim()).filter(Boolean):i.type==='checkbox'?i.checked:i.value.trim();
   if(i.type==='number'){if(v==='')return;v=+v;if(isNaN(v))return}
   const j=await post('/api/setting',{section:i.dataset.s||null,key:i.dataset.k,value:v});
   const m=i.parentElement.querySelector('.saved');m.textContent=j.ok?' saved ✓':'';
@@ -5157,10 +5201,15 @@ def auth_file(cfg):
 
 
 def read_auth(cfg):
-    try:
-        return json.loads(auth_file(cfg).read_text())
-    except (OSError, ValueError):
+    """None = no password set. A password file that exists but can't be read locks the page (never opens it)."""
+    f = auth_file(cfg)
+    if not f.exists():
         return None
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError) as e:
+        console(f"can't read {f} ({e}): the page stays locked. Fix its owner: chown <facefind user> {f}")
+        return {"locked": True}
 
 
 def set_password(cfg, pw):
@@ -5179,11 +5228,19 @@ def set_password(cfg, pw):
     with os.fdopen(fd, "w") as fh:
         json.dump(data, fh)
     os.replace(tmp, f)
+    try:   # set as root for a facefind that runs as someone else: give it to them
+        st = cfg.path.stat()
+        if os.geteuid() == 0 and st.st_uid != 0:
+            os.chown(f, st.st_uid, st.st_gid)
+    except (OSError, AttributeError):
+        pass
 
 
 def check_password(auth, pw):
     import hashlib
     import hmac
+    if auth.get("locked"):
+        return False
     h = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(auth["salt"]), int(auth["iter"]))
     return hmac.compare_digest(h.hex(), auth["hash"])
 
@@ -5198,6 +5255,8 @@ def make_session(auth, days=30):
 def session_ok(auth, token):
     import hashlib
     import hmac
+    if auth.get("locked"):
+        return False
     try:
         exp, sig = (token or "").split(".", 1)
         good = hmac.new(bytes.fromhex(auth["secret"]), exp.encode(), hashlib.sha256).hexdigest()
@@ -5331,6 +5390,7 @@ def main():
         shutil.copyfile(Path(__file__).with_name("facefind.example.toml"), a.config)
         for k in tomllib.loads(Path(a.config).read_text(encoding="utf-8")).get("people", {}):
             config_remove_person(a.config, k)   # start with nobody; add people in the page
+    drop_root(a.config)
     cfg = Cfg(a.config)
     set_only(cfg, getattr(a, "only", None))
     cfg.out.mkdir(parents=True, exist_ok=True)

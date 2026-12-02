@@ -282,6 +282,106 @@ class TestWebPage(unittest.TestCase):
         self.assertEqual(about["notes"], "two\nlines")
 
 
+class TestSafety(unittest.TestCase):
+    """facefind may run as root on Tigger: the page must not reach anything outside its own folders."""
+
+    @classmethod
+    def setUpClass(cls):
+        TestWebPage.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        TestWebPage.tearDownClass.__func__(cls)
+
+    get, post = TestWebPage.get, TestWebPage.post
+
+    def post_code(self, path, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(), method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def test_page_cannot_change_folders_or_programs(self):
+        # 'whisper' is a program facefind runs: settable from the page = any command, as root
+        for sec, key, val in [(None, "videos", "/"), (None, "out", "/etc"), (None, "tmp", "/"),
+                              (None, "more_videos", ["/root"]), ("transcribe", "whisper", "/bin/sh"),
+                              ("transcribe", "model", "/etc/shadow")]:
+            code, _ = self.post_code("/api/setting", {"section": sec, "key": key, "value": val})
+            self.assertNotEqual(code, 200, key)
+        c = ff.tomllib.loads(self.lib.cfg_path.read_text())
+        self.assertEqual((c["videos"], c["out"], c.get("transcribe", {}).get("whisper")), ("vids", "out", None))
+        code, _ = self.post_code("/api/setting", {"section": "match", "key": "threshold", "value": 0.4})
+        self.assertEqual(code, 200)                                  # ordinary settings still work
+
+    def test_a_setting_cannot_smuggle_in_other_lines(self):
+        code, _ = self.post_code("/api/setting", {"section": "ui", "key": "windows_path",
+                                                  "value": "x\"\n[transcribe]\nwhisper = \"/bin/sh"})
+        txt = self.lib.cfg_path.read_text()
+        self.assertEqual(ff.tomllib.loads(txt).get("transcribe", {}).get("whisper"), None)
+
+    def test_paths_cannot_escape(self):
+        (self.lib.dir / "secret.txt").write_text("root's secret")
+        for path in ("/video/../secret.txt", "/video/%2e%2e/secret.txt", "/out/../secret.txt",
+                     "/out/..%2fsecret.txt", "/video//etc/passwd", "/out//etc/passwd"):
+            code, body = self.get(path)
+            self.assertNotIn("root's secret", body, path)
+            self.assertNotIn("root:", body, path)
+        for bad in ("../../../tmp/x", "..%2f..%2fetc", "/etc/passwd"):   # stop: only real jobs
+            self.assertNotEqual(self.post_code("/api/stop/" + bad, {})[0], 200, bad)
+        code, _ = self.post_code("/api/run/scan", {"only": ["../../etc"]})
+        self.assertNotEqual(code, 200)
+        code, _ = self.post_code("/api/upload/dad?name=../../evil.sh", b"x".decode())
+        self.assertFalse((self.lib.dir / "evil.sh").exists())
+        self.assertNotEqual(self.post_code("/api/run/rm", {})[0], 200)   # only known jobs run
+
+    def test_spreadsheets_are_only_written_in_its_own_folders(self):
+        with self.assertRaises(PermissionError):
+            ff.write_csv("/etc/facefind_test.csv", ["a"], [])
+        self.assertFalse(Path("/etc/facefind_test.csv").exists())
+
+    def test_unreadable_password_file_locks_the_page(self):
+        lib = Library()
+        try:
+            ff.auth_file(lib.cfg).write_text("not json")        # broken / unreadable: never fall open
+            auth = ff.read_auth(lib.cfg)
+            self.assertTrue(auth and auth.get("locked"))
+            self.assertFalse(ff.check_password(auth, "anything"))
+            self.assertFalse(ff.session_ok(auth, "1.2"))
+        finally:
+            lib.close()
+
+
+@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0 and Path("/proc/self/status").exists(),
+                     "needs to be run as root (on Linux) to check that facefind gives root up")
+class TestDropsRoot(unittest.TestCase):
+    def test_started_as_root_it_runs_as_the_config_owner(self):
+        import pwd
+        nobody = pwd.getpwnam("nobody")
+        lib = Library()
+        try:
+            for f in [lib.dir, *lib.dir.rglob("*")]:
+                os.chown(f, nobody.pw_uid, nobody.pw_gid)
+            port = free_port()
+            p = subprocess.Popen([sys.executable, str(ROOT / "facefind.py"), "ui", "--port", str(port)],
+                                 cwd=lib.dir, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                for _ in range(50):
+                    try:
+                        urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=1)
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                uid = next(l for l in Path(f"/proc/{p.pid}/status").read_text().splitlines() if l.startswith("Uid:"))
+                self.assertEqual(set(uid.split()[1:]), {str(nobody.pw_uid)})   # real, effective, saved: all nobody
+            finally:
+                p.terminate()
+                p.wait(10)
+        finally:
+            lib.close()
+
+
 class TestLogin(unittest.TestCase):
     """With a password set, nothing is reachable without logging in."""
 
