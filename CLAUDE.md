@@ -132,6 +132,12 @@ as a way to find footage of Rory's late father.
   POSTs with an Origin/Referer from another host → 403. 8 wrong passwords per IP (X-Forwarded-For trusted only from
   127.0.0.1) in 15 min → 429. /login and /api/login are the only open paths. Unauthenticated: 302 /login, API 401.
   Every answer: nosniff, DENY framing, same-origin referrer, no-store (images: private 1 h). TestLogin covers it.
+- Share links: shares.csv (token, file, created, note, off, views, downloads, last_used); `share_link` (144-bit
+  token, one live link per video, reused), `share_lookup` (compare_digest; counts). /s/<token> (page) and /s/<token>/v
+  (Range; ?dl=1 = attachment) are the ONLY paths `gate()` opens without login (GET, exact regex). /api/share,
+  /api/unshare (off, kept listed), /api/shares need login. Video page 'Share with family'; Settings lists all links.
+  [ui] public_url = start of links. follow_moves rewrites shares.csv. nginx: share.pacehouse.com serves only that
+  regex (GET/HEAD, 30 r/min burst 60, Cookie stripped, everything else 404); faces.* stays tailnet-only.
 - Remote: contrib/nginx/faces.conf (tailnet-only allow 100.64.0.0/10, TLS 1.2+, HSTS, proxy_buffering off, 1 h
   timeouts, 200 MB uploads, certbot DNS-01 + cron renew with deploy hook in its header), tested with nginx 1.24.
   /video/<rel>?dl=1 sends Content-Disposition: attachment. `ui` warns when bound beyond localhost without a password.

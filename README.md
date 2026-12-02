@@ -444,3 +444,14 @@ a sample of videos and prints the exact command if it can't read them.
 
 The page can't change folders or programs (those are set in `facefind.toml` only), can't reach files outside the
 videos and `facefind_out/`, and can only start facefind's own jobs.
+
+## Share links for family
+
+On any video's page, **Share with family → Make a share link** gives a permanent link to just that video: whoever
+has it can watch it and download the original, with no password, and can't see anything else. Every link is
+listed in Settings with how often it was opened and downloaded; **Turn off** stops it at once. Links keep working
+if you move or rename the video.
+
+For family without Tailscale, give the links their own public name, `share.pacehouse.com`, which answers nothing
+but share links (setup at the top of `contrib/nginx/faces.conf`: forward port 443 on the router, or use Tailscale
+Funnel). Then set **Settings → Address for share links** to `https://share.pacehouse.com`.

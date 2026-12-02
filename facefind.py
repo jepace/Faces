@@ -131,6 +131,7 @@ class Cfg:
         self.plex = c.get("plex", {})
         self.ui = c.get("ui", {})
         self.play_cache_gb = float(self.ui.get("play_cache_gb", 20))
+        self.public_url = str(self.ui.get("public_url", "")).rstrip("/")   # what share links start with
         self.notify = c.get("notify", {})
         self.tr = c.get("transcribe", {})
         if self.tr.get("model"):
@@ -1158,7 +1159,7 @@ def follow_moves(cfg, moved):
             write_csv(path, head, [[row.get(k, "") for k in head] for row in rows])
     o = cfg.out
     for name in ("corrections.csv", "excluded.csv", "dates.csv", "review_later.csv", "unused_refs.csv",
-                 "catalog.csv", "scores.csv", "summary.csv", "segments.csv", "hits.csv", "index.csv"):
+                 "catalog.csv", "shares.csv", "scores.csv", "summary.csv", "segments.csv", "hits.csv", "index.csv"):
         fix_file_col(o / name)
     fix_file_col(o / "dup_choices.csv", cols=("a", "b"))
     fix_file_col(o / "others.csv", lists=("files",), examples=("examples",))
@@ -3446,7 +3447,7 @@ def cmd_ui(cfg, a):
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
             reelv={f.name: int(f.stat().st_mtime) for f in (cfg.out / "reels").glob("*.mp4")},
-            jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)))
+            jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)), public_url=cfg.public_url)
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x):
@@ -3476,6 +3477,8 @@ def cmd_ui(cfg, a):
             if not auth:
                 return True
             if path in ("/login", "/api/login"):
+                return True
+            if not post and re.fullmatch(r"/s/[A-Za-z0-9_-]{20,40}(/v)?", path):   # a share link: just that video
                 return True
             if post:   # a form on some other website can't make your browser change things here
                 origin = self.headers.get("Origin") or self.headers.get("Referer") or ""
@@ -3584,6 +3587,25 @@ def cmd_ui(cfg, a):
             try:
                 if path == "/login":
                     return self.send(LOGIN_HTML, "text/html; charset=utf-8")
+                m = re.fullmatch(r"/s/([A-Za-z0-9_-]{20,40})(/v)?", path)
+                if m:   # someone opened a share link
+                    import html
+                    sh = share_lookup(cfg, m.group(1), None if m.group(2) else "views")
+                    if not sh:
+                        return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
+                    src = inside_video(cfg, sh["file"])
+                    if m.group(2):
+                        if qs.get("dl") == "1":
+                            share_lookup(cfg, m.group(1), "downloads")
+                        return self.send_file(src, download=qs.get("dl") == "1")
+                    meta = read_catalog(cfg).get(sh["file"], {})
+                    d = read_dates_row(cfg, sh["file"])
+                    return self.send(SHARE_HTML.format(
+                        title=html.escape(meta.get("title") or Path(sh["file"]).stem), token=m.group(1),
+                        sub=html.escape(" · ".join(x for x in (d, meta.get("place", "")) if x)),
+                        mb=round(src.stat().st_size / 1e6)), "text/html; charset=utf-8")
+                if path == "/api/shares":   # every link you've given out
+                    return self.send(read_shares(cfg)[::-1])
                 if path == "/":
                     return self.send(UI_HTML, "text/html; charset=utf-8")
                 if path == "/api/status":
@@ -3879,6 +3901,20 @@ def cmd_ui(cfg, a):
                     if it["person"] in cfg.people and it["verdict"] in ("yes", "no", "noface"):
                         add_correction(cfg, it["file"], float(it["t"]), it["person"], it["verdict"], it.get("box", ""))
                 return self.send({"ok": True, "n": len(j["items"])})
+            if path == "/api/share":   # a permanent link to one video, for family
+                j = json.loads(self.body())
+                inside_video(cfg, j["file"])
+                tok = share_link(cfg, j["file"], str(j.get("note", ""))[:200])
+                return self.send({"ok": True, "token": tok, "path": f"/s/{tok}"})
+            if path == "/api/unshare":   # turn a link off (it stays listed, marked off)
+                j = json.loads(self.body())
+                with SHARE_LOCK:
+                    rows = read_shares(cfg)
+                    for x in rows:
+                        if x["token"] == j["token"]:
+                            x["off"] = "1"
+                    write_shares(cfg, rows)
+                return self.send({"ok": True})
             if path == "/api/video":   # save what you know about a video
                 j = json.loads(self.body())
                 src = inside_video(cfg, j["file"])
@@ -4049,7 +4085,7 @@ def cmd_ui(cfg, a):
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree", "min_score"},
                            "transcribe": {"enabled", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
-                           "ui": {"play_cache_gb", "windows_path", "mac_path"},
+                           "ui": {"play_cache_gb", "windows_path", "mac_path", "public_url"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
                                       "smtp_user", "smtp_password"}}
                 if key not in allowed.get(sec, ()):
@@ -4833,6 +4869,7 @@ const SET=[
  ['Your videos',[[null,'videos','Videos folder','text','Where the home videos are (read only; nothing is written there). E.g. /tank/media/home-videos or Z:/'],
    [null,'more_videos','Also look in these folders','lines','One folder per line, e.g. an iPhone dump. Only its videos are used (photos are skipped, and so are the short clips iPhones keep next to Live Photos). Shown in Library under the folder\'s name.'],
    [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.'],
+   ['ui','public_url','Address for share links','text','What family use to reach Tigger, e.g. https://faces.pacehouse.com. Share links start with it.'],
    ['ui','windows_path','Videos folder as Windows sees it','text','So a video\'s page can show its Windows path to copy, e.g. \\\\tigger\\Video or Z:\\'],
    ['ui','mac_path','Videos folder as the Mac sees it','text','e.g. /Volumes/Video (Finder: Go → Go to Folder… takes this)'],
    ['ui','play_cache_gb','Space for browser copies (GB)','number','Videos a browser can\'t play (DV, old camera clips) are converted once and kept in out/playable. 20 GB by default; the least recently watched go first.']]],
@@ -4857,6 +4894,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
   <button class="go" onclick="jobHere('models',{whisper:'base.en'})">…or base (142 MB, ~3× faster)</button>
   <button class="go" onclick="jobHere('doctor',{})">Run full check</button>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><pre id="jobout" hidden></pre></div>
+  <div class="card"><b>Share links you've given out</b> <span class="mut">(turn any off here)</span><div id="shares" style="margin-top:8px"></div></div>
   <div class="card"><b>Password</b> <span class="mut">${S.login?'The page asks for it. Changing it logs everyone out.':'<span class="warn">None set: anyone who can reach this page can use it.</span>'}</span>
    <div class="bar2" style="margin-top:8px">${S.login?'<input type="password" id="pwc" placeholder="current password" autocomplete="current-password">':''}
    <input type="password" id="pwn" placeholder="new password (8+ characters)" autocomplete="new-password"><button class="go" onclick="setPw()">${S.login?'Change':'Set password'}</button>
@@ -4868,6 +4906,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
    (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
  h+=`<p class="mut">These are saved straight into ${esc(S.config)}. You can also edit that file by hand; the page picks up changes.</p>`;
  $('#settings').innerHTML=h;
+ loadShares();
  for(const i of $('#settings').querySelectorAll('[data-k]'))if(['videos','more_videos','tmp','whisper','model'].includes(i.dataset.k)){
   i.readOnly=true;i.disabled=true;i.title='Change this in facefind.toml on Tigger: for safety the page can\'t change folders or programs.';
   i.insertAdjacentHTML('afterend','<div class="mut small">set in facefind.toml (the page can\'t change folders or programs)</div>')}
@@ -5054,6 +5093,21 @@ async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('su
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
  wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q',vf:'v.folder'},draw);draw(1)}
 // ---------------------------------------------------------------- one video: what you know about it
+// share links
+const shareURL=t=>(S.public_url||location.origin)+'/s/'+t;
+async function drawShare(file){const el=$('#vsl');if(!el)return;const all=await (await fetch('/api/shares')).json(),mine=all.filter(x=>x.file===file&&x.off!=='1');
+ el.innerHTML=mine.length?mine.map(x=>`<div class="bar2"><input readonly value="${esc(shareURL(x.token))}" style="flex:1;font-family:monospace;font-size:13px" onclick="this.select()">
+   <button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button>
+   <button class="go" style="background:var(--warn)" onclick="unshare('${x.token}').then(()=>drawShare('${esc(q1(file))}'))">Turn off</button></div>
+   <p class="mut small">Made ${esc(x.created)} · opened ${x.views||0}× · downloaded ${x.downloads||0}×${x.last_used?' · last '+esc(x.last_used):''}</p>`).join('')
+  :`<button class="go" onclick="post('/api/share',{file:'${esc(q1(file))}'}).then(()=>drawShare('${esc(q1(file))}'))">🔗 Make a share link</button>`+
+   (S.public_url?'':' <span class="mut small">Set “Address for share links” in Settings so links work outside home.</span>')}
+async function unshare(t){if(confirm('Turn this link off? Anyone who has it won\'t be able to open it any more.'))await post('/api/unshare',{token:t})}
+async function loadShares(){const el=$('#shares');if(!el)return;const all=await (await fetch('/api/shares')).json();
+ el.innerHTML=all.length?`<table class="jtab" style="width:100%">${all.map(x=>`<tr style="${x.off==='1'?'opacity:.5':''}"><td><a href="#videos/${encodeURIComponent(x.file)}">${esc(x.file)}</a></td>
+  <td class="mut small">made ${esc(x.created)}<br>opened ${x.views||0}× · downloaded ${x.downloads||0}×</td>
+  <td style="text-align:right">${x.off==='1'?'<span class="mut">off</span>':`<button class="go" style="padding:3px 10px" onclick="navigator.clipboard&&navigator.clipboard.writeText('${shareURL(x.token)}');this.textContent='Copied ✓'">Copy</button>
+   <button class="go" style="background:var(--warn);padding:3px 10px" onclick="unshare('${x.token}').then(loadShares)">Turn off</button>`}</td></tr>`).join('')}</table>`:'<p class="mut">No links yet. Make one on any video\'s page.</p>'}
 async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div class="card">Loading…</div>';
  const [v,sum,seg]=await Promise.all([(await fetch('/api/video?file='+encodeURIComponent(file))).json(),csv('summary'),csv('segments')]);
  const m=v.meta||{},f=esc(q1(file)),people=sum.filter(r=>r.file===file),segs=seg.filter(g=>g.file===file);
@@ -5083,9 +5137,13 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
    <input readonly value="${esc(p)}" style="flex:1;font-family:monospace;font-size:13px" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>`).join('')}
   ${Object.keys(v.paths).length<2?'<p class="mut small">To also see the Windows or Mac path here, set how they see the share in Settings → Your videos.</p>':''}
   <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}?dl=1" download="${esc(file.split('/').pop())}">⬇ Download original (${(v.size/1e6).toFixed(0)} MB)</a></p></div>
+ <div class="card" id="vshare"><b>Share with family</b>
+  <p class="mut" style="margin:4px 0 8px">A permanent link to just this video: whoever has it can watch and download it (no password), nothing else. You can turn it off any time.</p>
+  <div id="vsl"></div></div>
  <div class="card"><b>What was said</b>${v.transcript.length?`<input id="vtq" placeholder="find in the transcript" style="margin-left:10px">
    <div id="vtr" style="max-height:420px;overflow:auto;margin-top:8px">${v.transcript.map(x=>`<div class="click lrow" data-s="${esc(x.said.toLowerCase())}" onclick="play('${f}',${Math.max(0,x.t-1)},'${f} @ ${hms(x.t)}')"><span class="mut">${hms(x.t)}</span> ${esc(x.said)}</div>`).join('')}</div>`:
    '<p class="mut">No transcript yet.</p>'}</div>`;
+ drawShare(file);
  const save=async(o)=>{const r=await post('/api/video',{file,...o});$('#vsaved').textContent=r.ok?'saved ✓':'';cache.catalog=undefined;setTimeout(()=>{const e=$('#vsaved');if(e)e.textContent=''},2500)};
  $('#vtitle').onchange=e=>save({title:e.target.value});$('#vplace').onchange=e=>save({place:e.target.value});
  $('#vtags').onchange=e=>save({tags:e.target.value});$('#vnotes').onchange=e=>save({notes:e.target.value});
@@ -5226,6 +5284,71 @@ def make_report(cfg, path=None):
     path = path or cfg.out / f"problem-report-{time.strftime('%Y%m%d-%H%M%S')}.txt"
     Path(path).write_text(rep, encoding="utf-8")
     return path
+
+
+# ======================================================================= share links
+
+SHARE_COLS = ["token", "file", "created", "note", "off", "views", "downloads", "last_used"]
+SHARE_LOCK = __import__("threading").Lock()
+
+
+def read_dates_row(cfg, file):
+    f = cfg.out / "dates.csv"
+    if f.exists():
+        for x in csv.DictReader(open(f, encoding="utf-8")):
+            if x["file"] == file and x.get("source") != "file time":
+                return x["date"]
+    return ""
+
+
+def read_shares(cfg):
+    f = cfg.out / "shares.csv"
+    return list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
+
+
+def write_shares(cfg, rows):
+    write_csv(cfg.out / "shares.csv", SHARE_COLS, [[r.get(k, "") for k in SHARE_COLS] for r in rows])
+
+
+def share_link(cfg, file, note=""):
+    """A permanent, unguessable link to one video (the same one again if it's already shared)."""
+    import secrets
+    with SHARE_LOCK:
+        rows = read_shares(cfg)
+        for r in rows:
+            if r["file"] == file and r.get("off") != "1":
+                return r["token"]
+        tok = secrets.token_urlsafe(18)   # 144 random bits: can't be guessed
+        rows.append(dict(token=tok, file=file, created=time.strftime("%Y-%m-%d %H:%M"), note=note,
+                         off="", views=0, downloads=0, last_used=""))
+        write_shares(cfg, rows)
+        return tok
+
+
+def share_lookup(cfg, token, count=None):
+    """The video behind a live link (None if unknown or turned off); count = 'views' / 'downloads'."""
+    import hmac
+    with SHARE_LOCK:
+        rows = read_shares(cfg)
+        hit = next((r for r in rows if hmac.compare_digest(r["token"], token or "")), None)
+        if not hit or hit.get("off") == "1":
+            return None
+        if count:
+            hit[count] = str(int(hit.get(count) or 0) + 1)
+            hit["last_used"] = time.strftime("%Y-%m-%d %H:%M")
+            write_shares(cfg, rows)
+        return hit
+
+
+SHARE_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>{title}</title><style>body{{font:16px system-ui,sans-serif;background:#f6f5f1;color:#222;
+margin:0;padding:16px}}@media(prefers-color-scheme:dark){{body{{background:#1c1c1c;color:#eee}}}}main{{max-width:960px;margin:auto}}
+video{{width:100%;border-radius:10px;background:#000}}a.b{{display:inline-block;background:#2e6e5e;color:#fff;padding:12px 18px;
+border-radius:10px;text-decoration:none;margin-top:12px}}.m{{opacity:.7}}</style></head><body><main>
+<h2 style="margin:4px 0 2px">{title}</h2><div class="m">{sub}</div>
+<video controls preload="metadata" playsinline src="/s/{token}/v" onerror="document.getElementById('n').hidden=false"></video>
+<p id="n" class="m" hidden>This browser can't play it here; download it and open it with your video player.</p>
+<a class="b" href="/s/{token}/v?dl=1">⬇ Download ({mb} MB)</a></main></body></html>"""
 
 
 # ======================================================================= login

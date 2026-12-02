@@ -147,6 +147,7 @@ class TestMovedFiles(unittest.TestCase):
             ff.add_correction(cfg, a, 12, "dad", "yes")
             ff.write_csv(o / "dates.csv", ["file", "date", "source"], [[a, "2005-06-01", "you"]])
             ff.write_csv(o / "excluded.csv", ["file"], [["other.mp4"]])
+            tok = ff.share_link(cfg, a)
             ff.write_csv(o / "others.csv", ff.OTHERS_COLS, [["7", 1, 3, "x.jpg", f"{a}@12.0;other.mp4@3.0", f"{a};other.mp4"]])
             (lib.dir / "vids" / "Birthdays").mkdir()
             os.replace(lib.dir / "vids" / a, lib.dir / "vids" / b)         # the user moves it
@@ -159,6 +160,7 @@ class TestMovedFiles(unittest.TestCase):
             self.assertEqual(oth["files"], f"{b};other.mp4")
             self.assertEqual(oth["examples"], f"{b}@12.0;other.mp4@3.0")
             self.assertEqual(next(csv.DictReader(open(o / "moved.csv")))["to"], b)
+            self.assertEqual(ff.share_lookup(cfg, tok)["file"], b)            # family's link keeps working
             # a video that's just offline (its drive isn't there) is NOT treated as moved
             fp = {r["file"]: r for r in csv.DictReader(open(o / "fingerprints.csv"))}
             self.assertIn(b, fp)
@@ -514,6 +516,48 @@ class TestLogin(unittest.TestCase):
         self.assertEqual(f.stat().st_mode & 0o077, 0)   # only the owner can read it
         _, cookie = self.login(ip="100.64.0.12")
         self.assertNotIn(b"correct horse", self.req("/api/config", cookie=cookie)[2])
+
+    def test_share_link_opens_one_video_without_logging_in(self):
+        (self.lib.dir / "vids" / "other.mp4").write_bytes(b"a different video")
+        tok = ff.share_link(self.lib.cfg, "x.mp4")
+        self.assertEqual(ff.share_link(self.lib.cfg, "x.mp4"), tok)       # one link per video, reused
+        self.assertGreaterEqual(len(tok), 24)
+        code, _, body = self.req(f"/s/{tok}")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Download", body)
+        self.assertNotIn(b"vids/", body)                                   # no paths given away
+        code, h, body = self.req(f"/s/{tok}/v?dl=1")
+        self.assertEqual((code, body), (200, b"secret family video"))
+        self.assertIn("attachment", h["Content-Disposition"])
+        code, _, body = self.req(f"/s/{tok}/v", headers={"Range": "bytes=7-12"})
+        self.assertEqual((code, body), (206, b"family"))                   # seeking works for playing
+        row = next(r for r in ff.read_shares(self.lib.cfg) if r["token"] == tok)
+        self.assertEqual((row["views"], row["downloads"]), ("1", "1"))
+        # ...and nothing else: no other video, no page, no API, no tricks
+        for path in (f"/s/{tok}/../../video/other.mp4", f"/s/{tok}/v/../../api/status", f"/s/{tok}x", f"/s/{tok[:-1]}",
+                     "/s/" + "A" * 24, "/s/" + "A" * 24 + "/v", f"/s/{tok}/other.mp4", "/video/other.mp4", "/api/shares",
+                     f"/s/{tok}/v?file=other.mp4"):
+            code, _, body = self.req(path)
+            self.assertNotIn(b"a different video", body, path)
+            if "v?file" not in path:
+                self.assertNotEqual(code, 200, path)
+        code, _, _ = self.req(f"/s/{tok}", {"x": 1})                      # links are read-only
+        self.assertIn(code, (401, 403, 404))
+
+    def test_turned_off_link_stops_working(self):
+        tok = ff.share_link(self.lib.cfg, "x.mp4", note="for grandma")
+        _, cookie = self.login(ip="100.64.0.20")
+        self.assertEqual(self.req("/api/unshare", {"token": tok}, cookie=cookie,
+                                  headers={"Origin": f"http://127.0.0.1:{self.port}"})[0], 200)
+        for path in (f"/s/{tok}", f"/s/{tok}/v", f"/s/{tok}/v?dl=1"):
+            code, _, body = self.req(path)
+            self.assertEqual(code, 404, path)
+            self.assertNotIn(b"secret family video", body)
+        self.assertNotEqual(ff.share_link(self.lib.cfg, "x.mp4"), tok)    # sharing again makes a new link
+
+    def test_only_logged_in_can_make_links(self):
+        code, _, _ = self.req("/api/share", {"file": "x.mp4"})
+        self.assertEqual(code, 401)
 
     def test_cookie_is_secure_behind_https(self):
         code, h, _ = self.req("/api/login", {"password": "correct horse battery"},
