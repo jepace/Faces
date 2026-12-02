@@ -1286,3 +1286,22 @@ class TestPictureHasNoBox(unittest.TestCase):
         src = open(ff.__file__).read()
         self.assertIn('q["box"], clean=True)', src)
         self.assertIn("mark=not clean", src)
+
+
+class TestReelWaitsForAnswers(unittest.TestCase):
+    """Tag a bunch, then 'Make it': the reel waits for those answers to be applied first (user request)."""
+    def test_waits(self):
+        import facefind as ff, threading
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "ui_logs").mkdir()
+            (out / "segments.csv").write_text("x")
+            pidf = out / "ui_logs" / "match.pid"
+            pidf.write_text(str(os.getpid()))          # 'match' is running
+            cfg = types.SimpleNamespace(out=out)
+            said = []
+            threading.Timer(1.0, pidf.unlink).start()  # ... and finishes a second later
+            t0 = time.time()
+            ff.wait_for_match(cfg, say=said.append)
+            self.assertGreaterEqual(time.time() - t0, 0.9)
+            self.assertTrue(said and "Waiting" in said[0])

@@ -49,6 +49,7 @@ as a way to find footage of Rory's late father.
   2.5 s before each new source video (`nice_date`, catalog title · place). No captions burned into clips (the
   cards say when), no relation line on the intro or /p/ header ('a person, not a role'); salt 'intro4'. reel_s counts the cards. clips_sig salt
   'intro2' rebuilds old reels once. The person page (/p/) also shows no born–died. TestReelIntro, TestReelCards.
+- `cmd_reel` first `wait_for_match` (match.pid alive, or answers newer than segments.csv for ≤20 s); `reels` passes nowait. TestReelWaitsForAnswers.
 - Reels never guess by default: `reel_clips`/`search_clips` keep only appearances with a ✓ for that person inside them
   (`confirmed`, `is_confirmed`; search: every named person confirmed within ±30 s of the moment). 'use guesses too' per
   reel: reels/<key>.opts.json or the search spec's `guesses` (/api/reel_guesses). `reels` takes down a reel with

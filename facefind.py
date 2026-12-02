@@ -3403,8 +3403,40 @@ def make_card(cfg, date, file, dest):
     return make_slide(cfg, lines, dest, secs=2.5)
 
 
+def wait_for_match(cfg, say=print):
+    """A reel made while your latest answers are still being applied would use the old ones: wait for that.
+    (The page starts that update a few seconds after your last answer, so give it a moment to begin.)"""
+    pidf = cfg.out / "ui_logs" / "match.pid"
+    segs = cfg.out / "segments.csv"
+
+    def running():
+        try:
+            os.kill(int(pidf.read_text()), 0)
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def pending():
+        try:
+            st = segs.stat().st_mtime
+            return any(f.exists() and f.stat().st_mtime > st for f in
+                       (cfg.out / "corrections.csv", cfg.out / "review_later.csv"))
+        except OSError:
+            return False
+    t0, told = time.time(), False
+    while running() or (pending() and time.time() - t0 < 20):
+        if not told and running():
+            say("Waiting for your latest answers to be applied first, so the reel uses them…")
+            told = True
+        time.sleep(3)
+    if told:
+        say("Done; making the reel now.")
+
+
 def cmd_reel(cfg, a):
     """Cut every appearance of one person (or every moment a search finds) into one date-ordered video."""
+    if not getattr(a, "nowait", False):   # `reels` runs right after a match: no need
+        wait_for_match(cfg)
     spec = reel_spec(cfg, a.person) if a.person.startswith("search-") else None
     if spec is not None:
         return reel_from_spec(cfg, a, a.person, spec)
@@ -3543,7 +3575,7 @@ def cmd_reels(cfg, a):
                       "(it comes back when you confirm some, or tick 'use guesses too').")
             continue
         print(f"\n{p['name']}'s reel is out of date: rebuilding")
-        ra = argparse.Namespace(person=key, pad=2, min_length=2, max_clip=60, captions=False, dry_run=False)
+        ra = argparse.Namespace(person=key, pad=2, min_length=2, max_clip=60, captions=False, dry_run=False, nowait=True)
         try:
             cmd_reel(cfg, ra)
         except SystemExit as e:
