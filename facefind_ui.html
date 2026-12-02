@@ -66,6 +66,7 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 .photos img,.noimg{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;background:var(--line)}.noimg{display:flex;align-items:center;justify-content:center;color:var(--mut)}
 .photos .bad img{outline:3px solid var(--warn);opacity:.6}.photos span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .photos button{font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:2px 6px;cursor:pointer}
+a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
 </style></head><body>
 <div id="top"><header><h1>facefind <small id="sub"></small> <small id="apply"></small></h1></header>
 <nav id="tabs"></nav></div>
@@ -127,7 +128,7 @@ const post=async(url,body)=>{const r=await fetch(url,{method:'POST',body:body in
  const j=await r.json().catch(()=>({ok:false,msg:'no answer'}));if(!j.ok&&j.msg)alert(j.msg);return j};
 function vcard(r,segs){const th=thumbOf(r),d=dateOf(r);
  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(q1(r.person))} @ ${r.best_at}')">`:''}
- <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen${d?' · '+d:''}<br><span class="mut">${esc(r.file)}</span>
+ <b>${PLK(r.person)}</b> · ${r.seconds_on_screen}s on screen${d?' · '+d:''}<br><span class="mut">${VL(r.file)}</span>
  ${segs?`<div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=12?'hidden':''} onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>12?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-12} more</span>`:''}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
 // people always listed by name (not the order they were added), wherever names appear
 const byPerson=(a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true});
@@ -363,7 +364,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
   const n=mys.filter(r=>+r.best_score>=v).length,nn=mys.filter(r=>+r.best_score>=now).length;
   const ch=mys.filter(r=>v<now?(+r.best_score>=v&&+r.best_score<now):(+r.best_score>=now&&+r.best_score<v)).sort((a,b)=>b.best_score-a.best_score);
   $o('#thx').innerHTML=`<p><b>${n} videos</b> at ${v.toFixed(2)} <span class="mut">(${nn} now)</span>${ch.length?(v<now?' — these would be <b>added</b>; are they really '+esc(p.name)+'?':' — these would be <b>dropped</b>:'):''}</p>
-   <table>${ch.slice(0,15).map(r=>`<tr class="click" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(q1(p.name))}? @ ${r.best_at}','${p.key}')"><td>▶ ${esc(r.file)}</td><td>${r.best_at}</td><td class="mut">score ${r.best_score}</td></tr>`).join('')}</table>
+   <table>${ch.slice(0,15).map(r=>`<tr class="click" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(q1(p.name))}? @ ${r.best_at}','${p.key}')"><td>▶ ${VL(r.file)}</td><td>${r.best_at}</td><td class="mut">score ${r.best_score}</td></tr>`).join('')}</table>
    ${ch.length>15?`<p class="mut">…and ${ch.length-15} more</p>`:''}${mys.length?'':'<p class="mut">Run Match faces once to see this.</p>'}`};
  $o('#th').oninput=th;th();
  $o('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$o('#th').value}`)).ok){run('match');$o('#ths').disabled=true;$o('#ths').textContent='Saved. Re-matching… (see Home)'}};
@@ -470,7 +471,7 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
   ${best&&best.box?`<div style="display:flex;gap:8px">${faceImg({file:r.file,start:best.start,peak_at:best.peak_at,box:best.box,frame_wh:best.frame_wh},p.name).replace('class="fimg"','class="fimg" style="width:96px;height:96px;object-fit:cover;border-radius:8px"')}
    <div style="min-width:0"><b>${esc(p.name)}?</b> <span class="${sc<.42?'warn':'mut'}">${sure} (${sc.toFixed(2)})</span><br><span class="mut">${r.seconds_on_screen}s on screen${d?' · '+d:''}</span></div></div>`:
    `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(q1(p.name))} @ ${r.best_at}')">`}
-  <div style="margin:6px 0" title="${esc(r.file)}"><b>${esc(nm)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
+  <div style="margin:6px 0" title="${esc(r.file)}"><b>${VL(r.file,nm)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
   <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(p.name))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
   <div class="bar2 pcb" style="margin-top:8px;min-height:40px"><button class="go" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
    <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
@@ -561,14 +562,14 @@ async function wireReels(){const seg=await csv('segments').catch(()=>[]);
   <button title="not ${esc(p.name)}" onclick="reelNot(this,'${key}',[${i}])">✕</button></span>`;
  const byFile={};clips.forEach((c,i)=>(byFile[c.file]??=[]).push(i));
  card.querySelector('.rclips').outerHTML=`<div class="rclips">${Object.entries(byFile).map(([f,is])=>`<div class="rfile" style="margin:10px 0;border-top:1px solid #8883;padding-top:8px">
-   <div class="bar2"><b>${esc(clips[is[0]].date)}</b> <span>${esc(f)}</span> <span class="mut">· ${is.length} clip${is.length>1?'s':''}</span>
+   <div class="bar2"><b>${esc(clips[is[0]].date)}</b> <span>${VL(f)}</span> <span class="mut">· ${is.length} clip${is.length>1?'s':''}</span>
    <button class="go" style="padding:3px 10px" onclick="play('${esc(q1(f))}',${clips[is[0]].from},'${esc(q1(f))}')">▶ Source video</button>
    <a href="#videos/${encodeURIComponent(f)}" class="small" style="width:auto">details</a>
    <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',${JSON.stringify(is)},true)">✗ ${esc(p.name)} isn't in this video</button></div>
    <div class="faces">${is.map(i=>face(clips[i],i)).join('')}</div></div>`).join('')}</div>`;
  const v=card.querySelector('video'),now=card.querySelector('.rnow');let cur=-1;
  v.ontimeupdate=()=>{const t=v.currentTime,i=clips.findIndex(c=>t>=c.at&&t<c.at+c.len);if(i===cur)return;cur=i;const c=clips[i];
-  now.innerHTML=i<0?'':`${c.face?`<img src="${c.face}" style="height:56px;border-radius:6px">`:''}<b>Clip ${i+1} of ${clips.length}</b> <span class="mut">${esc(c.date)} · ${esc(c.file)} @ ${hms(c.from)}</span>
+  now.innerHTML=i<0?'':`${c.face?`<img src="${c.face}" style="height:56px;border-radius:6px">`:''}<b>Clip ${i+1} of ${clips.length}</b> <span class="mut">${esc(c.date)} · ${VL(c.file)} @ ${hms(c.from)}</span>
    <button class="go" style="padding:3px 10px" onclick="play('${esc(q1(c.file))}',${c.from},'${esc(q1(c.file))}')">▶ Source video</button>
    <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',[${i}])">✗ Not ${esc(p.name)}</button>
    <button class="go" style="background:var(--warn);padding:3px 10px" onclick="reelNot(this,'${key}',${JSON.stringify(byFile[c.file])},true)">✗ Not in this whole video</button>`}}}
@@ -635,7 +636,7 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
   const pg=Math.min(RV.p1||1,Math.max(1,Math.ceil(shown.length/40)));RV.p1=pg;
   $o('#rg').innerHTML=shown.map((g,i)=>{if(i<(pg-1)*40||i>=pg*40)return '';const t=g.peak_at||secs(g.start),img=g.box?`/api/crop?file=${encodeURIComponent(g.file)}&t=${t}&box=${encodeURIComponent(g.box)}&wh=${encodeURIComponent(g.frame_wh)}`:'';
    return `<div class="card rc ${g.v?'rv-'+g.v:''}" data-i="${i}" tabindex="0">${img?`<img class="thumb fimg" alt="loading…" src="${img}" style="aspect-ratio:1;object-fit:contain" onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="rvPlay(${i})">`:`<div class="thumb noimg" style="aspect-ratio:1" onclick="rvPlay(${i})">▶ play</div>`}
-    <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
+    <div style="margin:6px 0"><b style="font-size:17px">${PLK(g.person)}?</b> <span class="mut">${g.start} · ${g.length_s}s · ${(+g.peak_score>=.5?'sure':+g.peak_score>=.42?'fairly sure':'not sure')}</span></div>
     <div class="bar2 rbtn">${g.v?rvDone(i,g):rvBtns(i)}</div></div>`}).join('')||
    '<p class="mut">Everything in this video has been checked. ✓ Pick another video above.</p>';
   if(!$('#rpg1')){$('#rg').insertAdjacentHTML('beforebegin','<div id="rpg1"></div><div id="rprog" class="mut"></div>')}
@@ -669,7 +670,7 @@ async function loadReviewGroups(vids,cur,todo){
  RV.groups=gs;
  const per=20,drawPage=page=>{RV.page=page;const slice=gs.slice((page-1)*per,page*per);
   $o('#rgg').innerHTML=slice.map((g,k)=>{const i=(page-1)*per+k;return `<div class="card" id="rgc${i}"><div class="faces">${g.items.slice(0,6).map(x=>faceImg(x,g.person)).join('')}${g.items.length>6?`<span class="mut" style="align-self:center">+${g.items.length-6}</span>`:''}</div>
-   <div style="margin:6px 0"><b style="font-size:17px">${esc(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
+   <div style="margin:6px 0"><b style="font-size:17px">${PLK(g.person)}?</b> <span class="mut">${g.items.length} face${g.items.length>1?'s':''}${g.videos>1?` in ${g.videos} videos`:''} · ${g.score>=.5?'sure':g.score>=.42?'fairly sure':'not sure'}</span></div>
    <div class="bar2 rgb"><button class="go" onclick="rgAll(${i},'yes')">✓ Yes to all</button><button class="go" style="background:var(--warn)" onclick="rgAll(${i},'no')">✗ No to all</button><button class="go" style="background:var(--mut)" onclick="rgAll(${i},'noface')">Not faces</button>
    ${g.items.length>1?`<button class="go" style="background:var(--mut)" onclick="rgShow(${i})">Show them</button>`:''}
    ${RV.later?`<button class="go" onclick="rgLater(${i},false)">Bring back</button>`:`<button class="go" style="background:var(--mut)" title="Not now: no answer, just out of the way. Bring back any time." onclick="rgLater(${i},true)">Later</button>`}</div></div>`}).join('')||`<p class="mut">${RV.later?'Nothing set aside.':'Nothing left to check here. ✓'}</p>`;
@@ -682,6 +683,9 @@ async function loadReviewGroups(vids,cur,todo){
  $('#rgg').insertAdjacentHTML('beforebegin','<div id="rgt"></div><div id="rprog" class="mut" style="margin:0 0 8px"></div>');$('#rgg').insertAdjacentHTML('afterend','<div id="rgb2"></div>');
  drawPage(startPage);if(startY)setTimeout(()=>scrollTo(0,startY),50)}
 // a face picture cut from its video (slow the first time, cached after); shows loading / failure plainly
+// every video name / person name on the page is a link to its page (clicks on it don't also trigger the row)
+const VL=(f,txt)=>`<a class="vl" href="#videos/${encodeURIComponent(f)}" onclick="event.stopPropagation()">${esc(txt==null?f:txt)}</a>`;
+const PLK=n=>{const p=S.people&&S.people.find(x=>x.name===n||x.key===n);return p?`<a class="vl" href="#people/${p.key}" onclick="event.stopPropagation()">${esc(p.name)}</a>`:esc(n)};
 function faceImg(x,who){return `<img class="fimg" title="${esc(x.file)} @ ${x.start}" style="cursor:pointer" alt="loading…"
   src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}"
   onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="play('${esc(q1(x.file))}',${Math.max(0,secs(x.start)-1)},'${esc(q1(who))}? @ ${x.start}')">`}
@@ -730,7 +734,7 @@ function rgShow(i){const g=RV.groups[i];RV.gi=i;RV.y=scrollY;
  RV.list=g.items.map(x=>({...x,v:x.v||''}));RV.i=Math.max(0,RV.list.findIndex(x=>!x.v));
  $o('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${j})"
    src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}">
-   <div style="margin:6px 0"><b style="font-size:17px">${esc(x.person)}?</b> <span class="mut">${esc(x.file.split('/').pop())} ${x.start}</span></div><div class="bar2 rbtn">${rvBtns(j)}</div></div>`).join('');
+   <div style="margin:6px 0"><b style="font-size:17px">${PLK(x.person)}?</b> <span class="mut">${VL(x.file,x.file.split('/').pop())} ${x.start}</span></div><div class="bar2 rbtn">${rvBtns(j)}</div></div>`).join('');
  $o('#rn').textContent=`0 of ${RV.list.length} checked`}
 // on the one-by-one page: answer every face still open, in one go (and Undo it)
 async function rvAll(v){const open=RV.list.map((x,j)=>[x,j]).filter(([x])=>!x.v);if(!open.length)return;
@@ -1188,7 +1192,7 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
     <label>Tags</label><input id="vtags" value="${esc(m.tags||'')}" placeholder="comma separated: christmas, birthday">
     <label>Notes</label><textarea id="vnotes" rows="5" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)" placeholder="Anything worth remembering: who's behind the camera, that it's really Christmas 2004, that it belongs in another folder…">${esc(m.notes||'')}</textarea>
    </div><p class="mut small">Kept by facefind (catalog.csv), not in the video file, so it works on a read-only drive. It follows the video if the file is moved or renamed.</p></div>
-  <div class="card"><b>Who's in it</b>${people.length?people.map(r=>`<div style="margin:8px 0"><b>${esc(r.person)}</b> <span class="mut">${fmt(+r.seconds_on_screen)} on screen</span>
+  <div class="card"><b>Who's in it</b>${people.length?people.map(r=>`<div style="margin:8px 0"><b>${PLK(r.person)}</b> <span class="mut">${fmt(+r.seconds_on_screen)} on screen</span>
     <div class="chips">${segs.filter(g=>g.person===r.person).map(g=>`<span onclick="vseek(${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div></div>`).join(''):
     `<p class="mut">${v.faces?'Nobody named yet. Faces from it are under People → Faces to name.':'Not processed yet.'}</p>`}
    <div class="bar2" style="margin-top:10px"><button class="go" style="background:var(--mut)" onclick="run('process',{only:['${f}'],rescan:${v.faces?'true':'false'}})">${v.faces?'Re-scan':'Process it'}</button>
@@ -1268,7 +1272,7 @@ async function loadSearch(page){page=page||1;const seq=++searchSeq;
  const what=m=>m.kind==='speech'?'“'+esc(m.said)+'”':m.kind==='together'?`<b>${m.who.map(esc).join(' + ')}</b> together for ${m.secs}s`:
   m.kind==='video'?m.who.map((p,i)=>`<b>${esc(p)}</b> ${m.counts[i]}×`).join(' · '):`<b>${esc(m.who[0])}</b> on screen until ${hms(m.until)}`;
  $o('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+r.rows.map(m=>
-  `<tr class="click" onclick="play('${esc(q1(m.file))}',${Math.max(0,m.t-2)},'${esc(q1(m.file))} @ ${hms(m.t)}')"><td>${esc(m.file)}</td><td>${hms(m.t)}</td><td>${what(m)}</td></tr>`).join('');
+  `<tr class="click" onclick="play('${esc(q1(m.file))}',${Math.max(0,m.t-2)},'${esc(q1(m.file))} @ ${hms(m.t)}')"><td>${VL(m.file)}</td><td>${hms(m.t)}</td><td>${what(m)}</td></tr>`).join('');
  for(const el of [$('#stp'),$('#sbp')])pager(el,r.total,100,page,p=>loadSearch(p));
  $('#stp').insertAdjacentHTML('afterbegin',r.total?`<div class="card bar2"><b>🎬 Make a reel of these</b>
   <input id="srt" placeholder="title" value="${esc(P.length?P.join(' & '):q)}" style="flex:1;min-width:180px">

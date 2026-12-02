@@ -1248,3 +1248,13 @@ class TestNotFacesArePictures(unittest.TestCase):
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         self.assertIn("NOTFACES=not.map", html)
         self.assertIn("d.innerHTML=NOTFACES", html)
+
+
+class TestNamesAreLinks(unittest.TestCase):
+    """Wherever a video or person is named, clicking the name opens its page (user request)."""
+    def test_links(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn("const VL=(f,txt)=>", html)
+        self.assertIn("const PLK=n=>", html)
+        self.assertGreaterEqual(html.count("${VL("), 6)
+        self.assertGreaterEqual(html.count("${PLK("), 5)
