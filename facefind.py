@@ -2509,7 +2509,7 @@ def cmd_status(cfg, a):
         if q.exists():
             print(f"  {f:16s} updated {time.strftime('%Y-%m-%d %H:%M', time.localtime(q.stat().st_mtime))}")
     nxt = ("scan" if sc + se < len(vids) else "match" if not (cfg.out / "summary.csv").exists()
-           else "transcribe" if tc + te < len(vids) and cfg.tr.get("model") else "index")
+           else "transcribe" if tc + te < len(vids) and cfg.tr.get("model") and cfg.tr.get("enabled", True) else "index")
     print(f"\nSuggested next step:  python3 facefind.py {nxt}")
 
 # ======================================================================= plex
@@ -2747,7 +2747,7 @@ def cmd_run(cfg, a):
     while True:
         t0, problems = time.time(), []
         steps = [("scan", cmd_scan), ("match", cmd_match)]
-        if cfg.tr.get("model"):
+        if cfg.tr.get("model") and cfg.tr.get("enabled", True):
             steps.append(("transcribe", cmd_transcribe))
         steps.append(("index", cmd_index))
         steps.append(("others", cmd_others))
@@ -2828,7 +2828,10 @@ def cmd_process(cfg, a):
     a.scanned = True
     cmd_others(cfg, a)
     exe = cfg.tr.get("whisper", "whisper-cli")
-    if cfg.tr.get("model") and Path(cfg.tr["model"]).exists() and (shutil.which(exe) or Path(exe).exists()):
+    if not cfg.tr.get("enabled", True):
+        print("\n== 4/4  Transcripts: turned off in Settings")
+        cmd_index(cfg, a)
+    elif cfg.tr.get("model") and Path(cfg.tr["model"]).exists() and (shutil.which(exe) or Path(exe).exists()):
         print("\n== 4/4  Transcripts: started as their own job (see 'Transcribe' on Home)")
         cmd_index(cfg, a)
         start_background(cfg, "transcribe", ["transcribe", str(cfg.path)] +
@@ -3519,11 +3522,13 @@ def cmd_ui(cfg, a):
                     return self.send(srt_to_vtt(f) if f.exists() else "WEBVTT\n", "text/vtt; charset=utf-8")
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 return   # the page went away before we answered
-            except (ValueError, OSError):
+            except (ValueError, OSError) as e:
                 log_error(cfg, "ui GET", path)
-            except Exception:
+                if path.startswith("/api/"):   # say what went wrong; a bare 404 hides it
+                    return self.send(f"{type(e).__name__}: {e}"[:300], "text/plain", 500)
+            except Exception as e:
                 log_error(cfg, "ui GET", path)
-                return self.send("error (see errors.log)", "text/plain", 500)
+                return self.send(f"error: {type(e).__name__}: {e}"[:300] + " (details in errors.log)", "text/plain", 500)
             self.send("not found", "text/plain", 404)
 
         def body(self):
@@ -3743,7 +3748,7 @@ def cmd_ui(cfg, a):
                 allowed = {None: {"videos", "out", "models", "tmp", "more_videos"},
                            "scan": {"interval", "workers", "timeout_hours", "retries", "max_width", "det_score"},
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree", "min_score"},
-                           "transcribe": {"whisper", "model", "language", "threads", "plex_sidecar"},
+                           "transcribe": {"enabled", "whisper", "model", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
                            "ui": {"play_cache_gb", "windows_path", "mac_path"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
@@ -3752,6 +3757,8 @@ def cmd_ui(cfg, a):
                     raise ValueError("that setting can't be changed here")
                 config_set(cfg.path, sec, key, val)
                 reload()
+                if sec == "transcribe" and key == "enabled" and val in (False, "false", 0):
+                    stop("transcribe")   # off means off: free the CPU now (finished transcripts are kept)
                 return self.send({"ok": True})
             if path.startswith("/api/about/"):   # aka, relation, died, notes
                 key = path[11:]
@@ -4506,7 +4513,7 @@ const SET=[
  ['Matching',[['match','threshold','Default strictness','number','0.36. Each person can have their own (slider on their page).'],
    ['match','min_face','Smallest face (pixels)','number','Smaller faces are ignored when matching.'],['match','ref_agree','Reference photo agreement','number','Photos that agree less than this with the rest are not used. 0.30.'],['match','min_score','How sure a face must be','number','0.8 by default. Higher (0.85–0.9) shows fewer things that aren\'t faces; lower finds more blurry faces. Takes effect at the next match.'],
    ['match','thumbnails','Make thumbnails','checkbox','']]],
- ['Transcripts',[['transcribe','whisper','whisper.cpp program','text','whisper-cli, or its full path.'],['transcribe','model','Whisper model file','text','models/ggml-small.en.bin (best) or models/ggml-base.en.bin (about 3× faster, a little less accurate). Download them above.'],
+ ['Transcripts',[['transcribe','enabled','Make transcripts','checkbox','Off: no new transcripts are made, and a running one stops (finished ones are kept and still searchable). Transcribing is slow; turn it on again any time.'],['transcribe','whisper','whisper.cpp program','text','whisper-cli, or its full path.'],['transcribe','model','Whisper model file','text','models/ggml-small.en.bin (best) or models/ggml-base.en.bin (about 3× faster, a little less accurate). Download them above.'],
    ['transcribe','language','Language','text','en'],['transcribe','plex_sidecar','Also put subtitles next to each video for Plex','checkbox','Leave off if the videos folder is read-only.']]],
  ['Plex',[['plex','url','Plex address','text','e.g. http://tigger:32400'],['plex','token','Plex token','password','support.plex.tv/articles/204059436'],
    ['plex','library','Library name','text','e.g. Home Videos'],['plex','min_seconds','Only tag people on screen at least (s)','number','']]],
@@ -4522,7 +4529,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
   <button class="go" onclick="jobHere('doctor',{})">Run full check</button>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><pre id="jobout" hidden></pre></div>`;
  for(const [title,fields] of SET){h+=`<div class="card"><b>${title}</b><div class="form">`+fields.map(([sec,k,label,type,help])=>{const v=val(sec,k);
-   return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='lines'?`<textarea data-s="${sec||''}" data-k="${k}" data-lines="1" rows="3" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)">${esc((v||[]).join('\n'))}</textarea>`:type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${v?'checked':''}>`:
+   return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='lines'?`<textarea data-s="${sec||''}" data-k="${k}" data-lines="1" rows="3" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)">${esc((v||[]).join('\n'))}</textarea>`:type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${(v??['enabled','thumbnails'].includes(k))?'checked':''}>`:
     `<input type="${type}" step="any" data-s="${sec||''}" data-k="${k}" value="${esc(v??'')}" style="width:100%">`}<span class="saved"></span></div>`}).join('')+'</div>'+
    (title==='Plex'?`<p><button class="go" onclick="jobHere('plex',{dry_run:true})">Test (shows what it would change)</button><button class="go" onclick="jobHere('plex',{})">Update Plex now</button></p>`:'')+
    (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
