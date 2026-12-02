@@ -446,11 +446,15 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
    <div class="faces">${badP.map(([x,i])=>pSpan(x,i)).join('')}${badY.map(ySpan).join('')}</div></div>`:'')+
   `<div class="faces">${photos.map((x,i)=>[x,i]).filter(([x])=>!(x.crop&&!x.used)).map(([x,i])=>pSpan(x,i)).join('')}</div>`+
   `<div class="faces" style="margin-top:0">${ys.filter(x=>!x.unused).map(ySpan).join('')}</div>`+
-  (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
-   <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(q1(x.file))} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
-   <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');
+  (not.length?`<details style="margin-top:12px" ontoggle="if(this.open&&!this.dataset.f){this.dataset.f=1;const d=this.querySelector('.faces');d.innerHTML=NOTFACES;faceProgress('#teach')}"><summary class="mut">${not.length} face${not.length>1?'s':''} you said ${not.length>1?'are':'is'} not ${esc(p.name)} (to catch a misclick)</summary>
+   <p class="mut small" style="margin:4px 0 6px">You don't need these day to day. They're here so you can spot a wrong ✗: if one of these <b>is</b> ${esc(p.name)}, click its ↶ to take that answer back.
+   (A ✗ also cancels any ✓ face that looks the same, so a wrong ✗ quietly costs good ones.)</p>
+   <div class="faces"></div></details>`:'');
+ NOTFACES=not.map(x=>{const i=items.indexOf(x);return `<span class="tf" id="tn${i}" title="${x.verdict==='noface'?'not a face':'not '+esc(p.name)}: ${esc(x.file)} @ ${x.time} (${esc(x.added)}) — click to watch">
+    <span class="click" onclick="play('${esc(q1(x.file))}',${+x.t||+x.seconds||0},'${esc(q1(x.file))} @ ${x.time}')">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg">${x.verdict==='noface'?'not a face':'✗'}<br><span class="small">${esc(x.time)}</span></div>`}</span>
+    <button title="that IS ${esc(p.name)}: take this ✗ back" onclick="unteach([${i}])">↶</button></span>`}).join('');
  faceProgress('#teach')}
-let TEACH={};
+let TEACH={},NOTFACES='';
 // ✕ on a face they confirmed = "not them": it stops counting and goes back to be named / re-guessed.
 // (Undo on a "not them" answer just takes that answer back.)
 async function unteach(idx,block){const its=idx.map(i=>TEACH.items[i]),rows=its.map(x=>({file:x.file,seconds:x.seconds,person:x.person}));

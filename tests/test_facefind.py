@@ -1240,3 +1240,11 @@ class TestRefCountsSayWhat(unittest.TestCase):
         src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind.py")).read()
         self.assertIn("photos/named faces", src)
         self.assertIn("In all: ", src)
+
+
+class TestNotFacesArePictures(unittest.TestCase):
+    """The ✗ list on a person page was file names only; it's pictures (cut only when opened) with ↶ to take one back."""
+    def test_grid(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn("NOTFACES=not.map", html)
+        self.assertIn("d.innerHTML=NOTFACES", html)
