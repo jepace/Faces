@@ -139,6 +139,8 @@ as a way to find footage of Rory's late father.
   '↻ Updated: show the latest' (#upd). Answered person cards keep their height (.pcb min-height, short text);
   ✕'d faces stay in place dimmed (`gone()`, .tf.gone), never removed. The header is one line (ellipsis), so its
   changing text can't grow the sticky header and push the page. TestPageDoesntMove.
+- Review 'Show them' (one by one) has 'Yes to all / No to all / Not faces' for the faces still open there (`rvAll`,
+  faces answered one by one keep their answer; Undo via `rvAllUndo`).
 - Answers can be taken back where they were given: person 'Is this X?' cards show '✓ Confirmed · Undo · Change to ✗'
   (`pvUndo`/`pvChange`, PC[idx].sent), Review group cards an Undo (`rgUndo`, g.undo restores the buttons).
   `undoAnswers` → /api/uncorrect_many, which matches file + person + seconds within 0.06 s (times are rounded on save).

@@ -676,12 +676,29 @@ function rgShow(i){const g=RV.groups[i];RV.gi=i;RV.y=scrollY;
  // one by one, just this group
  $o('#review').innerHTML=`<div class="card bar2"><button class="go" onclick="rvBack()">‹ Back to groups</button>
   <span class="mut">${g.items.length} faces guessed as ${esc(g.person)}. <b>Y</b> / <b>N</b> / <b>Space</b> work here too.</span><span id="rn" class="mut"></span></div>
+  <div class="card bar2" id="rall"><b>The ones you haven't answered:</b>
+   <button class="go" onclick="rvAll('yes')">✓ Yes to all, ${esc(g.person)}</button>
+   <button class="go" style="background:var(--warn)" onclick="rvAll('no')">✗ No to all</button>
+   <button class="go" style="background:var(--mut)" onclick="rvAll('noface')">Not faces</button><span id="rallm" class="mut"></span></div>
   <div class="grid" id="rg"></div><datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist>`;
  RV.list=g.items.map(x=>({...x,v:x.v||''}));RV.i=Math.max(0,RV.list.findIndex(x=>!x.v));
  $o('#rg').innerHTML=RV.list.map((x,j)=>`<div class="card rc ${j?'':'cur'}" data-i="${j}"><img class="thumb" loading="lazy" style="aspect-ratio:1;object-fit:contain;background:#000" onclick="rvPlay(${j})"
    src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}">
    <div style="margin:6px 0"><b style="font-size:17px">${esc(x.person)}?</b> <span class="mut">${esc(x.file.split('/').pop())} ${x.start}</span></div><div class="bar2 rbtn">${rvBtns(j)}</div></div>`).join('');
  $o('#rn').textContent=`0 of ${RV.list.length} checked`}
+// on the one-by-one page: answer every face still open, in one go (and Undo it)
+async function rvAll(v){const open=RV.list.map((x,j)=>[x,j]).filter(([x])=>!x.v);if(!open.length)return;
+ const k=(S.people.find(p=>p.name===open[0][0].person)||{}).key;if(!k)return;
+ const items=open.map(([x])=>({file:x.file,t:+x.peak_at||secs(x.start),person:k,verdict:v,box:x.box||''}));
+ if(!(await post('/api/correct_many',{items})).ok)return;
+ for(const [x,j] of open){x.v=v;const c=document.querySelector(`#rg .rc[data-i="${j}"]`);if(c){c.querySelector('.rbtn').innerHTML=rvDone(j,x);c.classList.add('rv-'+v)}}
+ const g=RV.groups&&RV.groups[RV.gi];if(g)for(const x of g.items)if(open.some(([o])=>o.file===x.file&&o.peak_at===x.peak_at))x.v=v;
+ RV.lastAll={items,open};$o('#rallm').innerHTML=` ${items.length} answered. <button class="small" onclick="rvAllUndo()">Undo</button>`;
+ $o('#rn').textContent=`${RV.list.filter(x=>x.v).length} of ${RV.list.length} checked`;cache.corrections=undefined;rematchSoon()}
+async function rvAllUndo(){const u=RV.lastAll;if(!u||!(await undoAnswers(u.items)).ok)return;
+ for(const [x,j] of u.open){x.v='';const c=document.querySelector(`#rg .rc[data-i="${j}"]`);if(c){c.querySelector('.rbtn').innerHTML=rvBtns(j);c.classList.remove('rv-yes','rv-no','rv-noface')}}
+ const g=RV.groups&&RV.groups[RV.gi];if(g)for(const x of g.items)if(u.open.some(([o])=>o.file===x.file&&o.peak_at===x.peak_at))delete x.v;
+ RV.lastAll=null;$o('#rallm').textContent=' taken back.';$o('#rn').textContent=`${RV.list.filter(x=>x.v).length} of ${RV.list.length} checked`;cache.corrections=undefined;rematchSoon()}
 async function rvSave(g,v){const k=(S.people.find(p=>p.name===g.person)||{}).key;if(!k)return;
  const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:k,verdict:v});if(r.ok){g.v=v;cache.corrections=undefined}}
 const rvBtns=i=>`<button class="go" onclick="rvSet(${i},'yes')">✓ Yes</button><button class="go" style="background:var(--warn)" onclick="rvSet(${i},'no')">✗ No</button><button class="go" style="background:var(--mut)" title="key X" onclick="rvSet(${i},'noface')">Not a face</button><button class="go" style="background:var(--mut)" onclick="rvPlay(${i})">▶</button>`;
