@@ -282,6 +282,110 @@ class TestWebPage(unittest.TestCase):
         self.assertEqual(about["notes"], "two\nlines")
 
 
+class TestLogin(unittest.TestCase):
+    """With a password set, nothing is reachable without logging in."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lib = Library()
+        ff.set_password(cls.lib.cfg, "correct horse battery")
+        (cls.lib.dir / "vids" / "x.mp4").write_bytes(b"secret family video")
+        cls.port = free_port()
+        cls.log = open(cls.lib.dir / "ui.log", "w")
+        cls.proc = subprocess.Popen([sys.executable, str(ROOT / "facefind.py"), "ui", "--port", str(cls.port)],
+                                    cwd=cls.lib.dir, stdout=cls.log, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cls.port}/login", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait(10)
+        cls.log.close()
+        cls.lib.close()
+
+    def req(self, path, body=None, cookie=None, headers=None, ip=None):
+        h = dict(headers or {})
+        if cookie:
+            h["Cookie"] = cookie
+        if ip:   # as nginx would tell us
+            h["X-Forwarded-For"] = ip
+        r = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", headers=h,
+                                   data=None if body is None else json.dumps(body).encode(),
+                                   method="GET" if body is None else "POST")
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        try:
+            with urllib.request.build_opener(NoRedirect).open(r, timeout=30) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def login(self, pw="correct horse battery", ip="100.64.0.9"):
+        code, h, _ = self.req("/api/login", {"password": pw}, ip=ip)
+        return code, (h.get("Set-Cookie") or "").split(";")[0]
+
+    def test_nothing_without_logging_in(self):
+        for path in ("/", "/api/status", "/api/csv/corrections", "/video/x.mp4", "/video/x.mp4?dl=1", "/out/x"):
+            code, h, body = self.req(path)
+            self.assertIn(code, (302, 401), path)
+            self.assertNotIn(b"secret family video", body)
+        self.assertEqual(self.req("/")[1]["Location"], "/login")
+        self.assertEqual(self.req("/login")[0], 200)   # the login page itself is open
+        code, _, _ = self.req("/api/correct", {"file": "x.mp4", "t": 1, "person": "dad", "verdict": "no"})
+        self.assertEqual(code, 401)                    # and nothing can be changed
+        self.assertFalse((self.lib.cfg.out / "corrections.csv").exists())
+
+    def test_wrong_password_then_right_one(self):
+        code, cookie = self.login("nope", ip="100.64.0.10")
+        self.assertEqual(code, 401)
+        self.assertEqual(cookie, "")
+        code, cookie = self.login()
+        self.assertEqual(code, 200)
+        self.assertTrue(cookie.startswith("ff_session="))
+        code, _, body = self.req("/video/x.mp4", cookie=cookie)
+        self.assertEqual((code, body), (200, b"secret family video"))
+        self.assertEqual(self.req("/api/status", cookie=cookie)[0], 200)
+        # a forged or expired cookie doesn't work
+        self.assertEqual(self.req("/api/status", cookie="ff_session=9999999999.deadbeef")[0], 401)
+
+    def test_password_guessing_is_stopped(self):
+        ip = "100.64.0.66"
+        codes = [self.login(f"guess{i}", ip=ip)[0] for i in range(9)]
+        self.assertEqual(codes[:8], [401] * 8)
+        self.assertEqual(codes[8], 429)
+        self.assertEqual(self.login(ip=ip)[0], 429)     # even the right one, for a while, from that address
+        self.assertEqual(self.login(ip="100.64.0.67")[0], 200)
+
+    def test_another_website_cannot_make_changes(self):
+        _, cookie = self.login(ip="100.64.0.11")
+        code, _, _ = self.req("/api/about/dad", {"notes": "hacked"}, cookie=cookie,
+                              headers={"Origin": "https://evil.example"})
+        self.assertEqual(code, 403)
+        code, _, _ = self.req("/api/about/dad", {"notes": "fine"}, cookie=cookie,
+                              headers={"Origin": f"http://127.0.0.1:{self.port}"})
+        self.assertEqual(code, 200)
+
+    def test_password_is_not_stored_or_shown_in_plain_text(self):
+        f = ff.auth_file(self.lib.cfg)
+        self.assertNotIn("correct horse", f.read_text())
+        self.assertEqual(f.stat().st_mode & 0o077, 0)   # only the owner can read it
+        _, cookie = self.login(ip="100.64.0.12")
+        self.assertNotIn(b"correct horse", self.req("/api/config", cookie=cookie)[2])
+
+    def test_cookie_is_secure_behind_https(self):
+        code, h, _ = self.req("/api/login", {"password": "correct horse battery"},
+                              headers={"X-Forwarded-Proto": "https"}, ip="100.64.0.13")
+        self.assertIn("Secure", h["Set-Cookie"])
+        self.assertIn("HttpOnly", h["Set-Cookie"])
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and (ROOT / "models").is_dir()
                      and any((ROOT / "models").glob("*.onnx")) and os.environ.get("FACEFIND_TEST_FACE"),
                      "needs ffmpeg, the face models and FACEFIND_TEST_FACE=<a photo with one face>")

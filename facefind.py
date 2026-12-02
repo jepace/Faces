@@ -3186,6 +3186,7 @@ def cmd_ui(cfg, a):
     import signal
     import urllib.parse
     jobs = {}   # name -> Popen
+    fails = {}  # ip -> times of wrong passwords
     converting = {}   # video -> progress of making a browser-playable copy
     direct = {}       # video -> can the browser play the original?
     logs = cfg.out / "ui_logs"
@@ -3381,11 +3382,77 @@ def cmd_ui(cfg, a):
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
             reelv={f.name: int(f.stat().st_mtime) for f in (cfg.out / "reels").glob("*.mp4")},
-            jobs={n: job_info(n) for n in job_names()})
+            jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)))
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *x):
             pass
+
+        def end_headers(self):   # on every answer: no framing, no type sniffing, no leaking URLs elsewhere
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "same-origin")
+            self.send_header("Cache-Control", self.cache or "no-store")
+            super().end_headers()
+
+        cache = None
+
+        def client_ip(self):
+            ip = self.client_address[0]
+            if ip in ("127.0.0.1", "::1") and self.headers.get("X-Forwarded-For"):   # nginx on Tigger: trust it
+                return self.headers["X-Forwarded-For"].split(",")[-1].strip()
+            return ip
+
+        def https(self):
+            return self.headers.get("X-Forwarded-Proto") == "https"
+
+        def gate(self, path, post=False):
+            """With a password set: only a logged-in browser gets in. True = go ahead."""
+            auth = read_auth(cfg)
+            if not auth:
+                return True
+            if path in ("/login", "/api/login"):
+                return True
+            if post:   # a form on some other website can't make your browser change things here
+                origin = self.headers.get("Origin") or self.headers.get("Referer") or ""
+                host = urllib.parse.urlparse(origin).netloc
+                if host and host != self.headers.get("Host"):
+                    self.send({"ok": False, "error": "refused: request from another website"}, code=403)
+                    return False
+            cookies = dict(c.strip().split("=", 1) for c in (self.headers.get("Cookie") or "").split(";") if "=" in c)
+            if session_ok(auth, cookies.get("ff_session")):
+                return True
+            if path.startswith("/api/") or post:
+                self.send({"ok": False, "error": "please log in", "login": True}, code=401)
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            return False
+
+        def login(self):
+            ip, now = self.client_ip(), time.time()
+            tries = [t for t in fails.get(ip, []) if now - t < 900]
+            if len(tries) >= 8:   # guessing: slow right down
+                console(f"login: too many wrong passwords from {ip}")
+                return self.send({"ok": False, "error": "Too many tries. Wait 15 minutes."}, code=429)
+            auth = read_auth(cfg)
+            pw = str(json.loads(self.body() or b"{}").get("password", ""))
+            if not auth or not check_password(auth, pw):
+                fails[ip] = tries + [now]
+                time.sleep(1)
+                console(f"login: wrong password from {ip}")
+                return self.send({"ok": False, "error": "Wrong password"}, code=401)
+            fails.pop(ip, None)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Set-Cookie", f"ff_session={make_session(auth)}; Path=/; Max-Age={30 * 86400}; HttpOnly; "
+                             f"SameSite=Lax" + ("; Secure" if self.https() else ""))
+            body = b'{"ok":true}'
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def send(self, body, ctype="application/json", code=200, gz=None):
             if not isinstance(body, bytes):
@@ -3403,6 +3470,8 @@ def cmd_ui(cfg, a):
             self.wfile.write(body)
 
         def send_file(self, f, download=False):
+            # pictures/videos: this browser may keep them a while (private: never a shared cache)
+            self.cache = "private, max-age=3600" if f.suffix.lower() in (".jpg", ".png") else "private, no-transform"
             ctype = {".jpg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4",
                      ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
                      ".csv": "text/csv", ".txt": "text/plain; charset=utf-8"}.get(f.suffix.lower(), "application/octet-stream")
@@ -3445,7 +3514,12 @@ def cmd_ui(cfg, a):
             u = urllib.parse.urlparse(self.path)
             path = urllib.parse.unquote(u.path)
             qs = dict(urllib.parse.parse_qsl(u.query))
+            self.cache = None
+            if not self.gate(path):
+                return
             try:
+                if path == "/login":
+                    return self.send(LOGIN_HTML, "text/html; charset=utf-8")
                 if path == "/":
                     return self.send(UI_HTML, "text/html; charset=utf-8")
                 if path == "/api/status":
@@ -3674,7 +3748,25 @@ def cmd_ui(cfg, a):
             return self.rfile.read(n)
 
         def do_POST(self):
+            path = urllib.parse.urlparse(self.path).path
+            if not self.gate(path, post=True):
+                return
             try:
+                if path == "/api/login":
+                    return self.login()
+                if path == "/api/logout":
+                    self.send_response(200)
+                    self.send_header("Set-Cookie", "ff_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    return self.wfile.write(b"{}")
+                if path == "/api/password":   # change it from Settings (needs the current one)
+                    j = json.loads(self.body() or b"{}")
+                    auth = read_auth(cfg)
+                    if auth and not check_password(auth, str(j.get("current", ""))):
+                        return self.send({"ok": False, "error": "The current password is wrong"}, code=403)
+                    set_password(cfg, str(j.get("new", "")))
+                    return self.send({"ok": True})
                 return self.post()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 return   # the page went away (reloaded, closed) before we answered: nothing to report
@@ -3956,6 +4048,9 @@ def cmd_ui(cfg, a):
             if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
                 return
             log_error(cfg, "ui server", str(client_address))   # anything else: keep it for the report
+    if a.host not in ("127.0.0.1", "localhost", "::1") and not read_auth(cfg):
+        print("WARNING: the page is reachable from other machines and has no password.\n"
+              f"         Set one:  python3 facefind.py password {cfg.path}")
     srv = Server((a.host, a.port), H)
     shown = "localhost" if a.host in ("127.0.0.1", "0.0.0.0") else a.host
     print(f"facefind is open at  http://{shown}:{a.port}   (Ctrl-C to close it)")
@@ -4054,6 +4149,9 @@ const secs=t=>{const p=(t||'0:0:0').split(':').map(Number);return p[0]*3600+p[1]
 const enc=p=>p.split('/').map(encodeURIComponent).join('/');
 const T={home:'Home',review:'Review',people:'People',library:'Library',videos:'Videos',search:'Search',reels:'Highlight reels',settings:'Settings'};
 let S={},cache={};
+// logged out (or the login ran out): go to the login page, then come back here
+{const _f=window.fetch;window.fetch=async(...a)=>{const r=await _f(...a);if(r.status===401){const j=await r.clone().json().catch(()=>({}));
+ if(j.login)location.href='/login?next='+encodeURIComponent(location.hash)}return r}}
 $('#tabs').innerHTML=Object.entries(T).map(([k,v])=>`<button data-t="${k}">${v}</button>`).join('');
 $('#tabs').onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
 function show(h,keep){const [t,arg,sub]=h.split('/');if(!T[t])return show('home');
@@ -4682,7 +4780,11 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
   <button class="go" onclick="jobHere('models',{whisper:'small.en'})">Download transcript model: small (466 MB, best)</button>
   <button class="go" onclick="jobHere('models',{whisper:'base.en'})">…or base (142 MB, ~3× faster)</button>
   <button class="go" onclick="jobHere('doctor',{})">Run full check</button>
-  <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><pre id="jobout" hidden></pre></div>`;
+  <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p><pre id="jobout" hidden></pre></div>
+  <div class="card"><b>Password</b> <span class="mut">${S.login?'The page asks for it. Changing it logs everyone out.':'<span class="warn">None set: anyone who can reach this page can use it.</span>'}</span>
+   <div class="bar2" style="margin-top:8px">${S.login?'<input type="password" id="pwc" placeholder="current password" autocomplete="current-password">':''}
+   <input type="password" id="pwn" placeholder="new password (8+ characters)" autocomplete="new-password"><button class="go" onclick="setPw()">${S.login?'Change':'Set password'}</button>
+   ${S.login?'<button class="go" style="background:var(--mut)" onclick="post(\'/api/logout\',{}).then(()=>location.href=\'/login\')">Log out</button>':''}<span id="pwm" class="mut"></span></div></div>`;
  for(const [title,fields] of SET){h+=`<div class="card"><b>${title}</b><div class="form">`+fields.map(([sec,k,label,type,help])=>{const v=val(sec,k);
    return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='lines'?`<textarea data-s="${sec||''}" data-k="${k}" data-lines="1" rows="3" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)">${esc((v||[]).join('\n'))}</textarea>`:type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${(v??['enabled','thumbnails'].includes(k))?'checked':''}>`:
     `<input type="${type}" step="any" data-s="${sec||''}" data-k="${k}" value="${esc(v??'')}" style="width:100%">`}<span class="saved"></span></div>`}).join('')+'</div>'+
@@ -4804,6 +4906,9 @@ function homeSkeleton(){if($('#hjobs'))return;
   <details class="card" id="hstart"><summary><b>Start something</b> <span class="mut">(or make a problem report)</span></summary><div id="hbtns" style="margin-top:10px"></div>
   <p class="mut">Jobs keep going even if you close this page, and are safe to stop and restart — finished videos are kept.</p>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p></details>`}
+async function setPw(){const n=$('#pwn').value;if(n.length<8){$('#pwm').textContent='at least 8 characters';return}
+ const j=await post('/api/password',{current:($('#pwc')||{}).value||'',new:n});
+ if(j.ok){$('#pwm').textContent='Saved. Log in with it now.';setTimeout(()=>location.href='/login',1200)}else $('#pwm').textContent=j.error||'not saved'}
 async function refresh(){
  const was=S.jobs||{};S=await getStatus();
  // a job just finished: its results are new, so forget what this page had loaded
@@ -5044,6 +5149,93 @@ def make_report(cfg, path=None):
     return path
 
 
+# ======================================================================= login
+
+def auth_file(cfg):
+    """The password lives next to the config, never in it (the page can show the config)."""
+    return cfg.path.with_name("facefind.auth")
+
+
+def read_auth(cfg):
+    try:
+        return json.loads(auth_file(cfg).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def set_password(cfg, pw):
+    """Store a salted PBKDF2 hash and a fresh session secret (so every old login ends)."""
+    import hashlib
+    import secrets
+    if len(pw) < 8:
+        raise ValueError("use at least 8 characters")
+    salt = secrets.token_bytes(16)
+    data = {"algo": "pbkdf2_sha256", "iter": 600000, "salt": salt.hex(),
+            "hash": hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 600000).hex(),
+            "secret": secrets.token_hex(32)}
+    f = auth_file(cfg)
+    tmp = f.with_name(f.name + ".part")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, f)
+
+
+def check_password(auth, pw):
+    import hashlib
+    import hmac
+    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(auth["salt"]), int(auth["iter"]))
+    return hmac.compare_digest(h.hex(), auth["hash"])
+
+
+def make_session(auth, days=30):
+    import hashlib
+    import hmac
+    exp = str(int(time.time()) + days * 86400)
+    return exp + "." + hmac.new(bytes.fromhex(auth["secret"]), exp.encode(), hashlib.sha256).hexdigest()
+
+
+def session_ok(auth, token):
+    import hashlib
+    import hmac
+    try:
+        exp, sig = (token or "").split(".", 1)
+        good = hmac.new(bytes.fromhex(auth["secret"]), exp.encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(sig, good) and int(exp) > time.time()
+    except (ValueError, KeyError):
+        return False
+
+
+def cmd_password(cfg, a):
+    """Set (or remove) the password for the web page."""
+    if a.remove:
+        auth_file(cfg).unlink(missing_ok=True)
+        print("Password removed: the page is open to anyone who can reach it.")
+        return
+    import getpass
+    pw = getpass.getpass("New password for the facefind page: ")
+    if pw != getpass.getpass("Again: "):
+        sys.exit("They don't match; nothing changed.")
+    try:
+        set_password(cfg, pw)
+    except ValueError as e:
+        sys.exit(str(e))
+    print(f"Saved (as a salted hash) in {auth_file(cfg)}. Everyone has to log in again.")
+
+
+LOGIN_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>facefind: log in</title><style>body{font:16px system-ui,sans-serif;background:#f6f5f1;color:#222;display:grid;place-items:center;
+min-height:90vh;margin:0}@media(prefers-color-scheme:dark){body{background:#1c1c1c;color:#eee}input{background:#2a2a2a;color:#eee}}
+form{display:grid;gap:12px;width:min(320px,90vw)}input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #8886}
+button{background:#2e6e5e;color:#fff;border:0;cursor:pointer}#m{color:#c0392b;min-height:1.2em}</style></head><body>
+<form id="f"><h2 style="margin:0">facefind</h2><input type="password" id="p" placeholder="Password" autofocus autocomplete="current-password">
+<button>Log in</button><div id="m"></div></form><script>
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const r=await fetch('/api/login',{method:'POST',
+headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('p').value})});
+const j=await r.json().catch(()=>({}));if(j.ok){location.href='/'+(new URLSearchParams(location.search).get('next')||location.hash||'')}
+else{document.getElementById('m').textContent=j.error||'Wrong password';document.getElementById('p').select()}}</script></body></html>"""
+
+
 def cmd_report(cfg, a):
     f = make_report(cfg)
     print(f"Wrote {f} ({f.stat().st_size // 1024} KB).\nAttach it when you ask for help. Tokens and passwords are "
@@ -5097,6 +5289,8 @@ def main():
     cmd("thumbs", "cut the Review face pictures ahead of time (match starts this by itself)")
     cmd("reels", "rebuild highlight reels whose clips changed (match starts this by itself)")
     cmd("report", "write a problem report (one text file to attach when asking for help)")
+    p = cmd("password", "set the password for the web page (needed before it's reachable from outside)")
+    p.add_argument("--remove", action="store_true", help="remove the password")
     cmd("notify", "send a test notification (see [notify] in the config)")
     p = cmd("run", "do everything that still needs doing: scan, match, transcribe, index")
     p.add_argument("--only", **ONLY)
@@ -5145,7 +5339,7 @@ def main():
         sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,
      "index": cmd_index, "models": cmd_models, "doctor": cmd_doctor, "status": cmd_status,
-     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "thumbs": cmd_thumbs, "reels": cmd_reels, "process": cmd_process,
+     "reel": cmd_reel, "plex": cmd_plex, "others": cmd_others, "report": cmd_report, "password": cmd_password, "thumbs": cmd_thumbs, "reels": cmd_reels, "process": cmd_process,
      "notify": lambda cfg, a: print("Sent." if notify(cfg, "test", "Notifications work.")
                                    else "Nothing sent. Set up [notify] in the config first."), "run": cmd_run, "ui": cmd_ui}[a.command](cfg, a)
 

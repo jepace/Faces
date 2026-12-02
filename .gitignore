@@ -12,3 +12,5 @@ models/
 __pycache__/
 *.pyc
 .DS_Store
+# the page's password hash
+facefind.auth
