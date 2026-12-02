@@ -468,3 +468,11 @@ themselves may be links). If some videos are symlinks, `doctor` lists them: poin
 For a wall the operating system enforces (ffmpeg included, and even as root), run facefind in a FreeBSD jail where
 the videos are mounted read-only and nothing else of Tigger is visible: `contrib/jail/` (setup.sh, jail.conf,
 fstab.facefind). The jail kit hasn't been tried on a real FreeBSD box yet; read each step.
+
+## Pages and helpers for family
+
+On a person's page: **A page about Tom for family** makes one link to a page with his picture, the About notes,
+his highlight reel and every video you've confirmed him in (optionally facefind's guesses too), each to watch or
+download. **Ask family to help** makes a link for one relative that shows only "Is this Tom?" faces with yes / no /
+not sure; their answers count like yours, and **Undo their answers** takes all of one helper's answers back.
+Both work on the public `share.pacehouse.com` name (see the nginx config) and reach nothing else.

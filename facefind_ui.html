@@ -276,6 +276,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
    <label class="mut">Died<input data-a="died" value="${esc(p.about.died||'')}" placeholder="year"></label></div>
   <label class="mut">Notes<textarea data-a="notes" rows="3" style="width:100%" placeholder="Anything worth remembering">${esc(p.about.notes||'')}</textarea></label></div>
  <div class="card" id="ppage"></div>
+ <div class="card" id="phelp"></div>
  <div class="card" id="pvids"></div>
  <div class="card" id="refc"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">How facefind recognizes ${esc(p.name)}</b>
    <label class="go" style="cursor:pointer;display:inline-block">+ Add photos<input type="file" multiple accept="image/*" hidden id="upf"></label></div>
@@ -299,7 +300,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
    whoever that really is. With few references, expect mistakes in crowds; “Least sure first” puts the doubtful ones on top.</p>
   <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div></div>`;
- loadTeach(p);pVideos(p,mine,myc);drawPersonPage(p);
+ loadTeach(p);pVideos(p,mine,myc);drawPersonPage(p);drawHelp(p);
  for(const el of document.querySelectorAll('#about [data-a]'))el.onchange=async()=>{const k=el.dataset.a;
   if((await post('/api/about/'+p.key,{[k]:el.value})).ok){p.about[k]=el.value;$('#absaved').textContent='Saved ✓'}else $('#absaved').textContent='Not saved — try again'};
  $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
@@ -345,6 +346,24 @@ async function drawPersonPage(p){const el=$('#ppage');if(!el)return;const all=aw
    :`<button class="go" onclick="makePersonPage('${p.key}')">🔗 Make the page</button>`}<span id="ppm" class="mut"></span></div>
   ${cur?`<p class="mut small">Opened ${cur.views||0}× · downloads ${cur.downloads||0}${cur.last_used?' · last '+esc(cur.last_used):''}</p>`:''}`;
  $('#ppguess').onchange=()=>{if(cur)makePersonPage(p.key)}}
+// links for relatives to answer "is this X?" (only that); every answer can be taken back per helper
+async function drawHelp(p){const el=$('#phelp');if(!el)return;const all=await (await fetch('/api/shares')).json(),
+ mine=all.filter(x=>x.file==='help:'+p.key&&x.off!=='1');
+ el.innerHTML=`<b style="font-size:17px">Ask family to help</b>
+  <p class="mut" style="margin:4px 0 8px">A link for one relative: it shows faces facefind <i>thinks</i> are ${esc(p.name)}, and they answer yes / no / not sure.
+   Their answers count like yours. They can't see anything else. If someone gets it wrong, “Undo their answers” takes all of theirs back.</p>
+  ${mine.map(x=>`<div class="bar2" style="margin-bottom:6px"><b style="min-width:110px">${esc(x.note||'?')}</b>
+   <input readonly value="${esc(shareURL(x.token).replace('/s/','/h/'))}" style="flex:1;font-family:monospace;font-size:13px" onclick="this.select()">
+   <button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button>
+   <span class="mut small">${x.downloads||0} answers</span>
+   <button class="go" style="background:var(--mut)" onclick="helpUndo('${x.token}','${esc(q1(x.note||''))}','${p.key}')">Undo their answers</button>
+   <button class="go" style="background:var(--warn)" onclick="unshare('${x.token}').then(()=>drawHelp(S.people.find(q=>q.key==='${p.key}')))">Turn off</button></div>`).join('')}
+  <div class="bar2"><input id="hwho" placeholder="who it's for, e.g. Aunt Sue" style="width:220px">
+   <button class="go" onclick="makeHelp('${p.key}')">🔗 Make a helper link</button></div>`}
+async function makeHelp(key){const who=$('#hwho').value.trim();if(!who)return $('#hwho').focus();
+ await post('/api/help_link',{key,who});drawHelp(S.people.find(x=>x.key===key))}
+async function helpUndo(tok,who,key){if(!confirm(`Take back every answer ${who||'they'} gave?`))return;
+ const j=await post('/api/help_undo',{token:tok});alert(`${j.removed} answer${j.removed==1?'':'s'} taken back. Re-matching shortly.`);drawHelp(S.people.find(x=>x.key===key))}
 async function makePersonPage(key){const j=await post('/api/person_page',{key,guesses:$('#ppguess').checked});
  await drawPersonPage(S.people.find(x=>x.key===key));if(j.ok)$('#ppm').textContent=`${j.videos} video${j.videos==1?'':'s'} on it`}
 function pVideos(p,mine,myc,all){const yes=new Set(myc.filter(c=>c.verdict==='yes').map(c=>c.file)),
@@ -966,9 +985,9 @@ async function saveBk(){let j=await post('/api/setting',{section:'backup',key:'d
 async function restoreBk(n){if(!confirm('Put this backup back? Your answers, people, notes and reference photos go back to how they were then. (What you have now is backed up first, so you can undo this.)'))return;
  const j=await post('/api/restore',{name:n});$('#bkm').textContent=j.ok?'Restored ✓ — re-matching now (see Home)':(j.error||'failed');loadBackups()}
 async function loadShares(){const el=$('#shares');if(!el)return;const all=await (await fetch('/api/shares')).json();
- el.innerHTML=all.length?`<table class="jtab" style="width:100%">${all.map(x=>`<tr style="${x.off==='1'?'opacity:.5':''}"><td>${x.file.startsWith('person:')?`<a href="#people/${x.file.slice(7)}">Page about ${esc((S.people.find(q=>q.key===x.file.slice(7))||{name:x.file.slice(7)}).name)}</a>`:`<a href="#videos/${encodeURIComponent(x.file)}">${esc(x.file)}</a>`}</td>
+ el.innerHTML=all.length?`<table class="jtab" style="width:100%">${all.map(x=>`<tr style="${x.off==='1'?'opacity:.5':''}"><td>${x.file.startsWith('help:')?`<a href="#people/${x.file.slice(5)}">${esc(x.note)} helps with ${esc((S.people.find(q=>q.key===x.file.slice(5))||{name:x.file.slice(5)}).name)}</a>`:x.file.startsWith('person:')?`<a href="#people/${x.file.slice(7)}">Page about ${esc((S.people.find(q=>q.key===x.file.slice(7))||{name:x.file.slice(7)}).name)}</a>`:`<a href="#videos/${encodeURIComponent(x.file)}">${esc(x.file)}</a>`}</td>
   <td class="mut small">made ${esc(x.created)}<br>opened ${x.views||0}× · downloaded ${x.downloads||0}×</td>
-  <td style="text-align:right">${x.off==='1'?'<span class="mut">off</span>':`<button class="go" style="padding:3px 10px" onclick="navigator.clipboard&&navigator.clipboard.writeText('${x.file.startsWith('person:')?shareURL(x.token).replace('/s/','/p/'):shareURL(x.token)}');this.textContent='Copied ✓'">Copy</button>
+  <td style="text-align:right">${x.off==='1'?'<span class="mut">off</span>':`<button class="go" style="padding:3px 10px" onclick="navigator.clipboard&&navigator.clipboard.writeText('${x.file.startsWith('person:')?shareURL(x.token).replace('/s/','/p/'):x.file.startsWith('help:')?shareURL(x.token).replace('/s/','/h/'):shareURL(x.token)}');this.textContent='Copied ✓'">Copy</button>
    <button class="go" style="background:var(--warn);padding:3px 10px" onclick="unshare('${x.token}').then(loadShares)">Turn off</button>`}</td></tr>`).join('')}</table>`:'<p class="mut">No links yet. Make one on any video\'s page.</p>'}
 async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div class="card">Loading…</div>';
  const [v,sum,seg]=await Promise.all([(await fetch('/api/video?file='+encodeURIComponent(file))).json(),csv('summary'),csv('segments')]);

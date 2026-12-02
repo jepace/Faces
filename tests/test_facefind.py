@@ -680,7 +680,7 @@ class TestLogin(unittest.TestCase):
         self.assertEqual(self.req("/login")[0], 200)   # the login page itself is open
         code, _, _ = self.req("/api/correct", {"file": "x.mp4", "t": 1, "person": "dad", "verdict": "no"})
         self.assertEqual(code, 401)                    # and nothing can be changed
-        self.assertFalse((self.lib.cfg.out / "corrections.csv").exists())
+        self.assertFalse(any(c["file"] == "x.mp4" for c in ff.read_corrections(self.lib.cfg)))
 
     def test_wrong_password_then_right_one(self):
         code, cookie = self.login("nope", ip="100.64.0.10")
@@ -777,6 +777,38 @@ class TestLogin(unittest.TestCase):
         tok2 = ff.share_link(cfg, "tom1.mp4")                          # a video link can't be used as a page
         self.assertEqual(self.req(f"/p/{tok2}")[0], 404)
         self.assertEqual(self.req(f"/s/{tok}")[0], 404)                # nor a page link as a video
+
+    def test_helper_link_answers_is_this_them_and_nothing_else(self):
+        lib, cfg = self.lib, self.lib.cfg
+        ff.write_csv(cfg.out / "segments.csv", ["file", "person", "start", "end", "length_s", "peak_score", "frames",
+                     "peak_at", "box", "frame_wh", "rgroup"],
+                     [[f"h{i}.mp4", "Dad", "0:00:10", "0:00:20", 10, 0.6 - i / 100, 5, 12.0, "1 1 50 50", "640 480",
+                       f"0-{i}"] for i in range(3)])
+        tok = ff.help_link(cfg, "dad", "Aunt Sue")
+        code, _, body = self.req(f"/h/{tok}")
+        self.assertEqual(code, 200)
+        self.assertIn(b"Aunt Sue", body)
+        items = ff.help_items(cfg, "dad")
+        self.assertEqual(len(items), 3)
+        ans = lambda i, v, t=tok, **h: self.req(f"/h/{t}/answer", {"id": i, "verdict": v}, headers=h)[0]
+        self.assertEqual(ans(items[0]["id"], "yes"), 200)
+        self.assertEqual(ans(items[1]["id"], "no"), 200)
+        self.assertEqual(ans(items[0]["id"], "yes"), 409)                 # already answered: gone from the list
+        self.assertEqual(ans("0123456789ab", "yes"), 409)                 # not one of their faces
+        self.assertEqual(ans(items[2]["id"], "delete everything"), 404)   # only yes / no
+        got = {(c["file"], c["verdict"], c["person"]) for c in ff.read_corrections(cfg)}
+        self.assertTrue({("h0.mp4", "yes", "dad"), ("h1.mp4", "no", "dad")} <= got)
+        # nothing else through it: no API, no other paths, no other kinds of link
+        for path in (f"/h/{tok}/x", f"/h/{tok}/f/zzzz", f"/h/{tok}/../api/status", f"/h/{tok}/answer"):
+            self.assertNotEqual(self.req(path)[0], 200, path)
+        self.assertEqual(self.req(f"/h/{tok}/delete", {"id": items[2]["id"]})[0], 401)
+        page = ff.person_page_link(cfg, "dad")
+        self.assertEqual(ans(items[2]["id"], "yes", t=page), 404)          # a page link can't answer
+        self.assertEqual(self.req(f"/p/{tok}")[0], 404)                    # a helper link isn't a page
+        # undo everything Aunt Sue said
+        self.assertEqual(ff.help_undo(cfg, tok), 2)
+        got = {(c["file"], c["person"]) for c in ff.read_corrections(cfg)}
+        self.assertFalse({("h0.mp4", "dad"), ("h1.mp4", "dad")} & got)
 
     def test_turned_off_link_stops_working(self):
         tok = ff.share_link(self.lib.cfg, "x.mp4", note="for grandma")

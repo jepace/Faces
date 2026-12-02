@@ -3749,6 +3749,8 @@ def cmd_ui(cfg, a):
                 return True
             if not post and re.fullmatch(r"/p/[A-Za-z0-9_-]{20,40}(/v/\d{1,5}|/reel|/pic)?", path):   # a person page
                 return True
+            if re.fullmatch(r"/h/[A-Za-z0-9_-]{20,40}" + (r"/answer" if post else r"(/f/[0-9a-f]{12})?"), path):
+                return True   # a helper link: its own page, its faces, its answers (checked against the link below)
             if post:   # a form on some other website can't make your browser change things here
                 origin = self.headers.get("Origin") or self.headers.get("Referer") or ""
                 host = urllib.parse.urlparse(origin).netloc
@@ -3856,6 +3858,24 @@ def cmd_ui(cfg, a):
             try:
                 if path == "/login":
                     return self.send(LOGIN_HTML, "text/html; charset=utf-8")
+                m = re.fullmatch(r"/h/([A-Za-z0-9_-]{20,40})(?:/f/([0-9a-f]{12}))?", path)
+                if m:   # a relative helping: 'is this <person>?'
+                    sh = share_lookup(cfg, m.group(1), None if m.group(2) else "views")
+                    key = sh["file"][5:] if sh and sh["file"].startswith("help:") else None
+                    if not key or key not in cfg.people:
+                        return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
+                    items = help_items(cfg, key)
+                    if m.group(2):
+                        g = next((x for x in items if x["id"] == m.group(2)), None)
+                        if not g:
+                            return self.send("not found", "text/plain", 404)
+                        dest = crop_path(cfg, g["file"], g["peak_at"], g["box"])
+                        if not dest.exists():
+                            grab_face(cfg, vpath(cfg, g["file"]), float(g["peak_at"]), [float(v) for v in g["box"].split()],
+                                      [int(v) for v in g["frame_wh"].split()], dest, mark=True)
+                        return self.send_file(dest) if dest.exists() else self.send("no picture", "text/plain", 404)
+                    return self.send(help_page_html(cfg, key, m.group(1), items, sh.get("note") or "there"),
+                                     "text/html; charset=utf-8")
                 m = re.fullmatch(r"/p/([A-Za-z0-9_-]{20,40})(?:/v/(\d{1,5})|/(reel)|/(pic))?", path)
                 if m:   # someone opened a page about a person
                     sh = share_lookup(cfg, m.group(1))
@@ -4213,6 +4233,31 @@ def cmd_ui(cfg, a):
                 inside_video(cfg, j["file"])
                 tok = share_link(cfg, j["file"], str(j.get("note", ""))[:200])
                 return self.send({"ok": True, "token": tok, "path": f"/s/{tok}"})
+            m = re.fullmatch(r"/h/([A-Za-z0-9_-]{20,40})/answer", path)
+            if m:   # a helper's answer: only yes/no, only about a face on their list
+                sh = share_lookup(cfg, m.group(1))
+                key = sh["file"][5:] if sh and sh["file"].startswith("help:") else None
+                j = json.loads(self.body()[:2000] or b"{}")
+                if not key or key not in cfg.people or j.get("verdict") not in ("yes", "no"):
+                    return self.send({"ok": False}, code=404)
+                g = next((x for x in help_items(cfg, key) if x["id"] == j.get("id")), None)
+                if not g:
+                    return self.send({"ok": False, "error": "already answered"}, code=409)
+                add_correction(cfg, g["file"], float(g["peak_at"]), key, j["verdict"], g["box"])
+                help_log(cfg, dict(token=m.group(1), file=g["file"], seconds=str(round(float(g["peak_at"]), 1)),
+                                   person=key, verdict=j["verdict"], when=time.strftime("%Y-%m-%d %H:%M")))
+                share_lookup(cfg, m.group(1), "downloads")   # counts answers
+                rematch_later()
+                return self.send({"ok": True})
+            if path == "/api/help_link":   # make a link for a relative to help with one person
+                j = json.loads(self.body())
+                if j.get("key") not in cfg.people:
+                    raise ValueError("unknown person")
+                return self.send({"ok": True, "token": help_link(cfg, j["key"], str(j.get("who") or "there").strip())})
+            if path == "/api/help_undo":   # take back everything one helper answered
+                n = help_undo(cfg, json.loads(self.body())["token"])
+                rematch_later(5)
+                return self.send({"ok": True, "removed": n})
             if path == "/api/person_page":   # a page about one person, for family
                 j = json.loads(self.body())
                 if j.get("key") not in cfg.people:
@@ -4490,6 +4535,20 @@ def cmd_ui(cfg, a):
             console(f"can't read {len(bad)} of {k} videos checked (e.g. {bad[0]}). {hint}")
     except Exception:
         log_error(cfg, "checking the videos can be read")
+    timer = {}
+
+    def rematch_later(delay=60):   # answers from a helper link: one re-match once they pause
+        import threading as th
+        if timer.get("t"):
+            timer["t"].cancel()
+
+        def go():
+            if not alive("match"):
+                start("match", ["match", str(cfg.path), "--then-others"])
+        timer["t"] = th.Timer(delay, go)
+        timer["t"].daemon = True
+        timer["t"].start()
+
     def daily_backup():   # once a day, while the page is up (skipped when nothing changed)
         while True:
             try:
@@ -4724,6 +4783,82 @@ def person_videos(cfg, key, guesses=False):
         dates = {x["file"]: x["date"] for x in csv.DictReader(open(df, encoding="utf-8")) if x.get("source") != "file time"}
     return sorted(((f, max(0.0, t - 2), dates.get(f, "")) for f, t in pick.items() if f not in skip),
                   key=lambda x: (x[2] or "9999", x[0]))
+
+
+def help_link(cfg, key, who):
+    """A link that lets one relative answer 'is this <person>?' for facefind's guesses, and nothing else."""
+    import secrets
+    tok = secrets.token_urlsafe(18)
+    with SHARE_LOCK:
+        rows = read_shares(cfg)
+        rows.append(dict(token=tok, file="help:" + key, created=time.strftime("%Y-%m-%d %H:%M"), note=who[:60],
+                         off="", views=0, downloads=0, last_used=""))
+        write_shares(cfg, rows)
+    return tok
+
+
+def help_items(cfg, key):
+    """The faces a helper is asked about: facefind's unchecked guesses of this person, surest first."""
+    import hashlib
+    name = cfg.people[key]["name"]
+    items = [g for grp in review_groups(cfg) if grp["person"] == name for g in grp["items"]]
+    items.sort(key=lambda g: -float(g["peak_score"]))
+    for g in items:
+        g["id"] = hashlib.sha1(f"{g['file']}|{g['peak_at']}|{g['box']}".encode()).hexdigest()[:12]
+    return items
+
+
+HELP_LOG = ["token", "file", "seconds", "person", "verdict", "when"]
+
+
+def help_log(cfg, row):
+    f = cfg.out / "helpers.csv"
+    new = not f.exists()
+    may_write(f)
+    with open(f, "a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(HELP_LOG)
+        w.writerow([row[k] for k in HELP_LOG])
+
+
+def help_undo(cfg, token):
+    """Take back every answer given through one helper link."""
+    f = cfg.out / "helpers.csv"
+    if not f.exists():
+        return 0
+    rows = list(csv.DictReader(open(f, encoding="utf-8")))
+    mine = {(r["file"], r["seconds"], r["person"]) for r in rows if r["token"] == token}
+    with CORR_LOCK:
+        cf = cfg.out / "corrections.csv"
+        cor = list(csv.DictReader(open(cf, encoding="utf-8"))) if cf.exists() else []
+        keep = [c for c in cor if (c["file"], c["seconds"], c["person"]) not in mine]
+        write_csv(cf, CORR_HEADER, [[c.get(k, "") for k in CORR_HEADER] for c in keep])
+    write_csv(f, HELP_LOG, [[r[k] for k in HELP_LOG] for r in rows if r["token"] != token])
+    return len(cor) - len(keep)
+
+
+def help_page_html(cfg, key, tok, items, who):
+    import html
+    e = html.escape
+    name = e(cfg.people[key]["name"])
+    cards = "".join(f"""<div class="c" id="c{g['id']}"><img loading="lazy" src="/h/{tok}/f/{g['id']}" alt="">
+      <div class="b"><button onclick="a('{g['id']}','yes')">Yes, {name}</button><button class="n" onclick="a('{g['id']}','no')">No</button>
+      <button class="s" onclick="a('{g['id']}','skip')">Not sure</button></div></div>""" for g in items[:30])
+    return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Is this {name}?</title><style>body{{font:16px system-ui,sans-serif;background:#f6f5f1;color:#222;
+margin:0;padding:16px}}@media(prefers-color-scheme:dark){{body{{background:#1c1c1c;color:#eee}}}}main{{max-width:1000px;margin:auto}}
+.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}}.c img{{width:100%;aspect-ratio:1;object-fit:contain;
+background:#000;border-radius:10px}}.b{{display:flex;gap:6px;margin-top:6px}}button{{flex:1;font:inherit;padding:10px 4px;border:0;
+border-radius:8px;background:#2e6e5e;color:#fff;cursor:pointer}}button.n{{background:#c0603a}}button.s{{background:#888}}
+.done{{opacity:.35}}.m{{opacity:.7}}</style></head><body><main><h2 style="margin:4px 0">Is this {name}?</h2>
+<p class="m">Hi {e(who)}! These are faces from family videos that might be {name} (the face in the yellow box). Tap an answer for each;
+“Not sure” is fine. Thank you!</p><div class="g">{cards or '<p>Nothing to look at right now. Thank you!</p>'}</div>
+<p class="m" id="more" hidden>All done on this page. <a href="">Load more</a></p></main><script>
+let left={min(30, len(items))};async function a(id,v){{const c=document.getElementById('c'+id);c.classList.add('done');
+c.querySelectorAll('button').forEach(b=>b.disabled=true);if(v!=='skip'){{await fetch('/h/{tok}/answer',{{method:'POST',
+headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{id,verdict:v}})}})}}if(--left<=0)document.getElementById('more').hidden=false}}
+</script></body></html>"""
 
 
 def share_lookup(cfg, token, count=None):

@@ -155,6 +155,11 @@ as a way to find footage of Rory's late father.
   /api/unshare (off, kept listed), /api/shares need login. Video page 'Share with family'; Settings lists all links.
   [ui] public_url = start of links. follow_moves rewrites shares.csv. nginx: share.pacehouse.com serves only that
   regex (GET/HEAD, 30 r/min burst 60, Cookie stripped, everything else 404); faces.* stays tailnet-only.
+- Helper links (`help_link`, shares.csv file='help:<key>', note = who): /h/<tok> shows up to 30 of `help_items` (that
+  person's unchecked guesses, surest first; id = sha1(file|peak_at|box)[:12]); /h/<tok>/f/<id> its face; POST
+  /h/<tok>/answer {id, yes|no} → add_correction + helpers.csv log (token, file, seconds, person, verdict, when);
+  `rematch_later` debounces one match. `help_undo` removes all of one helper's answers. Count = shares 'downloads'.
+  nginx share host allows GET /h/... and POST only to /h/<tok>/answer (2 KB).
 - Remote: contrib/nginx/faces.conf (tailnet-only allow 100.64.0.0/10, TLS 1.2+, HSTS, proxy_buffering off, 1 h
   timeouts, 200 MB uploads, certbot DNS-01 + cron renew with deploy hook in its header), tested with nginx 1.24.
   /video/<rel>?dl=1 sends Content-Disposition: attachment. `ui` warns when bound beyond localhost without a password.
