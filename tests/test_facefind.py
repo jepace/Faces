@@ -1218,7 +1218,7 @@ class TestVideoPagePlayer(unittest.TestCase):
     def test_inline_player(self):
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         a = html.index("async function loadVideoPage(file)")
-        body = html[a:html.index("\nasync function ", a + 10)]
+        body = html[a:html.index("\nfunction copyText", a)]
         self.assertIn('id="vpv"', body)
         self.assertIn("vpLoad(file)", body)
         self.assertNotIn("onclick=\"play('${f}',", body)   # moments seek the page's own player
