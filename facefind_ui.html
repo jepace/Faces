@@ -149,6 +149,7 @@ const pref=(k,d)=>{try{return localStorage.getItem('ff.'+k)??d}catch(e){return d
 const setPref=(k,v)=>{try{localStorage.setItem('ff.'+k,v)}catch(e){}};
 async function libData(){return cache.lib??=await (await fetch('/api/library')).json()}
 const procT=f=>(cache.lib&&cache.lib[f]&&cache.lib[f].m)||0;
+const niceD=d=>/^\d{4}-\d\d-\d\d$/.test(d)?new Date(d+'T12:00').toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}):/^\d{4}-\d\d$/.test(d)?new Date(d+'-15T12:00').toLocaleDateString(undefined,{year:'numeric',month:'long'}):d;
 const realDate=r=>r.date_from==='file time'?'':(dateOf(r)||'');
 const SORTS=[['recent','Recently processed'],['unsure','Least sure first'],['newest','Newest first'],['oldest','Oldest first'],['time','Most screen time'],['name','Name A–Z']];
 const sortSel=(id,key,def,skip=[])=>`<select id="${id}" title="Sort order">${SORTS.filter(([k])=>!skip.includes(k)).map(([k,v])=>`<option value="${k}" ${pref(key,def)===k?'selected':''}>${v}</option>`).join('')}</select>`;
@@ -470,9 +471,9 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
  const sure=sc>=.5?'sure':sc>=.42?'fairly sure':'not sure';
  return `<div class="card" id="pc_${btoa(unescape(encodeURIComponent(r.file))).replace(/[^a-z0-9]/gi,'')}">
   ${best&&best.box?`<div style="display:flex;gap:8px">${faceImg({file:r.file,start:best.start,peak_at:best.peak_at,box:best.box,frame_wh:best.frame_wh},p.name).replace('class="fimg"','class="fimg" style="width:96px;height:96px;object-fit:cover;border-radius:8px"')}
-   <div style="min-width:0"><b>${esc(p.name)}?</b> <span class="${sc<.42?'warn':'mut'}">${sure} (${sc.toFixed(2)})</span><br><span class="mut">${r.seconds_on_screen}s on screen${d?' · '+d:''}</span></div></div>`:
+   <div style="min-width:0"><b>${esc(p.name)}?</b> <span class="${sc<.42?'warn':'mut'}">${sure} (${sc.toFixed(2)})</span><br><span class="mut">${r.seconds_on_screen}s on screen</span></div></div>`:
    `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(q1(p.name))} @ ${r.best_at}')">`}
-  <div style="margin:6px 0" title="${esc(r.file)}"><b>${VL(r.file,nm)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
+  <div style="margin:6px 0" title="${esc(r.file)}"><b>${VL(r.file,nm)}</b><br>${d?`<b>${esc(niceD(d))}</b> · `:(dateOf(r)?`<span class="mut" title="only the file's own time: may be when it was copied">${esc(dateOf(r).slice(0,4))}? · </span>`:'<span class="mut">no date · </span>')}<span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
   <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(p.name))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
   <div class="bar2 pcb" style="margin-top:8px;min-height:40px"><button class="go" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
    <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
