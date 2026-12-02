@@ -251,6 +251,29 @@ class TestReelCards(unittest.TestCase):
             lib.close()
 
 
+class TestSearchReel(unittest.TestCase):
+    def test_two_names_together_become_clips(self):
+        lib = Library()
+        try:
+            cfg = lib.cfg
+            ff.write_csv(cfg.out / "index.csv", ["file", "start", "end", "type", "who", "said"], [
+                ["a.mp4", "0:00:10", "0:00:40", "face", "Tom", ""], ["a.mp4", "0:00:30", "0:01:00", "face", "Rory", ""],
+                ["b.mp4", "0:00:05", "0:00:50", "face", "Rory", ""],                   # Rory alone: not in the reel
+                ["c.mp4", "0:02:00", "0:02:20", "face", "Tom", ""], ["c.mp4", "0:02:10", "0:05:00", "face", "Rory", ""],
+                ["c.mp4", "0:02:12", "0:02:15", "speech", "", "Happy birthday!"]])
+            ff.write_csv(cfg.out / "dates.csv", ["file", "date", "source"],
+                         [["a.mp4", "2001-07-04", "name"], ["c.mp4", "1995-12-25", "you"]])
+            clips = ff.search_clips(cfg, {"people": ["Tom", "Rory"]})
+            self.assertEqual([c[1] for c in clips], ["c.mp4", "a.mp4"])        # oldest first, never b.mp4
+            d, f, st, ln = clips[1]
+            # together from 0:30 to 0:42 (Tom's last frame + the scan interval), padded 2 s each side
+            self.assertEqual((st, round(ln)), (28.0, 16))
+            clips = ff.search_clips(cfg, {"people": ["Tom", "Rory"], "q": "birthday"})   # names AND words
+            self.assertEqual([(c[1], c[2]) for c in clips], [("c.mp4", 130.0)])
+        finally:
+            lib.close()
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()

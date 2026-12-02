@@ -39,6 +39,10 @@ as a way to find footage of Rory's late father.
   name, relation, 'Home videos from Y to Y', clip count; never born–died: it read like a headstone) and `make_card`
   2.5 s before each new source video (`nice_date`, catalog title · place). reel_s counts the cards. clips_sig salt
   'intro2' rebuilds old reels once. The person page (/p/) also shows no born–died. TestReelIntro, TestReelCards.
+- Search reels: Search → 'Make a reel of these' → /api/search_reel writes out/reels/search-<slug>.json {title, q,
+  people, mode (together when 2+ names)} and starts `reel search-<slug>`. `search_clips` turns SearchIndex rows
+  (each now has `end`) into padded, merged, date-ordered clips; `cut_reel` is shared with person reels (intro_fn
+  differs). `reels` rebuilds them when their clips change; Reels tab shows titles (status reeltitle), no ✗ buttons.
 - Person pages (`person_page_link`, shares.csv file='person:<key>', note='guesses' = include unconfirmed):
   /p/<tok> (page: picture, About, reel, videos), /p/<tok>/v/<n> (by index in `person_videos`, never by name),
   /reel, /pic. Default = videos with a ✓ only. /s/ and /p/ tokens can't be swapped. Card on the person page.

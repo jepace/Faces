@@ -1570,12 +1570,15 @@ class SearchIndex:
                 by = {}
                 for m in out:
                     by.setdefault(m["file"], []).extend(m["iv"])
-                out = [dict(file=f, t=a, kind="speech", said=said) for f, a, b, _, said, low in self.speech
+                out = [dict(file=f, t=a, end=b, kind="speech", said=said) for f, a, b, _, said, low in self.speech
                        if f in by and hit(low) and any(a <= y + 2 and b >= x - 2 for x, y in by[f])]
         elif alts:
-            out = [dict(file=f, t=a, kind="speech", said=said) for f, a, b, _, said, low in self.speech if hit(low)]
-        for m in out:
-            m.pop("iv", None)
+            out = [dict(file=f, t=a, end=b, kind="speech", said=said) for f, a, b, _, said, low in self.speech
+                   if hit(low)]
+        for m in out:   # where each moment ends (so a reel can be cut from any search)
+            iv = m.pop("iv", None)
+            m.setdefault("end", m.get("until") or (m["t"] + m["secs"] if "secs" in m else
+                                                  max(b for _, b in iv) if iv else m["t"] + 6))
         # order the videos, then moments within each video by time
         files = list(dict.fromkeys(m["file"] for m in out))
 
@@ -2978,6 +2981,39 @@ def reel_clips(cfg, name, pad=2, min_length=2, max_clip=60):
     return merged
 
 
+def search_clips(cfg, spec, pad=2, min_length=2, max_clip=60):
+    """The clips of a reel made from a search (words and/or people, e.g. Tom and Rory together)."""
+    people = spec.get("people") or []
+    mode = spec.get("mode") or ("together" if len(people) > 1 else "any")
+    rows = SearchIndex().search(cfg, spec.get("q", ""), people, mode, "oldest", {}, {})
+    skip = excluded(cfg) | set(dupes(cfg))
+    clips = []
+    for m in rows:
+        if m["file"] in skip:
+            continue
+        s0, s1 = max(0.0, m["t"] - pad), min(m["end"], m["t"] + max_clip) + pad
+        if s1 - s0 >= min_length:
+            clips.append((video_date(cfg, m["file"]), m["file"], s0, min(s1 - s0, max_clip)))
+    clips.sort()
+    merged = []
+    for c in clips:
+        if merged and merged[-1][1] == c[1] and c[2] <= merged[-1][2] + merged[-1][3]:
+            d, f, st, ln = merged[-1]
+            merged[-1] = (d, f, st, min(max_clip * 3, max(ln, c[2] + c[3] - st)))
+        else:
+            merged.append(c)
+    return merged
+
+
+def reel_spec(cfg, key):
+    """A reel made from a search: out/reels/<key>.json = {title, q, people, mode}."""
+    f = cfg.out / "reels" / f"{key}.json"
+    try:
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else None
+    except ValueError:
+        return None
+
+
 def clips_sig(merged, extra=""):
     import hashlib
     return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro2" + extra)
@@ -3085,7 +3121,10 @@ def make_card(cfg, date, file, dest):
 
 
 def cmd_reel(cfg, a):
-    """Cut every appearance of one person into one date-ordered video."""
+    """Cut every appearance of one person (or every moment a search finds) into one date-ordered video."""
+    spec = reel_spec(cfg, a.person) if a.person.startswith("search-") else None
+    if spec is not None:
+        return reel_from_spec(cfg, a, a.person, spec)
     who = a.person.lower()
     match = [p for k, p in cfg.people.items() if who in (k.lower(), p["name"].lower())]
     if not match:
@@ -3101,6 +3140,26 @@ def cmd_reel(cfg, a):
     print(f"{name}: {len(merged)} clips, {fmt_t(total)} total, "
           f"{merged[0][0]} to {merged[-1][0]}")
     key = next(k for k, p in cfg.people.items() if p is match[0])
+    cut_reel(cfg, a, key, merged, lambda dest: make_intro(cfg, key, merged, dest))
+
+
+def reel_from_spec(cfg, a, key, spec):
+    merged = search_clips(cfg, spec, a.pad, a.min_length, a.max_clip)
+    if not merged:
+        sys.exit(f"Nothing found for that search, so no reel ({spec.get('title', '')}).")
+    print(f"{spec.get('title')}: {len(merged)} clips, {fmt_t(sum(c[3] for c in merged))} total")
+    people = [k for k, p in cfg.people.items() if p["name"] in (spec.get("people") or [])]
+
+    def intro(dest):
+        y0, y1 = merged[0][0][:4], merged[-1][0][:4]
+        lines = [(spec.get("title") or "Highlights", 60, "white"),
+                 (f"Home videos from {y0} to {y1}" if y0 != y1 else f"Home videos from {y0}", 30, "0xbbbbbb"),
+                 (f"{len(merged)} clips · {fmt_t(sum(c[3] for c in merged)).lstrip('0:') or '0'}", 24, "0x999999")]
+        return make_slide(cfg, lines, dest, pic=person_picture_file(cfg, people[0]) if len(people) == 1 else None)
+    cut_reel(cfg, a, key, merged, intro)
+
+
+def cut_reel(cfg, a, key, merged, intro_fn):
     rdir = cfg.out / "reels"
     rdir.mkdir(parents=True, exist_ok=True)
     out = rdir / f"{key}.mp4"
@@ -3116,7 +3175,7 @@ def cmd_reel(cfg, a):
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         parts, used = [], []
         intro = os.path.join(td, "00000_intro.mp4")
-        lead = make_intro(cfg, key, merged, intro) if not getattr(a, "no_intro", False) else 0.0
+        lead = intro_fn(intro) if not getattr(a, "no_intro", False) else 0.0
         if lead:
             parts.append(intro)
             print(f"  title slide ({lead:.0f}s)")
@@ -3178,10 +3237,13 @@ def cmd_reels(cfg, a):
     """Rebuild highlight reels whose clips have changed (after your ✓/✗ answers). Runs after match."""
     rdir = cfg.out / "reels"
     for mp4 in sorted(rdir.glob("*.mp4")) if rdir.exists() else []:
-        if mp4.name.endswith(".part.mp4") or mp4.stem not in cfg.people:
+        if mp4.name.endswith(".part.mp4"):
             continue
-        p = cfg.people[mp4.stem]
-        merged = reel_clips(cfg, p["name"])
+        spec = reel_spec(cfg, mp4.stem) if mp4.stem.startswith("search-") else None
+        if spec is None and mp4.stem not in cfg.people:
+            continue
+        p = {"name": spec.get("title", mp4.stem)} if spec is not None else cfg.people[mp4.stem]
+        merged = search_clips(cfg, spec) if spec is not None else reel_clips(cfg, p["name"])
         sigf = rdir / f"{mp4.stem}.sig"
         if sigf.exists() and sigf.read_text().strip() == clips_sig(merged):
             continue
@@ -3714,6 +3776,8 @@ def cmd_ui(cfg, a):
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
             reelv={f.name: int(f.stat().st_mtime) for f in (cfg.out / "reels").glob("*.mp4")},
+            reeltitle={f.stem: (reel_spec(cfg, f.stem) or {}).get("title", f.stem) if f.stem.startswith("search-")
+                       else cfg.people.get(f.stem, {}).get("name", f.stem) for f in (cfg.out / "reels").glob("*.mp4")},
             jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)), public_url=cfg.public_url)
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -3985,15 +4049,17 @@ def cmd_ui(cfg, a):
                                       "indexed": bool(searcher.key), "rows": res[(page - 1) * per:page * per]})
                 if path.startswith("/api/reel/"):   # a reel's clips, and whether your answers changed them
                     key = path[10:]
+                    spec = reel_spec(cfg, key) if key.startswith("search-") else None
                     p = cfg.people.get(key)
                     f = cfg.out / "reels" / f"{key}.csv"
-                    if not p or not f.exists():
+                    if not (p or spec) or not f.exists():
                         return self.send({"clips": [], "stale": False})
                     sigf = cfg.out / "reels" / f"{key}.sig"
+                    now = search_clips(cfg, spec) if spec else reel_clips(cfg, p["name"])
                     stale = not sigf.exists() or ((cfg.out / "segments.csv").exists() and
-                                                  sigf.read_text().strip() != clips_sig(reel_clips(cfg, p["name"])))
+                                                  sigf.read_text().strip() != clips_sig(now))
                     return self.send({"clips": list(csv.DictReader(open(f, encoding="utf-8"))), "stale": stale,
-                                      "name": p["name"]})
+                                      "name": p["name"] if p else spec.get("title", key), "search": spec})
                 if path == "/api/later":   # the 'set aside for later' shelf
                     return self.send(read_later(cfg)[::-1])
                 if path == "/api/video":   # everything about one video, for its page
@@ -4258,6 +4324,22 @@ def cmd_ui(cfg, a):
                 n = help_undo(cfg, json.loads(self.body())["token"])
                 rematch_later(5)
                 return self.send({"ok": True, "removed": n})
+            if path == "/api/search_reel":   # a reel from any search (usually two or more names together)
+                j = json.loads(self.body())
+                people = [x for x in (j.get("people") or []) if x in {p["name"] for p in cfg.people.values()}]
+                spec = dict(title=str(j.get("title") or " & ".join(people) or j.get("q") or "Highlights")[:80],
+                            q=str(j.get("q") or "")[:200], people=people, mode=j.get("mode") if j.get("mode") in
+                            ("together", "video", "any") else "together")
+                if not spec["q"] and not people:
+                    raise ValueError("search for some words or people first")
+                rd = cfg.out / "reels"
+                rd.mkdir(parents=True, exist_ok=True)
+                key, n = "search-" + slug(spec["title"]), 2
+                while (rd / f"{key}.json").exists() and reel_spec(cfg, key) != spec:
+                    key, n = f"search-{slug(spec['title'])}{n}", n + 1
+                (rd / f"{key}.json").write_text(json.dumps(spec), encoding="utf-8")
+                start("reel", ["reel", key, str(cfg.path), "--captions"])
+                return self.send({"ok": True, "key": key})
             if path == "/api/person_page":   # a page about one person, for family
                 j = json.loads(self.body())
                 if j.get("key") not in cfg.people:
