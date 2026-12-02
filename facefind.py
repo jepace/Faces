@@ -1223,7 +1223,7 @@ def load_refs(cfg, quiet=False):
     n = sum(len(v) for v in refs.values())
     few = sorted(refs.items(), key=lambda kv: len(kv[1]))[:3]
     few_txt = ", ".join("%s %d" % (cfg.people[k]["name"], len(v)) for k, v in few)
-    print(f"  {len(refs)} people, {n} reference faces" + (f" (fewest: {few_txt})" if len(refs) > 3 else ""))
+    print(f"  {len(refs)} people, {n} photos/named faces" + (f" (fewest: {few_txt}; ✓ answers are added below)" if len(refs) > 3 else ""))
     if aside:
         print(f"  {len(aside)} photo{'s' if len(aside) > 1 else ''} not used because they don't look like the "
               f"rest of that person's (outlined on their People page)")
@@ -2037,6 +2037,10 @@ def cmd_match(cfg, a):
     if corr:
         print(f"  + your corrections: {sum(len(v) for v in yes.values())} ✓ (used as references), "
               f"{sum(len(v) for v in no.values())} ✗ (faces that are NOT that person)")
+    if refs:   # the real totals: photos + named + ✓ faces, after ✗ and outliers
+        few = sorted(refs.items(), key=lambda kv: len(kv[1]))[:3]
+        print(f"  In all: {sum(len(v) for v in refs.values())} reference faces for {len(refs)} people (fewest: "
+              + ", ".join("%s %d" % (cfg.people[k]["name"], len(v)) for k, v in few) + ")")
     if not refs:   # nobody to look for (yet, or any more): clear old results, keep 'Faces to name' current
         o = cfg.out
         print("  Nobody has reference faces right now, so no one is matched. Name faces on the People tab.")

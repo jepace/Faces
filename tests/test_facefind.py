@@ -1232,3 +1232,11 @@ class TestStatusIsQuick(unittest.TestCase):
         self.assertIn("st = status_now()", src)
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         self.assertNotRegex(html, r"\$\('#[\w-]+'\)\.value")   # a page that's gone can't throw 'null.value'
+
+
+class TestRefCountsSayWhat(unittest.TestCase):
+    """'fewest: Gale Caswell 1' counted photos only, before her hundreds of ✓ faces (user report)."""
+    def test_wording(self):
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind.py")).read()
+        self.assertIn("photos/named faces", src)
+        self.assertIn("In all: ", src)
