@@ -986,6 +986,27 @@ class FaceDB:
             else:
                 self.a[k] = np.zeros((0, w) if w > 1 else (0,), dt)
 
+    def consistent(self, have, sample=300):
+        """Do the flat files still line up with the .npz files (the source of truth)? Checks the first and last
+        face of up to `sample` videos spread over the library, and the files' lengths."""
+        n = self.meta["n"]
+        for k, (dt, w) in self.FIELDS.items():
+            f = self._path(k)
+            if n and (not f.exists() or f.stat().st_size < n * w * np.dtype(dt).itemsize):
+                return False
+        names = sorted(r for r in self.meta["videos"] if r in have and self.meta["videos"][r]["n"])
+        for r in names[::max(1, len(names) // sample)]:
+            try:
+                d, g = np.load(have[r][0]), self.get(r)
+                box = np.asarray(d["box"], np.float32).reshape(-1, 4)
+                if len(box) != len(g["box"]) or not (np.allclose(box[[0, -1]], g["box"][[0, -1]]) and
+                                                      np.allclose(np.asarray(d["emb"], np.float16).reshape(-1, 128)[[0, -1]],
+                                                                  g["emb"][[0, -1]])):
+                    return False
+            except Exception:
+                return False
+        return True
+
     def get(self, r):
         """One video's faces, like its .npz: t, box, emb, score, duration, interval, frame_wh."""
         v = self.meta["videos"].get(r)
@@ -1019,11 +1040,21 @@ class FaceDB:
             vids = db.meta["videos"]
             gone = [r for r in vids if r not in have]
             new = [r for r in have if r not in vids or abs(vids[r]["mtime"] - have[r][1]) > 1e-3]
-            if db.meta.get("tfix") != 1:   # older databases hold times half an interval early: rebuild once
+            if db.meta.get("tfix") != 1 or (db.meta.get("checked") != 2 and not db.consistent(have)):
+                # older databases hold times half an interval early, or an interrupted update left the files
+                # out of step (fingerprints paired with the wrong faces' boxes): rebuild from the .npz files
+                if not quiet or len(have) > 200:
+                    print("  Rebuilding the face database from the scan files (one time)...", flush=True)
                 gone, new = list(vids), list(have)
                 vids = {}
                 db.meta.update(n=0, gen=db.meta["gen"] + 1, tfix=1)
+            first_check = db.meta.get("checked") != 2
+            db.meta["checked"] = 2
             if not gone and not new:
+                if first_check:   # remember that it's been checked
+                    tmp = db.dir / "meta.json.part"
+                    tmp.write_text(json.dumps(db.meta))
+                    os.replace(tmp, db.dir / "meta.json")
                 return db
             live = sum(v["n"] for r, v in vids.items() if r not in gone and r not in new)
             if db.meta["n"] and (live + 1) / (db.meta["n"] + 1) < 0.6:   # lots of dead space: rebuild
@@ -1035,26 +1066,41 @@ class FaceDB:
             if len(new) > 200 or (not quiet and len(new) > 20):
                 print(f"  Adding {len(new)} scanned videos to the face database (one time; later runs only add new ones)...",
                       flush=True)
-            fhs = {k: open(db._path(k, gen), "ab") for k in FaceDB.FIELDS}
+            fhs = {}
+            for k, (dt, w) in FaceDB.FIELDS.items():
+                # exactly as long as the database says: whatever an interrupted update left behind is cut off,
+                # so new faces start where the database thinks they do
+                f = db._path(k, gen)
+                fh = open(f, "r+b" if f.exists() else "w+b")
+                fh.truncate(n * w * np.dtype(dt).itemsize)
+                fh.seek(0, os.SEEK_END)
+                fhs[k] = fh
             try:
                 for i, r in enumerate(sorted(new)):
                     if len(new) > 200 and i and i % 250 == 0:
                         print(f"  face database: {i} of {len(new)} videos added", flush=True)
-                    try:
+                    try:   # read everything first, check it fits together, then write: never half a video
                         d = np.load(have[r][0])
-                        k = len(d["t"])
-                        fhs["emb"].write(np.asarray(d["emb"], np.float16).reshape(-1, 128).tobytes())
+                        emb = np.asarray(d["emb"], np.float16).reshape(-1, 128)
                         t = np.asarray(d["t"], np.float32)
                         if "tmid" not in d.files:   # scanned before the time fix
                             t = t + np.float32(d["interval"]) / 2
-                        fhs["t"].write(t.tobytes())
-                        fhs["box"].write(np.asarray(d["box"], np.float32).reshape(-1, 4).tobytes())
-                        fhs["score"].write(np.asarray(d["score"], np.float16).tobytes())
-                        vids[r] = dict(start=n, n=k, mtime=have[r][1], duration=float(d["duration"]),
-                                       interval=float(d["interval"]), wh=[int(x) for x in d["frame_wh"]])
-                        n += k
+                        box = np.asarray(d["box"], np.float32).reshape(-1, 4)
+                        sc = np.asarray(d["score"], np.float16).reshape(-1)
+                        info = dict(duration=float(d["duration"]), interval=float(d["interval"]),
+                                    wh=[int(x) for x in d["frame_wh"]])
+                        k = len(t)
+                        if not (len(emb) == len(box) == len(sc) == k):
+                            raise ValueError(f"face lists of different lengths in {have[r][0]}")
                     except Exception:
                         log_error(cfg, "face database", r)
+                        continue
+                    fhs["emb"].write(emb.tobytes())
+                    fhs["t"].write(t.tobytes())
+                    fhs["box"].write(box.tobytes())
+                    fhs["score"].write(sc.tobytes())
+                    vids[r] = dict(start=n, n=k, mtime=have[r][1], **info)
+                    n += k
             finally:
                 for fh in fhs.values():
                     fh.close()
@@ -4074,6 +4120,12 @@ def cmd_ui(cfg, a):
                 if path == "/api/onthisday":
                     how, items = on_this_day(cfg)
                     return self.send({"how": how, "items": items})
+                if path == "/api/answers_by_day":   # how many ✓ / ✗ / not-a-face answers you gave each day
+                    days = {}
+                    for c in read_corrections(cfg):
+                        d = days.setdefault((c.get("added") or "")[:10] or "unknown", {"yes": 0, "no": 0, "noface": 0})
+                        d[c["verdict"]] += 1
+                    return self.send(sorted(([k, v] for k, v in days.items()), reverse=True))
                 if path == "/api/backups":
                     return self.send({"dir": str(backup_dir(cfg)), "keep": int(cfg.backup.get("keep", 30)),
                                       "list": [dict(name=x.name, when=time.strftime("%Y-%m-%d %H:%M",
@@ -4410,6 +4462,18 @@ def cmd_ui(cfg, a):
                     if it["person"] in cfg.people and it["verdict"] in ("yes", "no", "noface"):
                         add_correction(cfg, it["file"], float(it["t"]), it["person"], it["verdict"], it.get("box", ""))
                 return self.send({"ok": True, "n": len(j["items"])})
+            if path == "/api/undo_day":   # take back every answer given on one day (e.g. while pictures were wrong)
+                day = str(json.loads(self.body()).get("day", ""))
+                if not re.fullmatch(r"\d{4}-\d\d-\d\d|unknown", day):
+                    raise ValueError("a day like 2026-12-01")
+                make_backup(cfg, "before-undo-" + day, force=True)   # so this can be undone too
+                with CORR_LOCK:
+                    f = cfg.out / "corrections.csv"
+                    rows = list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
+                    keep = [x for x in rows if ((x.get("added") or "")[:10] or "unknown") != day]
+                    write_csv(f, CORR_HEADER, [[x.get(k, "") for k in CORR_HEADER] for x in keep])
+                start("match", ["match", str(cfg.path), "--then-others"])
+                return self.send({"ok": True, "removed": len(rows) - len(keep)})
             if path == "/api/backup_now":
                 d = make_backup(cfg, "by-hand", force=True)
                 return self.send({"ok": True, "name": d.name})

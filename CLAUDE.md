@@ -249,6 +249,12 @@ as a way to find footage of Rory's late father.
   `FaceDB.sync(cfg)` folds new/changed .npz in (append; re-scans supersede; deleted ones drop; compaction to a
   new generation when <60% live; a `.lock` keeps one writer; readers see old or new meta, never half). The .npz
   files stay the source of truth. match / others / corrections / faces_at read `db.get(r)`, never np.load.
+- FaceDB integrity (the 'no picture' + 'matching non-faces' bug): meta.n is written only at the end, so an interrupted
+  update used to leave extra bytes that the next append ('ab') kept, pairing fingerprints with other faces' boxes.
+  Now each .bin is truncated to n*width before appending, a video's arrays are all read and length-checked before
+  any write, and `consistent()` (first/last face of ≤300 videos vs their .npz, and file sizes) runs once (meta
+  checked=2); out of step → full rebuild. Settings 'Your answers, by day' (/api/answers_by_day, /api/undo_day,
+  backup first) takes back answers given on wrong pictures. TestFaceDB.
 - match clusters every appearance's peak face per person (`review_clusters`) into segments.csv `rgroup`, so
   `review_groups` is a cheap filter (30k appearances in ~0.1 s). After match, `thumbs` runs in the background and
   pre-cuts every Review picture (`crop_path`, same key as /api/crop), biggest groups first.

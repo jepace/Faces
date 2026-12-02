@@ -828,6 +828,8 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
     <span class="mut">keep</span><input id="bkkeep" type="number" min="1" style="width:70px"><button class="go" onclick="saveBk()">Save</button>
     <button class="go" style="background:var(--mut)" onclick="post('/api/backup_now',{}).then(j=>{$('#bkm').textContent=j.ok?'Backed up ✓':j.error;loadBackups()})">Back up now</button><span id="bkm" class="mut"></span></div>
    <div id="bklist" style="margin-top:8px;max-height:260px;overflow:auto"></div></div>
+  <div class="card"><b>Your answers, by day</b> <span class="mut">(✓ yes · ✗ no · not a face). Taking back a day's answers keeps a backup first.</span>
+   <div id="aday" style="margin-top:8px;max-height:260px;overflow:auto"></div></div>
   <div class="card" id="famcard"></div>
   <div class="card"><b>Share links you've given out</b> <span class="mut">(turn any off here)</span><div id="shares" style="margin-top:8px"></div></div>
   <div class="card"><b>Password</b> <span class="mut">${S.login?'The page asks for it. Changing it logs everyone out.':'<span class="warn">None set: anyone who can reach this page can use it.</span>'}</span>
@@ -841,7 +843,7 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
    (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
  h+=`<p class="mut">These are saved straight into ${esc(S.config)}. You can also edit that file by hand; the page picks up changes.</p>`;
  $('#settings').innerHTML=h;
- loadShares();loadBackups();loadFamilyCard();
+ loadShares();loadBackups();loadFamilyCard();loadAnswerDays();
  for(const i of $('#settings').querySelectorAll('[data-k]'))if(['videos','more_videos','tmp','whisper','model'].includes(i.dataset.k)){
   i.readOnly=true;i.disabled=true;i.title='Change this in facefind.toml on Tigger: for safety the page can\'t change folders or programs.';
   i.insertAdjacentHTML('afterend','<div class="mut small">set in facefind.toml (the page can\'t change folders or programs)</div>')}
@@ -1078,6 +1080,11 @@ async function saveBk(){let j=await post('/api/setting',{section:'backup',key:'d
  if(j.ok)j=await post('/api/setting',{section:'backup',key:'keep',value:+$('#bkkeep').value||30});$('#bkm').textContent=j.ok?'Saved ✓':(j.error||'not saved');loadBackups()}
 async function restoreBk(n){if(!confirm('Put this backup back? Your answers, people, notes and reference photos go back to how they were then. (What you have now is backed up first, so you can undo this.)'))return;
  const j=await post('/api/restore',{name:n});$('#bkm').textContent=j.ok?'Restored ✓ — re-matching now (see Home)':(j.error||'failed');loadBackups()}
+async function loadAnswerDays(){const el=$('#aday');if(!el)return;const d=await (await fetch('/api/answers_by_day')).json();
+ el.innerHTML=d.length?`<table class="jtab" style="width:100%">${d.map(([day,c])=>`<tr><td>${esc(day)}</td><td class="mut">✓ ${c.yes} · ✗ ${c.no} · not a face ${c.noface}</td>
+  <td style="text-align:right"><button class="go" style="background:var(--warn);padding:3px 10px" onclick="undoDay('${esc(q1(day))}',${c.yes+c.no+c.noface})">Take back that day's answers</button></td></tr>`).join('')}</table>`:'<p class="mut">No answers yet.</p>'}
+async function undoDay(day,n){if(!confirm(`Take back all ${n} answers you gave on ${day}? (A backup is made first, so you can restore them.)`))return;
+ const j=await post('/api/undo_day',{day});if(j.ok){alert(`${j.removed} answers taken back. Re-matching now.`);cache.corrections=undefined;loadAnswerDays();loadBackups()}}
 async function loadFamilyCard(){const el=$('#famcard');if(!el)return;const [f,all]=await Promise.all([fetch('/api/family').then(r=>r.json()),fetch('/api/shares').then(r=>r.json())]);
  const cur=all.find(x=>x.file==='family'&&x.off!=='1'),nv=f.items.filter(x=>x.kind==='video').length,nr=f.items.length-nv;
  el.innerHTML=`<b>Family page</b> <span class="mut">one link for everyone: the videos and reels you tick “On the family page” (${nv} video${nv==1?'':'s'}, ${nr} reel${nr==1?'':'s'} so far), by year</span>

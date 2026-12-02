@@ -364,6 +364,72 @@ class TestPageDoesntMove(unittest.TestCase):
         self.assertIn("gone(el)", ui)
 
 
+class TestFaceDB(unittest.TestCase):
+    """An interrupted update left the face database's files out of step: fingerprints paired with other faces'
+    boxes, so junk got matched and pictures came out empty ('no picture')."""
+
+    def make(self, lib, name, k, seed):
+        rng = np.random.default_rng(seed)
+        f = lib.cfg.faces_dir / f"{name}.npz"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(f, t=np.arange(k, dtype=np.float32) * 2 + 1, box=rng.uniform(0, 500, (k, 4)).astype(np.float32),
+                 score=np.full(k, 0.9, np.float32), emb=rng.normal(size=(k, 128)).astype(np.float16),
+                 duration=np.float32(k * 2), frame_wh=np.array([640, 480], np.int32), interval=np.float32(2), tmid=np.int8(1))
+        return f
+
+    def check(self, lib, names):
+        db = ff.FaceDB(lib.cfg)
+        for n in names:
+            d, g = np.load(lib.cfg.faces_dir / f"{n}.npz"), db.get(n)
+            self.assertTrue(np.allclose(d["box"], g["box"]), n)
+            self.assertTrue(np.allclose(d["emb"], g["emb"]), n)
+
+    def test_leftovers_from_an_interrupted_update_dont_shift_faces(self):
+        lib = Library()
+        try:
+            self.make(lib, "a", 5, 1)
+            ff.FaceDB.sync(lib.cfg, quiet=True)
+            db = ff.FaceDB(lib.cfg)
+            for k, (dt, w) in ff.FaceDB.FIELDS.items():   # an update that died halfway: bytes written, never recorded
+                with open(db._path(k), "ab") as fh:
+                    fh.write(np.zeros(3 * w, dt).tobytes())
+            self.make(lib, "b", 4, 2)
+            ff.FaceDB.sync(lib.cfg, quiet=True)
+            self.check(lib, ["a", "b"])
+        finally:
+            lib.close()
+
+    def test_a_database_already_out_of_step_is_rebuilt(self):
+        lib = Library()
+        try:
+            for i, n in enumerate("abc"):
+                self.make(lib, n, 4 + i, i)
+            ff.FaceDB.sync(lib.cfg, quiet=True)
+            db = ff.FaceDB(lib.cfg)
+            f = db._path("box")                              # boxes shifted by one face, as on Tigger
+            raw = f.read_bytes()
+            f.write_bytes(raw[16:] + raw[:16])
+            meta = json.loads((db.dir / "meta.json").read_text())
+            meta.pop("checked", None)
+            (db.dir / "meta.json").write_text(json.dumps(meta))
+            ff.FaceDB.sync(lib.cfg, quiet=True)
+            self.check(lib, list("abc"))
+        finally:
+            lib.close()
+
+    def test_a_damaged_scan_file_doesnt_half_write(self):
+        lib = Library()
+        try:
+            self.make(lib, "a", 5, 1)
+            bad = lib.cfg.faces_dir / "b.npz"
+            np.savez(bad, t=np.arange(3, dtype=np.float32), emb=np.zeros((3, 128), np.float16))   # no boxes
+            self.make(lib, "c", 4, 3)
+            ff.FaceDB.sync(lib.cfg, quiet=True)
+            self.check(lib, ["a", "c"])
+        finally:
+            lib.close()
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()
@@ -511,6 +577,22 @@ class TestWebPage(unittest.TestCase):
         left = [c for c in ff.read_corrections(cfg) if c["file"] == "u.mp4"]
         self.assertEqual([c["seconds"] for c in left], ["20.0"])
         self.assertEqual(len(ff.read_corrections(cfg)), before - 2)
+
+    def test_take_back_one_days_answers(self):
+        cfg = self.lib.cfg
+        cf = cfg.out / "corrections.csv"
+        keep_rows = list(csv.DictReader(open(cf))) if cf.exists() else []
+        rows = keep_rows + [dict(file="d.mp4", seconds="1.0", time="0:00:01", person="dad", verdict="noface",
+                                 added="2026-11-30 10:00", box=""),
+                            dict(file="d.mp4", seconds="2.0", time="0:00:02", person="dad", verdict="yes",
+                                 added="2026-12-01 09:00", box="")]
+        ff.write_csv(cf, ff.CORR_HEADER, [[r.get(k, "") for k in ff.CORR_HEADER] for r in rows])
+        days = dict((d, c) for d, c in json.loads(self.get("/api/answers_by_day")[1]))
+        self.assertEqual(days["2026-11-30"]["noface"], 1)
+        self.assertEqual(self.post("/api/undo_day", {"day": "2026-11-30"})["removed"], 1)
+        left = [c for c in ff.read_corrections(cfg) if c["file"] == "d.mp4"]
+        self.assertEqual([c["added"][:10] for c in left], ["2026-12-01"])          # other days untouched
+        self.assertTrue(any("before-undo-2026-11-30" in b.name for b in ff.list_backups(cfg)))
 
     def test_review_later_and_bring_back(self):
         it = {"file": "x.mp4", "person": "Dad", "t": 5}
