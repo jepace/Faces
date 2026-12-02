@@ -319,6 +319,37 @@ class TestReelsDontGuess(unittest.TestCase):
             lib.close()
 
 
+class TestDates(unittest.TestCase):
+    def test_no_dates_from_the_future(self):
+        import datetime as dt
+        lib = Library()
+        try:
+            cfg = lib.cfg
+            nxt = str(dt.date.today().year + 1)
+            for n in ("plain.mp4", f"Trip {nxt}-07-04.mp4", "1998-06-01 party.mp4", "reset.mp4", "saved.mp4"):
+                (lib.dir / "vids" / n).write_bytes(b"x")
+            os.utime(lib.dir / "vids" / "plain.mp4", (1e9, 1e9))                    # file time: 2001
+            meta = {"plain.mp4": f"{nxt}-01-01", "reset.mp4": "1980-01-01"}       # what the cameras claim
+            real = ff.ffprobe_date
+            ff.ffprobe_date = lambda path: meta.get(Path(path).name, "")
+            ff.write_csv(cfg.out / "dates.csv", ["file", "date", "source"],
+                         [["saved.mp4", f"{nxt}-03-03", "metadata"]])             # saved earlier, before this rule
+            try:
+                d = ff.update_dates(cfg, ["plain.mp4", f"Trip {nxt}-07-04.mp4", "1998-06-01 party.mp4", "reset.mp4",
+                                          "saved.mp4"])
+            finally:
+                ff.ffprobe_date = real
+            self.assertEqual(d["plain.mp4"], ("2001-09-09", "file time"))         # future metadata ignored
+            self.assertEqual(d[f"Trip {nxt}-07-04.mp4"][1], "file time")           # future name ignored
+            self.assertEqual(d["1998-06-01 party.mp4"], ("1998-06-01", "name"))
+            self.assertEqual(d["reset.mp4"][1], "file time")                       # a camera's clock reset ignored
+            self.assertNotEqual(d["saved.mp4"][0], f"{nxt}-03-03")                 # re-worked out
+            self.assertFalse(ff.plausible_date(f"{nxt}"))
+            self.assertTrue(ff.plausible_date(time.strftime("%Y-%m-%d")))           # today is fine
+        finally:
+            lib.close()
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()

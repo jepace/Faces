@@ -114,7 +114,8 @@ function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.in
   const sec=el.closest('section');requestAnimationFrame(()=>scrollTo(0,sec?Math.max(0,sec.getBoundingClientRect().top+scrollY-$('#top').offsetHeight-8):0))};
  el.querySelectorAll('button[data-p]').forEach(b=>b.onclick=()=>to(+b.dataset.p));
  const inp=el.querySelector('input');inp.onchange=()=>to(+inp.value);inp.onkeydown=e=>{if(e.key==='Enter')to(+inp.value)}}
-function guessDate(f){const m=f.match(/((?:19|20)\d\d)(?:[-_. ]?(\d\d))?(?:[-_. ]?(\d\d))?/);return m?[m[1],m[2],m[3]].filter(Boolean).join('-'):''}
+function guessDate(f){const m=f.match(/((?:19|20)\d\d)(?:[-_. ]?(\d\d))?(?:[-_. ]?(\d\d))?/);if(!m)return '';
+ const d=[m[1],m[2],m[3]].filter(Boolean).join('-');return d>new Date().toISOString().slice(0,d.length)?'':d}   // never a date from the future
 const dateOf=r=>r.date||guessDate(r.file);
 const thumbOf=r=>r.thumbnail?'/out/'+enc('thumbs/'+r.thumbnail.split('thumbs/').pop()):'';
 const q1=s=>String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'");

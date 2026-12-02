@@ -1897,6 +1897,16 @@ def ffprobe_date(path):
     return ""
 
 
+def plausible_date(d, source=""):
+    """A date that could be when a home video was filmed: not after today (a camera with a wrong clock says
+    2087), and not a clock's 'zero' (1904/1970/1980-01-01, left by cameras whose battery died)."""
+    if not d or not re.fullmatch(r"\d{4}(-\d\d(-\d\d)?)?", d):
+        return False
+    if d > time.strftime("%Y-%m-%d")[:len(d)] or d[:4] < "1900":
+        return False
+    return not (source != "you" and d in ("1904-01-01", "1970-01-01", "1980-01-01"))
+
+
 def update_dates(cfg, rels):
     """dates.csv: when each video was shot. Rows you edit (set source to "you") are kept.
     Otherwise: a date in the file/folder name, then the video's own metadata, then file time.
@@ -1910,23 +1920,24 @@ def update_dates(cfg, rels):
     rows, probed = [], 0
     for r in rels:
         o = old.get(r)
-        if o and (o.get("source") == "you" or o.get("source") in ("name", "metadata")):
-            rows.append([r, o["date"], o["source"]])
+        if o and (o.get("source") == "you" or (o.get("source") in ("name", "metadata")
+                                               and plausible_date(o["date"], o["source"]))):
+            rows.append([r, o["date"], o["source"]])   # (a saved date from the future is worked out again)
             continue
         d = path_date(r)
-        if d:
+        if plausible_date(d, "name"):
             rows.append([r, d, "name"])
             continue
         d = ffprobe_date(vpath(cfg, r))
         probed += 1
-        if d:
+        if plausible_date(d, "metadata"):
             rows.append([r, d, "metadata"])
             continue
         try:
             d = time.strftime("%Y-%m-%d", time.localtime(vpath(cfg, r).stat().st_mtime))
         except OSError:
             d = o["date"] if o else ""
-        rows.append([r, d, "file time"])
+        rows.append([r, d if plausible_date(d, "file time") else "", "file time"])
     for r, o in old.items():          # keep rows for videos that are offline right now
         if r not in set(rels):
             rows.append([r, o["date"], o.get("source", "")])
@@ -2955,7 +2966,8 @@ def video_date(cfg, r, _cache={}):
     if "d" not in _cache and f.exists():
         with open(f, encoding="utf-8") as fh:
             _cache["d"] = {x["file"]: x["date"] for x in csv.DictReader(fh)}
-    return _cache.get("d", {}).get(r) or path_date(r) or "?"
+    pd = path_date(r)
+    return _cache.get("d", {}).get(r) or (pd if plausible_date(pd) else "") or "?"
 
 
 def hms(t):
@@ -4723,6 +4735,8 @@ def cmd_ui(cfg, a):
                 j = json.loads(self.body())
                 if not re.fullmatch(r"(19|20)\d\d(-\d\d(-\d\d)?)?", j["date"]):
                     raise ValueError("dates look like 1998, 1998-07 or 1998-07-04")
+                if not plausible_date(j["date"], "you"):
+                    raise ValueError("that date is in the future")
                 f = cfg.out / "dates.csv"
                 rows = list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
                 rows = [r for r in rows if r["file"] != j["file"]] + [

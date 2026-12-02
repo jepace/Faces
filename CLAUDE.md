@@ -113,6 +113,9 @@ as a way to find footage of Rory's late father.
 - `scores.csv`: per person per video best score even below the threshold; drives the UI threshold slider.
 - `dates.csv` (`update_dates`): source order is you > name > metadata > file time. File-time dates are
   kept off the timeline.
+  `plausible_date`: never after today, never a clock reset (1904/1970/1980-01-01) except from you; an implausible
+  date falls to the next source, saved name/metadata dates are re-checked; /api/date refuses future dates;
+  `video_date` and the page's guessDate ignore future years too. TestDates.
 - UI tabs: Home (Activity table: one row per job of the last 24 h with "finished N ago", one fixed-height log viewer; Stop via killpg; pid files in out/ui_logs survive a UI restart), People, Library
   (/api/library tree, actions run jobs with --only), Videos, Search, Reels, Settings (`config_set` on a
   whitelist of keys). `ui` with no config creates one from the example, minus the people.
