@@ -263,13 +263,58 @@ class TestSearchReel(unittest.TestCase):
                 ["c.mp4", "0:02:12", "0:02:15", "speech", "", "Happy birthday!"]])
             ff.write_csv(cfg.out / "dates.csv", ["file", "date", "source"],
                          [["a.mp4", "2001-07-04", "name"], ["c.mp4", "1995-12-25", "you"]])
-            clips = ff.search_clips(cfg, {"people": ["Tom", "Rory"]})
+            clips = ff.search_clips(cfg, {"people": ["Tom", "Rory"], "guesses": True})
             self.assertEqual([c[1] for c in clips], ["c.mp4", "a.mp4"])        # oldest first, never b.mp4
             d, f, st, ln = clips[1]
             # together from 0:30 to 0:42 (Tom's last frame + the scan interval), padded 2 s each side
             self.assertEqual((st, round(ln)), (28.0, 16))
-            clips = ff.search_clips(cfg, {"people": ["Tom", "Rory"], "q": "birthday"})   # names AND words
+            clips = ff.search_clips(cfg, {"people": ["Tom", "Rory"], "q": "birthday", "guesses": True})   # names AND words
             self.assertEqual([(c[1], c[2]) for c in clips], [("c.mp4", 130.0)])
+        finally:
+            lib.close()
+
+
+class TestReelsDontGuess(unittest.TestCase):
+    """A reel is made only of appearances you've confirmed: it kept showing wrong faces when it used guesses."""
+
+    def test_only_confirmed_appearances(self):
+        lib = Library()
+        try:
+            cfg = lib.cfg
+            ff.write_csv(cfg.out / "segments.csv", ["file", "person", "start", "end", "length_s", "peak_score", "frames",
+                         "peak_at", "box", "frame_wh", "rgroup"],
+                         [["a.mp4", "Dad", "0:00:10", "0:00:20", 10, 0.6, 5, 12, "1 1 9 9", "9 9", "0-0"],
+                          ["b.mp4", "Dad", "0:00:10", "0:00:20", 10, 0.6, 5, 12, "1 1 9 9", "9 9", "0-0"],   # a guess
+                          ["a.mp4", "Dad", "0:05:00", "0:05:10", 10, 0.6, 5, 302, "1 1 9 9", "9 9", "0-0"]])  # guess too
+            ff.add_correction(cfg, "a.mp4", 14, "dad", "yes")
+            self.assertEqual([(c[1], c[2]) for c in ff.reel_clips(cfg, "Dad")], [("a.mp4", 8)])
+            self.assertEqual(len(ff.reel_clips(cfg, "Dad", guesses=True)), 3)      # 'use guesses too'
+            (cfg.out / "reels").mkdir()
+            (cfg.out / "reels" / "dad.opts.json").write_text('{"guesses": true}')
+            self.assertEqual(len(ff.reel_clips(cfg, "Dad")), 3)
+            # search reels: every named person has to be confirmed in that moment
+            ff.write_csv(cfg.out / "index.csv", ["file", "start", "end", "type", "who", "said"], [
+                ["a.mp4", "0:00:10", "0:00:20", "face", "Dad", ""], ["a.mp4", "0:00:10", "0:00:20", "face", "Rory", ""],
+                ["b.mp4", "0:00:10", "0:00:20", "face", "Dad", ""], ["b.mp4", "0:00:10", "0:00:20", "face", "Rory", ""]])
+            self.assertEqual(ff.search_clips(cfg, {"people": ["Dad", "Rory"]}), [])  # Rory isn't confirmed anywhere
+            ff.add_correction(cfg, "a.mp4", 15, "Rory", "yes")
+            self.assertEqual([c[1] for c in ff.search_clips(cfg, {"people": ["Dad", "Rory"]})], ["a.mp4"])
+        finally:
+            lib.close()
+
+    def test_reel_with_nothing_confirmed_is_taken_down(self):
+        lib = Library()
+        try:
+            cfg = lib.cfg
+            ff.write_csv(cfg.out / "segments.csv", ["file", "person", "start", "end", "length_s", "peak_score", "frames",
+                         "peak_at", "box", "frame_wh", "rgroup"],
+                         [["b.mp4", "Dad", "0:00:10", "0:00:20", 10, 0.6, 5, 12, "1 1 9 9", "9 9", "0-0"]])
+            rd = cfg.out / "reels"
+            rd.mkdir()
+            for x in ("dad.mp4", "dad.csv", "dad.sig"):
+                (rd / x).write_text("old reel made from guesses")
+            ff.cmd_reels(cfg, None)
+            self.assertFalse((rd / "dad.mp4").exists())
         finally:
             lib.close()
 

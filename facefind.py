@@ -2110,7 +2110,8 @@ def cmd_match(cfg, a):
             pass
     if seg_rows and not getattr(a, "no_thumbs", False):   # Review's pictures, ready before you look
         start_background(cfg, "thumbs", ["thumbs", str(cfg.path)])
-    if any((cfg.out / "reels").glob("*.mp4")) if (cfg.out / "reels").exists() else False:
+    if (cfg.out / "reels").exists() and (any((cfg.out / "reels").glob("*.mp4"))
+                                         or any((cfg.out / "reels").glob("search-*.json"))):
         start_background(cfg, "reels", ["reels", str(cfg.path)])   # rebuilds only reels whose clips changed
 
 # ======================================================================= others (who else is in here?)
@@ -2962,12 +2963,42 @@ def hms(t):
     return h * 3600 + m * 60 + s
 
 
-def reel_clips(cfg, name, pad=2, min_length=2, max_clip=60):
-    """The clips a reel of `name` is made of: [(date, file, start, length)], oldest first."""
+def confirmed(cfg, name):
+    """{file: [times you gave ✓ for this person]}: what a reel may use without guessing."""
+    key = next((k for k, p in cfg.people.items() if p["name"] == name), name)
+    out = {}
+    for c in read_corrections(cfg):
+        if c["verdict"] == "yes" and c["person"] in (key, name):
+            out.setdefault(c["file"], []).append(float(c["seconds"]))
+    return out
+
+
+def is_confirmed(cfg, yes, file, a, b):
+    """Does a ✓ fall inside this appearance (a..b seconds, with the scan interval's slack)?"""
+    return any(a - 1 <= t <= b + cfg.interval + 1 for t in yes.get(file, []))
+
+
+def reel_opts(cfg, key):
+    f = cfg.out / "reels" / f"{key}.opts.json"
+    try:
+        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    except ValueError:
+        return {}
+
+
+def reel_clips(cfg, name, pad=2, min_length=2, max_clip=60, guesses=None):
+    """The clips a reel of `name` is made of: [(date, file, start, length)], oldest first.
+    Only appearances you've confirmed (✓), unless guesses (a reel shouldn't speculate)."""
+    if guesses is None:
+        key = next((k for k, p in cfg.people.items() if p["name"] == name), name)
+        guesses = bool(reel_opts(cfg, key).get("guesses"))
     segf = cfg.out / "segments.csv"
     with open(segf, encoding="utf-8") as fh:
         segs = [r for r in csv.DictReader(fh) if r["person"] == name]
     segs = [r for r in segs if int(r["length_s"]) >= min_length]
+    if not guesses:
+        yes = confirmed(cfg, name)
+        segs = [r for r in segs if is_confirmed(cfg, yes, r["file"], hms(r["start"]), hms(r["end"]))]
     clips = []
     for r in segs:
         s0 = max(0, hms(r["start"]) - pad)
@@ -2990,10 +3021,15 @@ def search_clips(cfg, spec, pad=2, min_length=2, max_clip=60):
     mode = spec.get("mode") or ("together" if len(people) > 1 else "any")
     rows = SearchIndex().search(cfg, spec.get("q", ""), people, mode, "oldest", {}, {})
     skip = excluded(cfg) | set(dupes(cfg))
+    yes = {p: confirmed(cfg, p) for p in people} if not spec.get("guesses") else None
     clips = []
     for m in rows:
         if m["file"] in skip:
             continue
+        if yes is not None:   # every named person you've confirmed in this moment, or it's a guess: left out
+            who = m.get("who") or people
+            if not all(is_confirmed(cfg, yes[p], m["file"], m["t"] - 30, m["end"] + 30) for p in who if p in yes):
+                continue
         s0, s1 = max(0.0, m["t"] - pad), min(m["end"], m["t"] + max_clip) + pad
         if s1 - s0 >= min_length:
             clips.append((video_date(cfg, m["file"]), m["file"], s0, min(s1 - s0, max_clip)))
@@ -3019,7 +3055,7 @@ def reel_spec(cfg, key):
 
 def clips_sig(merged, extra=""):
     import hashlib
-    return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro2" + extra)
+    return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro3" + extra)
                         .encode()).hexdigest()[:16]
 
 
@@ -3138,7 +3174,7 @@ def cmd_reel(cfg, a):
         sys.exit("No segments.csv yet. Run `python3 facefind.py match` first.")
     merged = reel_clips(cfg, name, a.pad, a.min_length, a.max_clip)
     if not merged:
-        sys.exit(f"No appearances of {name} at least {a.min_length}s long.")
+        sys.exit(f"No confirmed appearances of {name} yet: say ✓ to some in Review (or tick 'use guesses too').")
     total = sum(c[3] for c in merged)
     print(f"{name}: {len(merged)} clips, {fmt_t(total)} total, "
           f"{merged[0][0]} to {merged[-1][0]}")
@@ -3149,7 +3185,8 @@ def cmd_reel(cfg, a):
 def reel_from_spec(cfg, a, key, spec):
     merged = search_clips(cfg, spec, a.pad, a.min_length, a.max_clip)
     if not merged:
-        sys.exit(f"Nothing found for that search, so no reel ({spec.get('title', '')}).")
+        sys.exit(f"Nothing confirmed for that search yet, so no reel ({spec.get('title', '')}). "
+                 "Say ✓ in Review, or tick 'use guesses too'.")
     print(f"{spec.get('title')}: {len(merged)} clips, {fmt_t(sum(c[3] for c in merged))} total")
     people = [k for k, p in cfg.people.items() if p["name"] in (spec.get("people") or [])]
 
@@ -3237,24 +3274,32 @@ def cut_reel(cfg, a, key, merged, intro_fn):
     print(f"\nDone: {out}  (clip list with timestamps: {key}.csv)")
 
 def cmd_reels(cfg, a):
-    """Rebuild highlight reels whose clips have changed (after your ✓/✗ answers). Runs after match."""
+    """Rebuild highlight reels whose clips have changed (after your ✓/✗ answers). Runs after match.
+    A reel with nothing confirmed left is taken down (it would only show guesses); a search reel comes back
+    by itself once something it finds is confirmed."""
     rdir = cfg.out / "reels"
-    for mp4 in sorted(rdir.glob("*.mp4")) if rdir.exists() else []:
-        if mp4.name.endswith(".part.mp4"):
+    if not rdir.exists():
+        return
+    keys = {m.stem for m in rdir.glob("*.mp4") if not m.name.endswith(".part.mp4")}
+    keys |= {j.stem for j in rdir.glob("search-*.json")}
+    for key in sorted(keys):
+        spec = reel_spec(cfg, key) if key.startswith("search-") else None
+        if spec is None and key not in cfg.people:
             continue
-        spec = reel_spec(cfg, mp4.stem) if mp4.stem.startswith("search-") else None
-        if spec is None and mp4.stem not in cfg.people:
-            continue
-        p = {"name": spec.get("title", mp4.stem)} if spec is not None else cfg.people[mp4.stem]
+        p = {"name": spec.get("title", key)} if spec is not None else cfg.people[key]
         merged = search_clips(cfg, spec) if spec is not None else reel_clips(cfg, p["name"])
-        sigf = rdir / f"{mp4.stem}.sig"
-        if sigf.exists() and sigf.read_text().strip() == clips_sig(merged):
+        sigf = rdir / f"{key}.sig"
+        if sigf.exists() and sigf.read_text().strip() == clips_sig(merged) and (rdir / f"{key}.mp4").exists():
             continue
         if not merged:
-            print(f"{p['name']}: no appearances left; the old reel is kept as it was.")
+            if (rdir / f"{key}.mp4").exists():
+                for x in (f"{key}.mp4", f"{key}.csv", f"{key}.sig"):
+                    (rdir / x).unlink(missing_ok=True)
+                print(f"{p['name']}: nothing confirmed in it any more, so the reel is taken down "
+                      "(it comes back when you confirm some, or tick 'use guesses too').")
             continue
         print(f"\n{p['name']}'s reel is out of date: rebuilding")
-        ra = argparse.Namespace(person=mp4.stem, pad=2, min_length=2, max_clip=60, captions=True, dry_run=False)
+        ra = argparse.Namespace(person=key, pad=2, min_length=2, max_clip=60, captions=True, dry_run=False)
         try:
             cmd_reel(cfg, ra)
         except SystemExit as e:
@@ -3779,6 +3824,8 @@ def cmd_ui(cfg, a):
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
             reelv={f.name: int(f.stat().st_mtime) for f in (cfg.out / "reels").glob("*.mp4")},
+            reels_waiting=[(reel_spec(cfg, j.stem) or {}).get("title", j.stem) for j in (cfg.out / "reels").glob("search-*.json")
+                           if not j.with_suffix(".mp4").exists()],
             reeltitle={f.stem: (reel_spec(cfg, f.stem) or {}).get("title", f.stem) if f.stem.startswith("search-")
                        else cfg.people.get(f.stem, {}).get("name", f.stem) for f in (cfg.out / "reels").glob("*.mp4")},
             jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)), public_url=cfg.public_url)
@@ -4107,7 +4154,8 @@ def cmd_ui(cfg, a):
                     stale = not sigf.exists() or ((cfg.out / "segments.csv").exists() and
                                                   sigf.read_text().strip() != clips_sig(now))
                     return self.send({"clips": list(csv.DictReader(open(f, encoding="utf-8"))), "stale": stale,
-                                      "name": p["name"] if p else spec.get("title", key), "search": spec})
+                                      "name": p["name"] if p else spec.get("title", key), "search": spec,
+                                      "guesses": bool(spec.get("guesses") if spec else reel_opts(cfg, key).get("guesses"))})
                 if path == "/api/later":   # the 'set aside for later' shelf
                     return self.send(read_later(cfg)[::-1])
                 if path == "/api/video":   # everything about one video, for its page
@@ -4411,6 +4459,22 @@ def cmd_ui(cfg, a):
                         raise ValueError("bad item")
                     items.append((k, i))
                 set_family(cfg, items, bool(j.get("on", True)))
+                return self.send({"ok": True})
+            if path == "/api/reel_guesses":   # a reel may use unconfirmed guesses (off by default)
+                j = json.loads(self.body())
+                key, on = str(j.get("key", "")), bool(j.get("on"))
+                if key.startswith("search-"):
+                    spec = reel_spec(cfg, key)
+                    if spec is None:
+                        raise ValueError("no such reel")
+                    spec["guesses"] = on
+                    (cfg.out / "reels" / f"{key}.json").write_text(json.dumps(spec), encoding="utf-8")
+                elif key in cfg.people:
+                    (cfg.out / "reels").mkdir(parents=True, exist_ok=True)
+                    (cfg.out / "reels" / f"{key}.opts.json").write_text(json.dumps({"guesses": on}), encoding="utf-8")
+                else:
+                    raise ValueError("no such reel")
+                start("reels", ["reels", str(cfg.path)])
                 return self.send({"ok": True})
             if path == "/api/search_reel":   # a reel from any search (usually two or more names together)
                 j = json.loads(self.body())

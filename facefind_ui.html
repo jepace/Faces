@@ -464,6 +464,7 @@ async function wireReels(){const seg=await csv('segments').catch(()=>[]);
  // a reel from a search (e.g. Tom and Rory together): no single person to say ✗ about, so those buttons hide
  const p=S.people.find(x=>x.key===key)||(r.search?{name:r.name,key:null,search:r.search}:null);if(!p)continue;
  if(p.search)card.classList.add('sreel');
+ {const g=card.querySelector('.rguess');if(g)g.checked=!!r.guesses}
  card.querySelector('.rstale').textContent=r.stale?'· out of date: it will be rebuilt after the next update':'';
  const mine=seg.filter(g=>p.search?(p.search.people||[]).includes(g.person):g.person===p.name);
  const clips=r.clips.map(c=>{const x={...c,at:+c.reel_s||secs(c.reel_at),len:+c.length_s,from:secs(c.from)};
@@ -966,11 +967,14 @@ async function refresh(){
   `<p><b>${JOB[j]||j}</b> <span class="mut">finished ${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  if(!$('#spp').children.length)$('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
- {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video. While one plays, the bar under it says which video
+ {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video, made only from appearances you've
+  <b>confirmed</b> (✓), so it never guesses (tick “use guesses too” on a reel to include facefind's guesses). While one plays, the bar under it says which video
   that clip is from: open the source, or say it isn't them. It's rebuilt by itself after your answers change its clips.</p>`+
-  S.people.map(p=>`<button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
+  S.people.map(p=>`<button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+
+  ((S.reels_waiting||[]).length?`<p class="mut">Waiting for confirmed clips: ${S.reels_waiting.map(esc).join(', ')}. They appear once you say ✓ to some of their moments in Review.</p>`:'')+`</div>`+
   S.reels.map(r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc((S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r)}</b> <span class="rstale mut"></span>
    <button class="go" style="float:right;margin-left:8px;padding:3px 10px" onclick="forYouTube(this)">▶ For YouTube</button>
+   <label class="mut" style="float:right;margin-left:10px" title="Off: only appearances you've confirmed (✓). On: facefind's guesses too, which can be wrong."><input type="checkbox" class="rguess" onchange="post('/api/reel_guesses',{key:'${esc(q1(r.replace(/\.mp4$/,'')))}',on:this.checked}).then(()=>{this.closest('.reel').querySelector('.rstale').textContent='· rebuilding (see Home)'})"> use guesses too</label>
    <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(q1(r.replace(/\.mp4$/,'')))}']],on:this.checked})"> on the family page</label>
    <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
    <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details open><summary class="mut">All clips, by video</summary><div class="rclips"></div></details></div>`).join(''); if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;wireReels()}}
@@ -995,6 +999,20 @@ async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('su
  wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q',vf:'v.folder'},draw);draw(1)}
 // ---------------------------------------------------------------- one video: what you know about it
 let VP_FILE='';
+// YouTube for any video: title and description from what you've said about it (confirmed people only)
+async function ytVideo(file,btn){const [v,cor]=await Promise.all([fetch('/api/video?file='+encodeURIComponent(file)).then(r=>r.json()),csv('corrections')]);
+ const m=v.meta||{},d=(v.date||{}).date||'',src=(v.date||{}).source;
+ const nd=d&&src!=='file time'?(/^\d{4}-\d\d-\d\d$/.test(d)?new Date(d+'T12:00').toLocaleDateString(undefined,{year:'numeric',month:'long',day:'numeric'}):d):'';
+ const who=[...new Set(cor.filter(c=>c.file===file&&c.verdict==='yes').map(c=>(S.people.find(p=>p.key===c.person||p.name===c.person)||{name:c.person}).name))].sort();
+ const title=(m.title||file.split('/').pop().replace(/\.[^.]+$/,''))+(nd?` (${nd})`:'');
+ const tags=(m.tags||'').split(',').map(t=>t.trim()).filter(Boolean).map(t=>'#'+t.replace(/\s+/g,''));
+ const desc=[m.title||'',[nd,m.place].filter(Boolean).join(' · '),who.length?'With '+who.join(', '):'',m.notes||'',tags.join(' '),'Home video.'].filter(Boolean).join('\n\n');
+ $('#vyt').innerHTML=`<p class="mut small" style="margin:6px 0">Set it to <b>Unlisted</b> to share with family only (anyone with the link can watch; it isn't searchable). Names are only people you've confirmed.</p>
+  <div class="bar2"><span class="mut" style="width:90px">Title</span><input readonly value="${esc(title.slice(0,100))}" style="flex:1" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
+  <div class="bar2" style="margin-top:6px;align-items:flex-start"><span class="mut" style="width:90px">Description</span><textarea readonly rows="7" style="flex:1;font:13px monospace">${esc(desc)}</textarea><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
+  <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}?dl=1">⬇ 1. Download the original (${(v.size/1e6).toFixed(0)} MB)</a>
+   <a class="go" style="display:inline-block;text-decoration:none" href="https://www.youtube.com/upload" target="_blank" rel="noopener">2. Open YouTube upload ↗</a>
+   <span class="mut small">3. paste the title and description</span></p>`;if(btn)btn.remove()}
 // share links
 const shareURL=t=>(S.public_url||location.origin)+'/s/'+t;
 async function drawShare(file){const el=$('#vsl');if(!el)return;const all=await (await fetch('/api/shares')).json(),mine=all.filter(x=>x.file===file&&x.off!=='1');
@@ -1056,6 +1074,7 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
    <input readonly value="${esc(p)}" style="flex:1;font-family:monospace;font-size:13px" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>`).join('')}
   ${Object.keys(v.paths).length<2?'<p class="mut small">To also see the Windows or Mac path here, set how they see the share in Settings → Your videos.</p>':''}
   <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}?dl=1" download="${esc(file.split('/').pop())}">⬇ Download original (${(v.size/1e6).toFixed(0)} MB)</a></p></div>
+ <div class="card"><b>For YouTube</b> <button class="go" style="padding:3px 10px;margin-left:8px" onclick="ytVideo(VP_FILE,this)">▶ Get it ready</button><div id="vyt"></div></div>
  <div class="card" id="vshare"><b>Share with family</b>
   <p class="mut" style="margin:4px 0 8px">A permanent link to just this video: whoever has it can watch and download it (no password), nothing else. You can turn it off any time.</p>
   <div id="vsl"></div>

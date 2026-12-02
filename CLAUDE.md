@@ -39,6 +39,12 @@ as a way to find footage of Rory's late father.
   name, relation, 'Home videos from Y to Y', clip count; never born–died: it read like a headstone) and `make_card`
   2.5 s before each new source video (`nice_date`, catalog title · place). reel_s counts the cards. clips_sig salt
   'intro2' rebuilds old reels once. The person page (/p/) also shows no born–died. TestReelIntro, TestReelCards.
+- Reels never guess by default: `reel_clips`/`search_clips` keep only appearances with a ✓ for that person inside them
+  (`confirmed`, `is_confirmed`; search: every named person confirmed within ±30 s of the moment). 'use guesses too' per
+  reel: reels/<key>.opts.json or the search spec's `guesses` (/api/reel_guesses). `reels` takes down a reel with
+  nothing confirmed left and rebuilds search reels from their .json once something is (status reels_waiting).
+  clips_sig salt 'intro3'. TestReelsDontGuess. Video page 'For YouTube' (`ytVideo`): title/description from the
+  catalog, nice date, confirmed people only, tags as hashtags, download original.
 - Search reels: Search → 'Make a reel of these' → /api/search_reel writes out/reels/search-<slug>.json {title, q,
   people, mode (together when 2+ names)} and starts `reel search-<slug>`. `search_clips` turns SearchIndex rows
   (each now has `end`) into padded, merged, date-ordered clips; `cut_reel` is shared with person reels (intro_fn
