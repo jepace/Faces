@@ -4975,7 +4975,9 @@ def cmd_ui(cfg, a):
                 j = json.loads(self.body() or b"{}")
                 args = [name] + ([j["person"]] if name == "reel" else []) + [str(cfg.path)]
                 if name == "reel":
-                    if j["person"] not in cfg.people:
+                    k = str(j["person"])   # a person, or a search reel that has its saved search
+                    if k not in cfg.people and not (re.fullmatch(r"search-[\w-]+", k)
+                                                    and (cfg.out / "reels" / f"{k}.json").is_file()):
                         raise ValueError("unknown person")
                 for o in j.get("only") or []:
                     inside_video(cfg, o)                      # only paths inside the library

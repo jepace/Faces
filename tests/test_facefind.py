@@ -1267,3 +1267,11 @@ class TestSearchPage(unittest.TestCase):
         self.assertIn("async function drawSearchPeople(all)", html)
         self.assertIn("!seen.has(p.name)&&seen.add(p.name)", html)
         self.assertIn("For example:", html)
+
+
+class TestReelRemake(unittest.TestCase):
+    """A reel page has '↻ Re-make now'; search reels may be re-made too (user request)."""
+    def test_button(self):
+        d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.assertIn("↻ Re-make now", open(os.path.join(d, "facefind_ui.html")).read())
+        self.assertIn('search-[\\w-]+", k)', open(os.path.join(d, "facefind.py")).read())
