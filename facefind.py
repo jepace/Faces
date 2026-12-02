@@ -298,6 +298,16 @@ def log_error(cfg, where, extra=""):
 _said = {}
 
 
+def added_time(v):
+    """When an answer was given ('YYYY-MM-DD HH:MM'); 0 if it wasn't recorded (older rows, hand edits)."""
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            return time.mktime(time.strptime((v or "").strip(), fmt))
+        except ValueError:
+            pass
+    return 0
+
+
 def console(msg):
     """One line on the console (the window facefind runs in), so trouble is visible there too.
     The same message is shown at most once a minute, with a count of how often it happened."""
@@ -1493,8 +1503,16 @@ def read_corrections(cfg):
         return [r for r in csv.DictReader(fh) if r.get("verdict") in ("yes", "no", "noface")]
 
 
+CORR_LOCK = __import__("threading").RLock()   # answers arrive in parallel: one writer at a time
+
+
 def add_correction(cfg, file, seconds, person, verdict, box=""):
     """box: "x y w h" of the exact face (from the scan) when the user picked one."""
+    with CORR_LOCK:
+        _add_correction(cfg, file, seconds, person, verdict, box)
+
+
+def _add_correction(cfg, file, seconds, person, verdict, box=""):
     f = cfg.out / "corrections.csv"
     if f.exists():   # files from before the box column: add it once
         head = f.read_text(encoding="utf-8").split("\n", 1)[0]
@@ -3234,7 +3252,7 @@ def cmd_ui(cfg, a):
         cf = cfg.out / "corrections.csv"
         if cf.exists() and cf.stat().st_mtime > last:
             n += sum(1 for r in csv.DictReader(open(cf, encoding="utf-8"))
-                     if time.mktime(time.strptime(r["added"], "%Y-%m-%d %H:%M")) + 60 > last)
+                     if added_time(r.get("added")) + 60 > last)
         for p in cfg.people.values():   # photos/faces added or removed since
             for d in (p["refs"], p["refs"] / "removed"):
                 if d.is_dir() and d.stat().st_mtime > last:
@@ -3467,7 +3485,7 @@ def cmd_ui(cfg, a):
                                 item = dict(t=f"{float(d['t'][i]):.1f}", box=" ".join(str(int(v)) for v in d["box"][i]),
                                             wh=" ".join(str(int(v)) for v in d["frame_wh"]))
                         out.append(dict(file=c["file"], seconds=c["seconds"], person=c["person"],
-                                        verdict=c["verdict"], added=c["added"], time=c["time"],
+                                        verdict=c["verdict"], added=c.get("added", ""), time=c.get("time", ""),
                                         unused=(c["file"], c["seconds"]) in unused, **(item or {})))
                     return self.send(out)
                 if path == "/api/review_groups":   # slow on a big library: keep it until something changes
@@ -3815,23 +3833,25 @@ def cmd_ui(cfg, a):
                 return self.send({"ok": True})
             if path == "/api/uncorrect_many":   # take back many answers (a hasty "Yes to all")
                 j = json.loads(self.body())
-                drop = {(x["file"], str(x["seconds"]), x["person"]) for x in j["rows"]}
-                f = cfg.out / "corrections.csv"
-                rows = list(csv.DictReader(open(f, encoding="utf-8")))
-                keep = [r for r in rows if (r["file"], r["seconds"], r["person"]) not in drop]
-                if j.get("reject"):   # ✕ on a face they'd confirmed: it's NOT them, so it goes back into play
-                    stamp = time.strftime("%Y-%m-%d %H:%M")
-                    keep += [dict(r, verdict="no", added=stamp) for r in rows
-                             if (r["file"], r["seconds"], r["person"]) in drop and r["verdict"] == "yes"]
-                write_csv(f, CORR_HEADER, [[r.get(k, "") for k in CORR_HEADER] for r in keep])
+                with CORR_LOCK:
+                    drop = {(x["file"], str(x["seconds"]), x["person"]) for x in j["rows"]}
+                    f = cfg.out / "corrections.csv"
+                    rows = list(csv.DictReader(open(f, encoding="utf-8")))
+                    keep = [r for r in rows if (r["file"], r["seconds"], r["person"]) not in drop]
+                    if j.get("reject"):   # ✕ on a face they'd confirmed: it's NOT them, so it goes back into play
+                        stamp = time.strftime("%Y-%m-%d %H:%M")
+                        keep += [dict(r, verdict="no", added=stamp) for r in rows
+                                 if (r["file"], r["seconds"], r["person"]) in drop and r["verdict"] == "yes"]
+                    write_csv(f, CORR_HEADER, [[r.get(k, "") for k in CORR_HEADER] for r in keep])
                 return self.send({"ok": True})
             if path == "/api/uncorrect":
                 j = json.loads(self.body())
-                f = cfg.out / "corrections.csv"
-                rows = list(csv.DictReader(open(f, encoding="utf-8")))
-                keep = [r for r in rows if not (r["file"] == j["file"] and r["seconds"] == str(j["seconds"])
-                                                 and r["person"] == j["person"])]
-                write_csv(f, CORR_HEADER, [[r[k] for k in CORR_HEADER] for r in keep])
+                with CORR_LOCK:
+                    f = cfg.out / "corrections.csv"
+                    rows = list(csv.DictReader(open(f, encoding="utf-8")))
+                    keep = [r for r in rows if not (r["file"] == j["file"] and r["seconds"] == str(j["seconds"])
+                                                     and r["person"] == j["person"])]
+                    write_csv(f, CORR_HEADER, [[r.get(k, "") for k in CORR_HEADER] for r in keep])
                 return self.send({"ok": True})
             self.send("not found", "text/plain", 404)
 
