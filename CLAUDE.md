@@ -12,7 +12,7 @@ as a way to find footage of Rory's late father.
   missing from the quarterly repo (see README). Don't add pip-only deps.
 - Use the `spawn` multiprocessing context. `fork` deadlocks once OpenCV has started threads.
 
-## Architecture (facefind.py, a single file on purpose)
+## Architecture (facefind.py + facefind_ui.html, the page, read fresh on each load by `ui_html()`)
 - `scan`: the slow pass. ffmpeg samples frames (small video is enlarged to 960 wide first, big video shrunk to
   max_width: old 320/640 footage otherwise loses background faces), and every face's embedding is saved to
   `out/faces/<relpath>.npz`. It doesn't depend on who anyone is, so it only runs once.
@@ -37,7 +37,7 @@ as a way to find footage of Rory's late father.
   person's segments inside the clip via /api/correct_many).
 - Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
   with fixes; loads the face models and does a 5 s whisper test run), `status` (progress + next step). Config defaults to `./facefind.toml`.
-- `ui`: stdlib `http.server` web page (HTML/JS inlined as `UI_HTML`). It reads the CSVs, streams
+- `ui`: stdlib `http.server` web page (HTML/JS in facefind_ui.html; LOGIN_HTML/SHARE_HTML stay inline). It reads the CSVs, streams
   videos with Range support, and starts jobs as detached subprocesses. Paths are confined to `out/` and `videos`.
 - `run [--watch H]`: supervisor that runs each step with work left; a step's exception is logged and it moves on.
 - `plex`: sets Plex collections (stdlib urllib). Items are matched to our relpaths on the file-path tail, and
