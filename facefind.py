@@ -2690,6 +2690,92 @@ def parse_srt(path):
                 break
 
 
+GENERIC_PARTS = re.compile(r"(?i)^(dcim|\d{3}[a-z_]{0,8}|camera( roll)?|videos?|movies?|photos?|home ?videos?|_*todo|misc|"
+                           r"import(ed)?|new folder|untitled|mobile|iphone|android|\d{4}|\d{4}[-_.]\d\d([-_.]\d\d)?)$")
+GENERIC_NAME = re.compile(r"(?i)^(img|mvi|mov|vid|dsc|dscn|pxl|gopr|gp|clip|video|movie|mah|m2u|00)[-_ ]?\d*([-_ ]\d+)*(\(\d+\))?$|^\d+$")
+
+
+def describe(cfg, file, date, people, maybe, secs, lines, meta):
+    """A plain description from what facefind knows: where it sits, when, who, how long, a few things said."""
+    parts = [p for p in Path(file).parts[:-1] if not GENERIC_PARTS.match(p.strip())]
+    stem = Path(file).stem
+    name = meta.get("title") or (" · ".join(parts[-2:]) + ("" if GENERIC_NAME.match(stem) else
+                                                           (" · " if parts else "") + stem)).strip(" ·")
+    # the date is written out anyway: take it out of the name, tidy what's left, capitalise
+    name = re.sub(r"(?<!\d)(19|20)\d\d([-_. ]?\d\d){0,2}(?!\d)", " ", name)
+    name = re.sub(r"[_]+", " ", name)
+    name = re.sub(r"[(\[]\s*[)\]]", " ", name)   # brackets the date was in
+    name = re.sub(r"\s*·\s*(·\s*)+", " · ", re.sub(r"\s+", " ", name)).strip(" ·-")
+    name = name[:1].upper() + name[1:]
+    out = [x for x in (name, nice_date(date)) if x]
+    first = ", ".join(out)
+    if meta.get("place"):
+        first += f" ({meta['place']})"
+    bits = [first + "." if first else ""]
+    if people:
+        bits.append("With " + " and ".join([", ".join(people[:-1]), people[-1]] if len(people) > 1 else people)
+                    + (f"; probably {', '.join(maybe)}." if maybe else "."))
+    elif maybe:
+        bits.append(f"Probably {', '.join(maybe)}.")
+    if secs:
+        m = round(secs / 60)
+        bits.append(f"{m} minute{'s' if m != 1 else ''}." if m else f"{round(secs)} seconds.")
+    if lines:
+        bits.append("Said: " + " · ".join(f"“{x}”" for x in lines))
+    return " ".join(b for b in bits if b)
+
+
+def pick_lines(texts, k=3):
+    """A few things said, spread through the video: real sentences (4+ words), no repeats, not too long."""
+    seen, good = set(), []
+    for t in texts:
+        t = " ".join(t.split())
+        key = re.sub(r"\W", "", t.lower())
+        if len(t.split()) >= 4 and key not in seen and not t.startswith(("[", "(")):
+            seen.add(key)
+            good.append(t if len(t) <= 80 else t[:77].rsplit(" ", 1)[0] + "…")
+    if len(good) <= k:
+        return good
+    return [good[round(i * (len(good) - 1) / (k - 1))] for i in range(k)]
+
+
+def read_descriptions(cfg):
+    f = cfg.out / "descriptions.csv"
+    return {x["file"]: x["description"] for x in csv.DictReader(open(f, encoding="utf-8"))} if f.exists() else {}
+
+
+def write_descriptions(cfg):
+    """descriptions.csv: one plain description per scanned video, made from what facefind knows."""
+    db = FaceDB(cfg)
+    vids = db.meta["videos"]
+    names = {k: p["name"] for k, p in cfg.people.items()}
+    yes, no = {}, {}
+    for c in read_corrections(cfg):
+        (yes if c["verdict"] == "yes" else no).setdefault(c["file"], set()).add(names.get(c["person"], c["person"]))
+    sure = {}
+    sf = cfg.out / "summary.csv"
+    if sf.exists():
+        for x in csv.DictReader(open(sf, encoding="utf-8")):
+            if float(x.get("best_score") or 0) >= 0.5:
+                sure.setdefault(x["file"], set()).add(x["person"])
+    dates = {}
+    df = cfg.out / "dates.csv"
+    if df.exists():
+        dates = {x["file"]: x["date"] for x in csv.DictReader(open(df, encoding="utf-8"))
+                 if x.get("source") != "file time"}
+    cat = read_catalog(cfg)
+    rows = []
+    for f in sorted(vids):
+        srt = cfg.subs_dir / (f + ".srt")
+        said = pick_lines([t for _, _, t in parse_srt(srt)]) if srt.exists() else []
+        people = sorted(yes.get(f, set()))
+        maybe = sorted(sure.get(f, set()) - set(people) - no.get(f, set()))
+        rows.append([f, describe(cfg, f, dates.get(f, ""), people, maybe, vids[f].get("duration") or 0, said,
+                                 cat.get(f, {}))])
+    write_csv(cfg.out / "descriptions.csv", ["file", "description"], rows)
+    return len(rows)
+
+
 def cmd_index(cfg, a):
     rows = []
     segf = cfg.out / "segments.csv"
@@ -2712,6 +2798,10 @@ def cmd_index(cfg, a):
               [[r[0], r[2], r[3], r[4], r[5], r[6]] for r in rows])
     print(f"index.csv: {len(rows)} rows ({n_srt} transcripts). "
           f"Filter 'who' for a person or search 'said' for a word.")
+    try:
+        print(f"descriptions.csv: {write_descriptions(cfg)} videos described.")
+    except Exception:
+        log_error(cfg, "describing videos")
 
 # ======================================================================= helpers for humans
 
@@ -3552,7 +3642,7 @@ def trim_play_cache(cfg):
 
 UI_RUNNABLE = ["scan", "match", "transcribe", "index", "plex", "run", "others", "process", "thumbs"]
 UI_CSVS = ["summary", "segments", "matrix", "index", "refs_report", "scores", "others",
-           "corrections", "dates", "catalog"]
+           "corrections", "dates", "catalog", "descriptions"]
 
 
 def slug(name):
@@ -4252,7 +4342,8 @@ def cmd_ui(cfg, a):
                                 paths[who] = base + sep + sep.join(sub.parts)
                     except ValueError:
                         pass
-                    return self.send(dict(file=r, size=st.st_size, meta=meta, date=dates.get(r, {}), paths=paths,
+                    return self.send(dict(file=r, size=st.st_size, meta=meta,
+                                          described=memo(cfg, "desc", ("descriptions.csv",), read_descriptions, cfg).get(r, ""), date=dates.get(r, {}), paths=paths,
                                           duration=v["duration"] if v else None, faces=v["n"] if v else 0,
                                           dup=dupes(cfg).get(r, ""), excluded=r in excluded(cfg), transcript=lines))
                 if path.startswith("/api/teach/"):   # what you've told facefind about one person
@@ -5261,6 +5352,7 @@ def family_page_html(cfg, tok, reels, vids):
     for c in read_corrections(cfg):   # only people you've confirmed: a wrong guess never becomes a name here
         if c["verdict"] == "yes":
             seen.setdefault(c["file"], set()).add(names.get(c["person"], c["person"]))
+    desc = memo(cfg, "desc", ("descriptions.csv",), read_descriptions, cfg)
     rtitle = lambda k: (reel_spec(cfg, k) or {}).get("title") if k.startswith("search-") else names.get(k, k)
     rh = "".join(f"""<div class="v"><video controls preload="metadata" playsinline src="/f/{tok}/r/{i}"></video>
       <div><b>{e(rtitle(k) or k)}</b> <a href="/f/{tok}/r/{i}?dl=1">⬇ download</a></div></div>""" for i, k in enumerate(reels))
@@ -5274,7 +5366,8 @@ def family_page_html(cfg, tok, reels, vids):
             who = ", ".join(sorted(seen.get(f, [])))
             body += f"""<div class="v"><video controls preload="none" playsinline src="/f/{tok}/v/{i}"></video><div>
               <b>{e(m.get("title") or Path(f).stem)}</b> <span class="m">{e(" · ".join(x for x in (nice_date(d), m.get("place", "")) if x))}</span>
-              {f'<div class="m">{e(who)}</div>' if who else ''}<a href="/f/{tok}/v/{i}?dl=1">⬇ download</a></div></div>"""
+              {f'<div class="m">{e(who)}</div>' if who else ''}
+              {f'<div class="m" style="font-size:14px">{e(desc.get(f, ""))}</div>' if desc.get(f) else ''}<a href="/f/{tok}/v/{i}?dl=1">⬇ download</a></div></div>"""
         body += "</div>"
     return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>{title}</title><style>body{{font:16px system-ui,sans-serif;background:#f6f5f1;color:#222;

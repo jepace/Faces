@@ -1056,7 +1056,8 @@ async function ytVideo(file,btn){const [v,cor]=await Promise.all([fetch('/api/vi
  const who=[...new Set(cor.filter(c=>c.file===file&&c.verdict==='yes').map(c=>(S.people.find(p=>p.key===c.person||p.name===c.person)||{name:c.person}).name))].sort();
  const title=(m.title||file.split('/').pop().replace(/\.[^.]+$/,''))+(nd?` (${nd})`:'');
  const tags=(m.tags||'').split(',').map(t=>t.trim()).filter(Boolean).map(t=>'#'+t.replace(/\s+/g,''));
- const desc=[m.title||'',[nd,m.place].filter(Boolean).join(' · '),who.length?'With '+who.join(', '):'',m.notes||'',tags.join(' '),'Home video.'].filter(Boolean).join('\n\n');
+ const desc=[m.title||'',[nd,m.place].filter(Boolean).join(' · '),who.length?'With '+who.join(', '):'',m.notes||'',
+  !m.notes&&v.described?v.described:'',tags.join(' '),'Home video.'].filter(Boolean).join('\n\n');
  $o('#vyt').innerHTML=`<p class="mut small" style="margin:6px 0">Set it to <b>Unlisted</b> to share with family only (anyone with the link can watch; it isn't searchable). Names are only people you've confirmed.</p>
   <div class="bar2"><span class="mut" style="width:90px">Title</span><input readonly value="${esc(title.slice(0,100))}" style="flex:1" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
   <div class="bar2" style="margin-top:6px;align-items:flex-start"><span class="mut" style="width:90px">Description</span><textarea readonly rows="7" style="flex:1;font:13px monospace">${esc(desc)}</textarea><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>
@@ -1129,6 +1130,8 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
    <input readonly value="${esc(p)}" style="flex:1;font-family:monospace;font-size:13px" onclick="this.select()"><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div>`).join('')}
   ${Object.keys(v.paths).length<2?'<p class="mut small">To also see the Windows or Mac path here, set how they see the share in Settings → Your videos.</p>':''}
   <p><a class="go" style="display:inline-block;text-decoration:none" href="/video/${enc(file)}?dl=1" download="${esc(file.split('/').pop())}">⬇ Download original (${(v.size/1e6).toFixed(0)} MB)</a></p></div>
+ ${v.described?`<div class="card"><b>Description</b> <span class="mut small">(written by facefind from the folder, date, who's in it and what was said; refreshed after each update)</span>
+  <div class="bar2" style="margin-top:6px;align-items:flex-start"><textarea readonly rows="3" style="flex:1">${esc(v.described)}</textarea><button class="go" onclick="copyText(this.previousElementSibling,this)">Copy</button></div></div>`:''}
  <div class="card"><b>For YouTube</b> <button class="go" style="padding:3px 10px;margin-left:8px" onclick="ytVideo(VP_FILE,this)">▶ Get it ready</button><div id="vyt"></div></div>
  <div class="card" id="vshare"><b>Share with family</b>
   <p class="mut" style="margin:4px 0 8px">A permanent link to just this video: whoever has it can watch and download it (no password), nothing else. You can turn it off any time.</p>

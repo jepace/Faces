@@ -430,6 +430,20 @@ class TestFaceDB(unittest.TestCase):
             lib.close()
 
 
+class TestDescriptions(unittest.TestCase):
+    def test_a_plain_description(self):
+        d = ff.describe(None, "Photos/Trips/Ireland 2015/IMG_9256.MOV", "2015-07-04", ["Rory", "Sloane"], ["Tom"], 372,
+                        ff.pick_lines(["Look at the cliffs!", "ok", "Who has the car keys?", "Look at the cliffs!",
+                                       "We should get going before the rain comes", "[music]"]), {})
+        self.assertEqual(d, "Trips · Ireland, July 4, 2015. With Rory and Sloane; probably Tom. 6 minutes. "
+                            "Said: “Look at the cliffs!” · “Who has the car keys?” · “We should get going before the rain comes”")
+        self.assertEqual(ff.describe(None, "__TODO/Primavera Sound (2009).mp4", "", [], [], 2650, [], {}),
+                         "Primavera Sound. 44 minutes.")
+        # your own title and place win over the folder name
+        self.assertTrue(ff.describe(None, "DCIM/IMG_1.MOV", "2003", [], [], 30, [], {"title": "Lake day", "place": "Tahoe"})
+                        .startswith("Lake day, 2003 (Tahoe)."))
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()
