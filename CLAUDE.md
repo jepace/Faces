@@ -137,7 +137,8 @@ as a way to find footage of Rory's late father.
   runs --then-others instead of exiting. `[people.x] picture` (★ on any face on the person page, /api/picture) is their
   picture; else first ref face; else best match thumbnail. The person page has two views: #people/<key> (About, 'Videos with X' list via `pVideos`: newest first, 40 then
   Show all, ✓ = confirmed there, links to the video page, ▶ plays their best moment; + their faces) and #people/<key>/check ('Is this X?': by-year,
-  How strict, guessed videos with ✓/✗). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
+  How strict, guessed videos with ✓/✗). Faces facefind isn't using (set-aside photos, unused_refs ✓) go first in a red 'Not used' box (.nubox, 'not used' badge;
+  the old faint outline was invisible in dark mode). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
 - `people.csv` (`read_about`/`save_about`, /api/about/<key>): aka, relation, died, notes per person, edited in the
   person page's About card (saves on change); status sends it as `about`. Name/born stay in the config.
 - Runs as root on Tigger, so: `drop_root()` (first thing in main) becomes FACEFIND_USER or the config file's owner
