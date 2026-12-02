@@ -113,7 +113,8 @@ as a way to find footage of Rory's late father.
   them later deletes the matching removed fingerprint (`forget_not`: newer answer wins).
   a ✓ face becomes a ✗ (/api/uncorrect_many reject=true). With no refs left, match clears its outputs and still
   runs --then-others instead of exiting. `[people.x] picture` (★ on any face on the person page, /api/picture) is their
-  picture; else first ref face; else best match thumbnail. The person page has two views: #people/<key> (About + their faces) and #people/<key>/check ('Is this X?': by-year,
+  picture; else first ref face; else best match thumbnail. The person page has two views: #people/<key> (About, 'Videos with X' list via `pVideos`: newest first, 40 then
+  Show all, ✓ = confirmed there, links to the video page, ▶ plays their best moment; + their faces) and #people/<key>/check ('Is this X?': by-year,
   How strict, guessed videos with ✓/✗). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
 - `people.csv` (`read_about`/`save_about`, /api/about/<key>): aka, relation, died, notes per person, edited in the
   person page's About card (saves on change); status sends it as `about`. Name/born stay in the config.

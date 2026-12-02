@@ -4237,6 +4237,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
    <label class="mut">Who they are<input data-a="relation" value="${esc(p.about.relation||'')}" placeholder="Rory's father"></label>
    <label class="mut">Died<input data-a="died" value="${esc(p.about.died||'')}" placeholder="year"></label></div>
   <label class="mut">Notes<textarea data-a="notes" rows="3" style="width:100%" placeholder="Anything worth remembering">${esc(p.about.notes||'')}</textarea></label></div>
+ <div class="card" id="pvids"></div>
  <div class="card" id="refc"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">How facefind recognizes ${esc(p.name)}</b>
    <label class="go" style="cursor:pointer;display:inline-block">+ Add photos<input type="file" multiple accept="image/*" hidden id="upf"></label></div>
   <p class="mut" id="refsum" style="margin:4px 0 8px"></p>
@@ -4259,7 +4260,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
    whoever that really is. With few references, expect mistakes in crowds; “Least sure first” puts the doubtful ones on top.</p>
   <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div></div>`;
- loadTeach(p);
+ loadTeach(p);pVideos(p,mine,myc);
  for(const el of document.querySelectorAll('#about [data-a]'))el.onchange=async()=>{const k=el.dataset.a;
   if((await post('/api/about/'+p.key,{[k]:el.value})).ok){p.about[k]=el.value;$('#absaved').textContent='Saved ✓'}else $('#absaved').textContent='Not saved — try again'};
  $('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
@@ -4291,6 +4292,21 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
  $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
 }
 function picBtn(p,u){return `<b class="pic ${p.picture===u?'on':''}" title="use as ${esc(p.name)}'s picture" onclick="event.stopPropagation();setPic('${p.key}','${esc(u)}',this)">★</b>`}
+// every video they're in, as a simple list: date, name, time on screen; ✓ where you've confirmed them
+function pVideos(p,mine,myc,all){const yes=new Set(myc.filter(c=>c.verdict==='yes').map(c=>c.file)),
+  rows=mine.slice().sort((a,b)=>(realDate(b)||'0').localeCompare(realDate(a)||'0')||a.file.localeCompare(b.file)),
+  shown=all?rows:rows.slice(0,40);
+ $('#pvids').innerHTML=`<div class="bar2" style="justify-content:space-between"><b style="font-size:17px">Videos with ${esc(p.name)} <span class="mut">(${rows.length})</span></b>
+   <span class="mut">✓ = you've confirmed ${esc(p.name)} in it; the rest are facefind's guesses (check them under “Is this ${esc(p.name)}?”)</span></div>
+  ${rows.length?`<table style="width:100%;margin-top:6px" class="jtab">${shown.map(r=>{const d=realDate(r);return `<tr>
+   <td class="mut" style="white-space:nowrap">${esc(d||'no date')}</td>
+   <td><a href="#videos/${encodeURIComponent(r.file)}">${esc(r.file)}</a></td>
+   <td class="mut" style="white-space:nowrap">${fmt(+r.seconds_on_screen)}</td>
+   <td>${yes.has(r.file)?'<b title="confirmed">✓</b>':'<span class="mut" title="a guess">?</span>'}</td>
+   <td style="text-align:right"><button class="go" style="padding:2px 10px" onclick="play('${esc(q1(r.file))}',${secs(r.best_at||'0:00:00')},'${esc(q1(r.file))}')">▶</button></td></tr>`}).join('')}</table>
+   ${rows.length>shown.length?`<button class="go" style="background:var(--mut);margin-top:6px" onclick="pVideos(PV.p,PV.mine,PV.myc,true)">Show all ${rows.length}</button>`:''}`
+  :'<p class="mut">None yet. Add photos of them below, or name them in “Faces to name”.</p>'}`;PV={p,mine,myc}}
+let PV={};
 async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const items=await (await fetch('/api/teach/'+p.key)).json();
  const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
