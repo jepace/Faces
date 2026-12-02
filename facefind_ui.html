@@ -977,12 +977,15 @@ function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim()
 // On this day: videos filmed on today's date in earlier years
 async function loadOnThisDay(){const el=$('#hday');if(!el||el.dataset.done===new Date().toDateString())return;el.dataset.done=new Date().toDateString();
  const j=await (await fetch('/api/onthisday')).json();if(!j.items.length){el.innerHTML='';return}
- el.innerHTML=`<div class="card"><b style="font-size:17px">On this day</b> <span class="mut">${j.how==='today'?new Date().toLocaleDateString(undefined,{month:'long',day:'numeric'}):'this week'}, in years gone by</span>
+ const yrs=[...new Set(j.items.map(x=>x.date.slice(0,4)))].sort().join(', ');
+ el.innerHTML=`<details class="card" id="hdayd" ${pref('h.otd','')==='open'?'open':''}><summary><b>On this day</b> <span class="mut">${j.items.length} video${j.items.length==1?'':'s'} from
+  ${j.how==='today'?new Date().toLocaleDateString(undefined,{month:'long',day:'numeric'}):'this week'} in years gone by (${esc(yrs)})</span></summary>
   <div class="grid" style="margin-top:10px">${j.items.map(x=>{const f=esc(q1(x.file));return `<div class="card" style="margin:0">
    ${x.thumbnail?`<img loading="lazy" class="thumb" src="/out/${x.thumbnail.split('/').map(encodeURIComponent).join('/')}" onclick="play('${f}',${secs(x.best_at||'0:00:00')},'${f}')">`:`<div class="thumb noimg" style="aspect-ratio:4/3;cursor:pointer" onclick="play('${f}',0,'${f}')">▶ play</div>`}
    <b>${x.years_ago} year${x.years_ago==1?'':'s'} ago</b> <span class="mut">${esc(x.date)}</span><br>
    <a href="#videos/${encodeURIComponent(x.file)}">${esc(x.title||x.file.split('/').pop())}</a>${x.place?` <span class="mut">· ${esc(x.place)}</span>`:''}
-   ${x.people.length?`<div class="mut small">${x.people.map(esc).join(', ')}</div>`:''}</div>`}).join('')}</div></div>`}
+   ${x.people.length?`<div class="mut small">${x.people.map(esc).join(', ')}</div>`:''}</div>`}).join('')}</div></details>`;
+ $('#hdayd').ontoggle=e=>setPref('h.otd',e.target.open?'open':'')}   // remembered in this browser
 function homeSkeleton(){if($('#hjobs'))return;
  $o('#home').innerHTML=`<div id="hsetup"></div><div id="hday"></div><div class="card" id="hprog"></div><div id="hjobs"></div><div id="hold"></div>
   <details class="card" id="hstart"><summary><b>Start something</b> <span class="mut">(or make a problem report)</span></summary><div id="hbtns" style="margin-top:10px"></div>

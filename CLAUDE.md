@@ -209,7 +209,7 @@ as a way to find footage of Rory's late father.
   (atomic .part, 0700, skipped if nothing changed, keep 30). The ui makes one daily (thread). Restore backs up the
   current state first ('before-restore') and re-matches. [backup] dir is the only folder the page may set:
   `check_backup_dir` (full path, not SYSTEM_DIRS, not inside videos, not a link) then it joins WRITABLE. TestBackups.
-- On this day (`on_this_day`, /api/onthisday, Home card #hday): dates.csv rows (not 'file time', earlier years) on
+- On this day (`on_this_day`, /api/onthisday, Home: a folded <details> #hdayd, closed by default, open state in pref h.otd): dates.csv rows (not 'file time', earlier years) on
   today's month-day, else within 3 days ('this week'); Feb 29 shows on the 28th; excluded/duplicate copies skipped.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
   SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
