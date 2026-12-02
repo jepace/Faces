@@ -111,7 +111,7 @@ as a way to find footage of Rory's late father.
   them later deletes the matching removed fingerprint (`forget_not`: newer answer wins).
   a ✓ face becomes a ✗ (/api/uncorrect_many reject=true). With no refs left, match clears its outputs and still
   runs --then-others instead of exiting. `[people.x] picture` (★ on any face on the person page, /api/picture) is their
-  picture; else first ref face; else best match thumbnail. The person page shows photos + named + ✓ faces as one list ('How facefind recognizes X').
+  picture; else first ref face; else best match thumbnail. The person page shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
 - `people.csv` (`read_about`/`save_about`, /api/about/<key>): aka, relation, died, notes per person, edited in the
   person page's About card (saves on change); status sends it as `about`. Name/born stay in the config.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.

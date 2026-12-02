@@ -4146,8 +4146,8 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const items=await (await fetch('/api/teach/'+p.key)).json();
  const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
  const kind=x=>/^from_video_/.test(x.photo)?'named from a video':/^from_player_/.test(x.photo)?'named in the player':'photo';
- const photos=p.photos,nPhoto=photos.filter(x=>kind(x)==='photo').length,nNamed=photos.length-nPhoto,unused=photos.filter(x=>x.crop&&!x.used).length+yes.filter(x=>x.unused).length;
- $('#refsum').innerHTML=`${photos.length+yes.length} faces: ${nPhoto} photo${nPhoto==1?'':'s'}, ${nNamed} named from videos, ${yes.length} you confirmed`+
+ const photos=p.photos,unused=photos.filter(x=>x.crop&&!x.used).length+yes.filter(x=>x.unused).length;
+ $('#refsum').innerHTML=`${photos.length+yes.length} faces of ${esc(p.name)}`+
   (unused?` · <span class="warn">${unused} not used because they don't look like the rest (outlined) — usually someone else; remove them</span>`:'')+
   (photos.length+yes.length<10?` · <b>more would help</b>`:'');
  TEACH={p,items};
@@ -4156,11 +4156,11 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  for(const xs of Object.values(batches))xs.sort((a,b)=>(+a.t||0)-(+b.t||0));
  box.innerHTML=`<div class="faces">${photos.map((x,i)=>`<span class="tf ${x.used||!x.crop?'':'bad'}" id="tp${i}" title="${esc(kind(x))}: ${esc(x.photo)}${x.crop&&!x.used?' — not used: doesn\'t look like the rest':''}">
    ${x.crop?`<img class="fimg ok" src="/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}">`:'<div class="fimg">not checked yet</div>'}
-   <em class="tk">${kind(x)==='photo'?'photo':'named'}</em>${x.crop&&x.used?picBtn(p,`/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}`):''}<button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
-  `<div class="faces" style="margin-top:8px">${Object.keys(batches).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).flatMap(f=>batches[f]).map(x=>{const i=items.indexOf(x);
+   ${x.crop&&x.used?picBtn(p,`/out/refs_check/${p.key}/${encodeURIComponent(x.crop)}`):''}<button title="not ${esc(p.name)}" onclick="setAside('${p.key}','${esc(q1(x.photo))}',this.parentElement)">✕</button></span>`).join('')}</div>`+
+  `<div class="faces" style="margin-top:0">${Object.keys(batches).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).flatMap(f=>batches[f]).map(x=>{const i=items.indexOf(x);
    return `<span class="tf ${x.unused?'bad':''}" id="tf${i}" title="${esc(x.file)} @ ${x.time} — click to watch${x.unused?' — not used: doesn\'t look like the rest, probably tagged by mistake':''}">
    <span class="click" onclick="play('${esc(q1(x.file))}',${+x.t||+x.seconds||0},'${esc(q1(x.file))} @ ${x.time}')">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}</span>
-   <em class="tk">✓</em>${x.box?picBtn(p,`/api/crop?file=${encodeURIComponent(x.file)}&t=${x.t}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.wh)}`):''}<button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div>`+
+   ${x.box?picBtn(p,`/api/crop?file=${encodeURIComponent(x.file)}&t=${x.t}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.wh)}`):''}<button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div>`+
   (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
    <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
    <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');
