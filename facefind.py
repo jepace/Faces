@@ -291,6 +291,27 @@ def log_error(cfg, where, extra=""):
                 fh.write(traceback.format_exc())
     except OSError:
         pass
+    e = sys.exc_info()[1]
+    console(f"{where} {extra}".strip() + (f": {type(e).__name__}: {e}" if e else ""))
+
+
+_said = {}
+
+
+def console(msg):
+    """One line on the console (the window facefind runs in), so trouble is visible there too.
+    The same message is shown at most once a minute, with a count of how often it happened."""
+    msg = " ".join(str(msg).split())[:300]
+    n, last = _said.get(msg, (0, 0))
+    if time.time() - last < 60:
+        _said[msg] = (n + 1, last)
+        return
+    more = f" (and {n} more times)" if n else ""
+    _said[msg] = (0, time.time())
+    try:
+        print(f"{time.strftime('%H:%M:%S')}  ! {msg}{more}  — details in out/errors.log", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
 
 
 def probe(path):
@@ -3082,7 +3103,11 @@ def cmd_ui(cfg, a):
 
     def alive(name):
         if name in jobs:
-            return jobs[name].poll() is None
+            rc = jobs[name].poll()
+            if rc not in (None, 0, -15) and not getattr(jobs[name], "_told", False):
+                jobs[name]._told = True   # a job that failed: say so where you'll see it
+                console(f"job '{name}' stopped with an error (exit {rc}); its log is on Home")
+            return rc is None
         pid = job_pid(name)
         if not pid:
             return False
@@ -3559,6 +3584,7 @@ def cmd_ui(cfg, a):
                 with open(cfg.out / "errors.log", "a", encoding="utf-8") as fh:
                     fh.write(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} browser "
                              f"{self.headers.get('User-Agent', '')[:120]}\n{json.dumps(j)[:4000]}\n")
+                console("in the web page: " + str(j.get("msg") or j.get("video_error") or j.get("error") or j)[:200])
                 return self.send({"ok": True})
             if path == "/api/detect_at":   # faces in the exact paused frame
                 j = json.loads(self.body())

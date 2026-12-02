@@ -160,7 +160,9 @@ as a way to find footage of Rory's late father.
 ## Diagnostics
 - When the user reports a problem, ask for the problem report (`facefind.py report` / the UI button).
   `make_report` collects versions, the redacted config, doctor+status output, .err files, errors.log, and
-  facefind.log/job log tails. `log_error()` writes tracebacks to out/errors.log. The page sends JS errors
+  facefind.log/job log tails. `log_error()` writes tracebacks to out/errors.log. It also prints one line to the console
+  (`console()`: same message at most once a minute, with a repeat count); so do browser errors (/api/clientlog) and
+  UI-started jobs that exit with an error. The page sends JS errors
   and video playback errors (with ffprobe info) to /api/clientlog. Keep new code paths logging that way.
 
 ## Conventions
