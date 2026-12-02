@@ -35,6 +35,9 @@ as a way to find footage of Rory's late father.
   starts in the reel) and a `.sig` of its clips. `reels` (started by match in the background) rebuilds any reel whose
   clips changed. The Reels tab shows the clip playing (/api/reel/<key>) with 'Source video' and '✗ Not X' (marks that
   person's segments inside the clip via /api/correct_many).
+- Reels start with a 5 s title slide (`make_intro`: picture via `person_picture_file`, name, born–died from config/About
+  else clip years, relation, clip count; drawtext via textfile=; same 1280x720/30/h264/aac48k as clips; reel_s includes
+  it). clips_sig has an 'intro1' salt, so existing reels rebuild once. TestReelIntro.
 - Helpers for humans: `init` (config + refs folders), `models` (download), `doctor` (checks
   with fixes; loads the face models and does a 5 s whisper test run), `status` (progress + next step). Config defaults to `./facefind.toml`.
 - `ui`: stdlib `http.server` web page (HTML/JS in facefind_ui.html; LOGIN_HTML/SHARE_HTML stay inline). It reads the CSVs, streams

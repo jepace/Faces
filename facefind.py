@@ -2978,9 +2978,79 @@ def reel_clips(cfg, name, pad=2, min_length=2, max_clip=60):
     return merged
 
 
-def clips_sig(merged):
+def clips_sig(merged, extra=""):
     import hashlib
-    return hashlib.sha1(repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]).encode()).hexdigest()[:16]
+    return hashlib.sha1((repr([(f, round(st, 1), round(ln, 1)) for _, f, st, ln in merged]) + "intro1" + extra)
+                        .encode()).hexdigest()[:16]
+
+
+def person_picture_file(cfg, key):
+    """A file for the person's picture: the one chosen on their page, else their first reference face."""
+    import urllib.parse
+    p = cfg.people[key]
+    u = p.get("picture", "")
+    if u.startswith("/out/refs_check/"):
+        f = cfg.out / urllib.parse.unquote(u[5:])
+        if f.exists():
+            return f
+    if u.startswith("/api/crop?"):
+        q = dict(urllib.parse.parse_qsl(u.split("?", 1)[1]))
+        try:
+            f = crop_path(cfg, q["file"], q["t"], q["box"])
+            if not f.exists():
+                grab_face(cfg, vpath(cfg, q["file"]), float(q["t"]), [float(v) for v in q["box"].split()],
+                          [int(v) for v in q["wh"].split()], f, mark=False)
+            if f.exists():
+                return f
+        except (KeyError, ValueError, OSError):
+            pass
+    chk = cfg.out / "refs_check" / key
+    faces = sorted(x for x in chk.glob("*.jpg") if not x.name.startswith("NOT_USED")) if chk.is_dir() else []
+    return faces[0] if faces else None
+
+
+def make_intro(cfg, key, merged, dest, W=1280, H=720, secs=5):
+    """The reel's title slide: their picture, name, years, who they are, how much footage. Same format as the clips."""
+    p = cfg.people[key]
+    about = read_about(cfg).get(key, {})
+    born, died = p.get("born") or "", (about.get("died") or "").strip()
+    years = f"{born} – {died}" if born and died else f"born {born}" if born else \
+        f"{merged[0][0][:4]} – {merged[-1][0][:4]}"
+    total = sum(c[3] for c in merged)
+    lines = [(p["name"], 64, "white"), (years, 36, "0xdddddd")]
+    if about.get("relation"):
+        lines.append((about["relation"], 30, "0xbbbbbb"))
+    lines.append((f"{len(merged)} clips · {fmt_t(total)}", 26, "0x999999"))
+    pic = person_picture_file(cfg, key)
+    td = Path(tempfile.mkdtemp(dir=cfg.tmp))
+    try:
+        filt, y, x0 = [], 220, (W // 2 + 40 if pic else None)
+        for i, (txt, size, col) in enumerate(lines):
+            tf = td / f"t{i}.txt"
+            tf.write_text(txt, encoding="utf-8")   # a text file: no escaping trouble with quotes or colons
+            xpos = str(x0) if pic else "(w-text_w)/2"
+            filt.append(f"drawtext=textfile='{tf}':fontsize={size}:fontcolor={col}:x={xpos}:y={y}")
+            y += size + 28
+        fade = f"fade=in:st=0:d=0.8,fade=out:st={secs - 0.8}:d=0.8"
+        base = f"color=c=0x1c1c1c:s={W}x{H}:r=30:d={secs}"
+        if pic:
+            graph = (f"[1:v]scale=360:360:force_original_aspect_ratio=increase,crop=360:360,format=yuv420p[p];"
+                     f"[0:v][p]overlay=x={W // 2 - 400}:y={(H - 360) // 2},{','.join(filt)},{fade},format=yuv420p[v]")
+            inputs = ["-f", "lavfi", "-i", base, "-loop", "1", "-t", str(secs), "-i", str(pic)]
+        else:
+            graph = f"[0:v]{','.join(filt)},{fade},format=yuv420p[v]"
+            inputs = ["-f", "lavfi", "-i", base]
+        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *inputs, "-f", "lavfi", "-t", str(secs), "-i",
+               "anullsrc=r=48000:cl=stereo", "-filter_complex", graph, "-map", "[v]", "-map", f"{2 if pic else 1}:a",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-r", "30", "-c:a", "aac", "-b:a", "160k",
+               "-t", str(secs), str(dest)]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"  (no title slide: {r.stderr.strip()[-200:]})")
+            return 0.0
+        return float(secs)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
 
 
 def cmd_reel(cfg, a):
@@ -3014,6 +3084,11 @@ def cmd_reel(cfg, a):
           f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p")
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         parts, used = [], []
+        intro = os.path.join(td, "00000_intro.mp4")
+        lead = make_intro(cfg, key, merged, intro) if not getattr(a, "no_intro", False) else 0.0
+        if lead:
+            parts.append(intro)
+            print(f"  title slide ({lead:.0f}s)")
         for i, (d, f, s, ln) in enumerate(merged, 1):
             src = vpath(cfg, f)
             if not src.exists():
@@ -3039,7 +3114,7 @@ def cmd_reel(cfg, a):
             parts.append(part)
             used.append((d, f, s, ln))
             print(f"  [{i}/{len(merged)}] {d}  {f} @ {fmt_t(s)} ({ln:.0f}s)")
-        if not parts:
+        if not used:
             sys.exit("No clips could be cut.")
         lst = os.path.join(td, "list.txt")
         Path(lst).write_text("".join(f"file '{p}'\n" for p in parts))
@@ -3053,8 +3128,8 @@ def cmd_reel(cfg, a):
         os.replace(tmp_out, out)
     # the clip list of what's really in it (a clip that couldn't be cut isn't), and what it was made from
     write_csv(rdir / f"{key}.csv", ["#", "date", "file", "from", "length_s", "reel_at", "reel_s"],
-              [[i + 1, d, f, fmt_t(s), round(ln), fmt_t(sum(c[3] for c in used[:i])),
-                round(sum(c[3] for c in used[:i]), 2)] for i, (d, f, s, ln) in enumerate(used)])
+              [[i + 1, d, f, fmt_t(s), round(ln), fmt_t(lead + sum(c[3] for c in used[:i])),
+                round(lead + sum(c[3] for c in used[:i]), 2)] for i, (d, f, s, ln) in enumerate(used)])
     (rdir / f"{key}.sig").write_text(clips_sig(merged))
     print(f"\nDone: {out}  (clip list with timestamps: {key}.csv)")
 

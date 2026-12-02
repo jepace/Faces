@@ -203,6 +203,28 @@ class TestOnThisDay(unittest.TestCase):
             lib.close()
 
 
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+class TestReelIntro(unittest.TestCase):
+    def test_title_slide_matches_the_clips(self):
+        lib = Library()
+        try:
+            ff.save_about(lib.cfg, "dad", {"died": "2019", "relation": "Rory's father: it's \"Tom\" 100%"})
+            dest = lib.dir / "intro.mp4"
+            n = ff.make_intro(lib.cfg, "dad", [("1989-06-01", "a.mp4", 0, 10), ("2003", "b.mp4", 0, 20)], dest)
+            self.assertEqual(n, 5.0)                    # quotes, colons, % in the text don't break it
+            info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
+                                              str(dest)], capture_output=True, text=True).stdout)
+            v = next(x for x in info["streams"] if x["codec_type"] == "video")
+            a = next(x for x in info["streams"] if x["codec_type"] == "audio")
+            # the same as every clip, or joining them without re-encoding breaks
+            self.assertEqual((v["codec_name"], v["width"], v["height"], v["pix_fmt"], v["r_frame_rate"]),
+                             ("h264", 1280, 720, "yuv420p", "30/1"))
+            self.assertEqual((a["codec_name"], a["sample_rate"], a["channels"]), ("aac", "48000", 2))
+            self.assertAlmostEqual(float(info["format"]["duration"]), 5.0, delta=0.15)
+        finally:
+            lib.close()
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()
