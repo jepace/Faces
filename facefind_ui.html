@@ -455,14 +455,25 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
 // each card keeps the appearances it was drawn with, so its buttons work even after a re-match
 // has changed the results underneath it
 const PC=[];const pcKeep=(r,segs)=>{const k=PC.findIndex(x=>x.r===r);if(k>=0)return k;PC.push({r,segs});return PC.length-1};
+// take back answers just given (a misclick): items as sent to /api/correct_many
+async function undoAnswers(items){return post('/api/uncorrect_many',{rows:items.map(x=>({file:x.file,seconds:(+x.t).toFixed(1),person:x.person}))})}
+async function pvUndo(btn,idx,key){const c=btn.closest('.card'),it=PC[idx].sent;if(!it||!(await undoAnswers(it)).ok)return;
+ PC[idx].sent=null;const p=S.people.find(x=>x.key===key);c.style.opacity=1;
+ c.querySelector('.pcb').innerHTML=`<button class="go" onclick="pvAnswer(this,${idx},'${key}','yes')">✓ Yes, ${esc(p.name)}</button>
+  <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${idx},'${key}','no')">✗ Not ${esc(p.name)}</button>`;cache.corrections=undefined;rematchSoon()}
+async function pvChange(btn,idx,key,v){const c=btn.closest('.card');await pvUndo(btn,idx,key);
+ const b=c.querySelectorAll('.pcb button')[v==='yes'?0:1];if(b)await pvAnswer(b,idx,key,v)}
 async function pvAnswer(btn,idx,key,v){const {r,segs}=PC[idx],p=S.people.find(x=>x.key===key),bar=btn.closest('.pcb');
  let items=segs.map(g=>({file:r.file,t:+g.peak_at||secs(g.start),person:key,verdict:v,box:g.box||''}));
  if(!items.length)items=[{file:r.file,t:secs(r.best_at),person:key,verdict:v,box:''}];   // at least its best moment
  const was=bar.innerHTML;bar.innerHTML='<span class="mut">saving…</span>';
  const res=await post('/api/correct_many',{items}).catch(e=>({ok:false,msg:String(e)}));
  if(!res.ok){bar.innerHTML=was+`<span class="warn small">Couldn't save that (${esc(res.msg||'no answer from Tigger')}). Try again.</span>`;return}
- const c=btn.closest('.card')||bar.closest('.card');c.querySelector('.pcb').innerHTML=v==='yes'?`<b>✓ Confirmed</b>`:`<b>✗ Not ${esc(p.name)}</b>`;
- c.style.opacity=v==='yes'?.75:.5;cache.corrections=undefined;rematchSoon()}
+ const c=btn.closest('.card')||bar.closest('.card');PC[idx].sent=items;
+ c.querySelector('.pcb').innerHTML=`<b>${v==='yes'?'✓ Confirmed':'✗ Not '+esc(p.name)}</b>
+  <button class="small" onclick="pvUndo(this,${idx},'${key}')">Undo</button>
+  <button class="small" onclick="pvChange(this,${idx},'${key}','${v==='yes'?'no':'yes'}')">Change to ${v==='yes'?'✗':'✓'}</button>`;
+ c.style.opacity=v==='yes'?.8:.6;cache.corrections=undefined;rematchSoon()}
 // reels: which source video is playing, open it, or say it isn't them
 // YouTube: a title, and a description whose chapters come from the reel's cards (0:00 intro, then each new video)
 async function forYouTube(btn){const card=btn.closest('.reel'),key=card.dataset.key,r=await (await fetch('/api/reel/'+key)).json(),
@@ -639,13 +650,17 @@ async function rgLater(i,on){const g=RV.groups[i],c=$('#rgc'+i);
 async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.person)||{}).key,c=$('#rgc'+i);if(!k)return;
  const rest=g.items.filter(x=>!x.v);   // faces you already answered one by one keep your answer
  const items=rest.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));if(!items.length)return;
+ const before=c.querySelector('.rgb').innerHTML;
  rest.forEach(x=>x.v=v);g.lastBatch=rest;
  if(!(await post('/api/correct_many',{items})).ok)return;cache.corrections=undefined;rematchSoon();
- if(v==='yes'){c.querySelector('.rgb').innerHTML=`<b>✓ ${items.length<g.items.length?'The other '+items.length:'All '+items.length} are ${esc(g.person)}</b>`;c.style.opacity=.7;return}
- if(v==='noface'){c.querySelector('.rgb').innerHTML=`<b>Not faces — they won't come up again</b>`;c.style.opacity=.5;return}
- c.querySelector('.rgb').innerHTML=`<span>✗ Not ${esc(g.person)}. Who are they?</span><input list="rnames" placeholder="name, or leave empty" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')rgWho(${i},this.value)">
+ g.undo={items,rest,before};const und=`<button class="small" onclick="rgUndo(${i})">Undo</button>`;
+ if(v==='yes'){c.querySelector('.rgb').innerHTML=`<b>✓ ${items.length<g.items.length?'The other '+items.length:'All '+items.length} are ${esc(g.person)}</b> ${und}`;c.style.opacity=.8;return}
+ if(v==='noface'){c.querySelector('.rgb').innerHTML=`<b>Not faces — they won't come up again</b> ${und}`;c.style.opacity=.6;return}
+ c.querySelector('.rgb').innerHTML=`${und}<span>✗ Not ${esc(g.person)}. Who are they?</span><input list="rnames" placeholder="name, or leave empty" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')rgWho(${i},this.value)">
   <button class="go" onclick="rgWho(${i},this.previousElementSibling.value)">Save</button><button class="go" style="background:var(--mut)" onclick="rgWho(${i},'')">Strangers / don't know</button>`;
  c.querySelector('input').focus()}
+async function rgUndo(i){const g=RV.groups[i],c=$('#rgc'+i),u=g.undo;if(!u||!(await undoAnswers(u.items)).ok)return;
+ u.rest.forEach(x=>delete x.v);g.undo=null;c.querySelector('.rgb').innerHTML=u.before;c.style.opacity=1;cache.corrections=undefined;rematchSoon()}
 async function rgWho(i,name){const g=RV.groups[i],c=$('#rgc'+i);name=(name||'').trim();
  if(name){let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
   if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}

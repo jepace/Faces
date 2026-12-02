@@ -501,6 +501,17 @@ class TestWebPage(unittest.TestCase):
             self.assertIsNone(r.headers.get("Content-Disposition"))
             self.assertEqual(r.read(), b"really")
 
+    def test_undo_takes_back_exactly_those_answers(self):
+        cfg = self.lib.cfg
+        for t in (13, 13.04, 20):
+            ff.add_correction(cfg, "u.mp4", t, "dad", "no")
+        before = len(ff.read_corrections(cfg))
+        # the page sends the times it used (rounded when saved): 13.0 matches the 13 and 13.04 answers, not 20
+        self.assertTrue(self.post("/api/uncorrect_many", {"rows": [{"file": "u.mp4", "seconds": "13.0", "person": "dad"}]})["ok"])
+        left = [c for c in ff.read_corrections(cfg) if c["file"] == "u.mp4"]
+        self.assertEqual([c["seconds"] for c in left], ["20.0"])
+        self.assertEqual(len(ff.read_corrections(cfg)), before - 2)
+
     def test_review_later_and_bring_back(self):
         it = {"file": "x.mp4", "person": "Dad", "t": 5}
         self.assertTrue(self.post("/api/review_later", {"items": [it], "on": True})["ok"])

@@ -4747,14 +4747,20 @@ def cmd_ui(cfg, a):
             if path == "/api/uncorrect_many":   # take back many answers (a hasty "Yes to all")
                 j = json.loads(self.body())
                 with CORR_LOCK:
-                    drop = {(x["file"], str(x["seconds"]), x["person"]) for x in j["rows"]}
+                    want = [(x["file"], float(x["seconds"]), x["person"]) for x in j["rows"]]
+
+                    def hit(r):   # the same answer (times are rounded when saved: match within 0.06 s)
+                        try:
+                            t = float(r["seconds"])
+                        except ValueError:
+                            return False
+                        return any(r["file"] == f and r["person"] == pn and abs(t - s) < 0.06 for f, s, pn in want)
                     f = cfg.out / "corrections.csv"
                     rows = list(csv.DictReader(open(f, encoding="utf-8")))
-                    keep = [r for r in rows if (r["file"], r["seconds"], r["person"]) not in drop]
+                    keep = [r for r in rows if not hit(r)]
                     if j.get("reject"):   # ✕ on a face they'd confirmed: it's NOT them, so it goes back into play
                         stamp = time.strftime("%Y-%m-%d %H:%M")
-                        keep += [dict(r, verdict="no", added=stamp) for r in rows
-                                 if (r["file"], r["seconds"], r["person"]) in drop and r["verdict"] == "yes"]
+                        keep += [dict(r, verdict="no", added=stamp) for r in rows if hit(r) and r["verdict"] == "yes"]
                     write_csv(f, CORR_HEADER, [[r.get(k, "") for k in CORR_HEADER] for r in keep])
                 return self.send({"ok": True})
             if path == "/api/uncorrect":
