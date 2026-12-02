@@ -202,6 +202,18 @@ as a way to find footage of Rory's late father.
   (#videos/<encoded file>, `loadVideoPage`) edits it via /api/video; dates still go to dates.csv (source 'you').
   Next likely ask: sharing videos (a 'home YouTube') on top of this.
 
+## Security review (Dec 2026), and the rules it left
+- Page JS: any value inside an on…="…" handler string must be `esc(q1(x))` (q1 escapes quotes/backslashes for JS,
+  esc for HTML); plain `esc(x)` there let a file name like Bob's party.mov break out. 15 places fixed.
+- /api/config never sends `token`/`smtp_password` (sends "__saved__"; /api/setting ignores "__saved__").
+- /out/ serves only thumbs/, refs_check/, others/, crops/, reels/, playable/ and problem-report-*.txt (not the CSVs,
+  logs, shares/helpers tokens or facedb). /api/log/<name> only for existing job names. send_file 404s on folders and
+  answers 416 to bad byte ranges. Content-Length < 0 refused. drawtext uses expansion=none.
+- Public links (/s/ /p/ /f/ /h/): errors become a plain message (no paths, no exception text); their lists are
+  cached by `memo` (keyed on the answer CSVs' mtimes) so a playing video doesn't re-read CSVs per range request.
+- 'Log out everywhere' (/api/logout_all) rotates the session secret. The login-failure table forgets old IPs.
+- The wall ignores '<unknown>'-style pseudo file names (traceback formatting).
+
 ## Duplicates
 - Moves/renames (`find_moves`/`follow_moves`, inside `fingerprints()`, so scan and match both see them): an old name whose
   file is gone (its root is mounted) + a new name with the same fingerprint, one-to-one → .npz/.err and transcripts are

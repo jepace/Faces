@@ -510,6 +510,8 @@ def _wall_path(x):
     if isinstance(x, int) or x is None:
         return None
     raw = os.fsdecode(x) if isinstance(x, bytes) else os.fspath(x)
+    if raw.startswith("<") and raw.endswith(">"):   # '<unknown>', '<string>': Python's names for no file at all
+        return None
     if not os.path.isabs(raw):
         rt = getattr(_RMTREE, "root", None)
         if rt is not None and raw and os.sep not in raw and raw not in (".", ".."):
@@ -3057,7 +3059,7 @@ def make_slide(cfg, lines, dest, pic=None, secs=5.0, W=1280, H=720):
             tf = td / f"t{i}.txt"
             tf.write_text(txt, encoding="utf-8")   # a text file: no escaping trouble with quotes or colons
             xpos = str(W // 2 + 40) if pic else "(w-text_w)/2"
-            filt.append(f"drawtext=textfile='{tf}':fontsize={size}:fontcolor={col}:x={xpos}:y={y}")
+            filt.append(f"drawtext=textfile='{tf}':expansion=none:fontsize={size}:fontcolor={col}:x={xpos}:y={y}")
             y += size + 28
         fd = min(0.8, secs / 4)
         fade = f"fade=in:st=0:d={fd},fade=out:st={secs - fd}:d={fd}"
@@ -3188,7 +3190,7 @@ def cut_reel(cfg, a, key, merged, intro_fn):
                 continue
             part = os.path.join(td, f"{i:05d}.mp4")
             label = f"{d}  {Path(f).stem}".replace("\\", "").replace(":", "\\:").replace("'", "")
-            vfi = vf + (f",drawtext=text='{label}':x=20:y=h-50:fontsize=26:fontcolor=white:"
+            vfi = vf + (f",drawtext=text='{label}':expansion=none:x=20:y=h-50:fontsize=26:fontcolor=white:"
                         "box=1:boxcolor=black@0.5:boxborderw=8" if a.captions else "")
             cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{s:.2f}", "-t",
                    f"{ln:.2f}", "-i", str(src), "-f", "lavfi", "-t", f"{ln:.2f}", "-i",
@@ -3838,6 +3840,9 @@ def cmd_ui(cfg, a):
 
         def login(self):
             ip, now = self.client_ip(), time.time()
+            if len(fails) > 5000:   # forget addresses whose 15 minutes are up
+                for k in [k for k, v in fails.items() if not v or now - v[-1] > 900]:
+                    fails.pop(k, None)
             tries = [t for t in fails.get(ip, []) if now - t < 900]
             if len(tries) >= 8:   # guessing: slow right down
                 console(f"login: too many wrong passwords from {ip}")
@@ -3875,6 +3880,8 @@ def cmd_ui(cfg, a):
             self.wfile.write(body)
 
         def send_file(self, f, download=False):
+            if not f.is_file():   # a folder, or gone
+                return self.send("not found", "text/plain", 404)
             # pictures/videos: this browser may keep them a while (private: never a shared cache)
             self.cache = "private, max-age=3600" if f.suffix.lower() in (".jpg", ".png") else "private, no-transform"
             ctype = {".jpg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4",
@@ -3889,8 +3896,15 @@ def cmd_ui(cfg, a):
                     start = int(m.group(1))
                     end = int(m.group(2)) if m.group(2) else end
                 else:
-                    start = size - int(m.group(2))
+                    start = max(0, size - int(m.group(2)))
                 end = min(end, size - 1)
+                if start > end or start >= size:   # nonsense or past the end: say so, don't send garbage
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            m = m if m and (m.group(1) or m.group(2)) else None
             self.send_response(206 if m else 200)
             self.send_header("Content-Type", ctype)
             self.send_header("Accept-Ranges", "bytes")
@@ -3930,7 +3944,7 @@ def cmd_ui(cfg, a):
                     sh = share_lookup(cfg, m.group(1), None if m.group(2) else "views")
                     if not sh or sh["file"] != "family":
                         return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
-                    reels, vids = family_items(cfg)
+                    reels, vids = memo(cfg, "fam", ANSWER_FILES, family_items, cfg)
                     if m.group(2):
                         i, lst = int(m.group(3)), (vids if m.group(2) == "v" else reels)
                         if i >= len(lst):
@@ -3946,7 +3960,7 @@ def cmd_ui(cfg, a):
                     key = sh["file"][5:] if sh and sh["file"].startswith("help:") else None
                     if not key or key not in cfg.people:
                         return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
-                    items = help_items(cfg, key)
+                    items = memo(cfg, "help", ANSWER_FILES, help_items, cfg, key)
                     if m.group(2):
                         g = next((x for x in items if x["id"] == m.group(2)), None)
                         if not g:
@@ -3964,7 +3978,7 @@ def cmd_ui(cfg, a):
                     key = sh["file"][7:] if sh and sh["file"].startswith("person:") else None
                     if not key or key not in cfg.people:
                         return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
-                    vids = person_videos(cfg, key, sh.get("note") == "guesses")
+                    vids = memo(cfg, "pv", ANSWER_FILES, person_videos, cfg, key, sh.get("note") == "guesses")
                     if m.group(2) is not None:   # one of their videos (by its place in the list, never by name)
                         i = int(m.group(2))
                         if i >= len(vids):
@@ -4015,8 +4029,14 @@ def cmd_ui(cfg, a):
                     return self.send(status())
                 if path == "/api/library":
                     return self.send(library())
-                if path == "/api/config":
-                    return self.send(tomllib.loads(cfg.path.read_text(encoding="utf-8")))
+                if path == "/api/config":   # secrets stay on Tigger: the page only learns that they're set
+                    c = tomllib.loads(cfg.path.read_text(encoding="utf-8"))
+                    for sec in c.values():
+                        if isinstance(sec, dict):
+                            for k in ("token", "smtp_password"):
+                                if sec.get(k):
+                                    sec[k] = "__saved__"
+                    return self.send(c)
                 if path.startswith("/api/csv/"):
                     name = path[9:]
                     f = cfg.out / f"{name}.csv"
@@ -4031,11 +4051,17 @@ def cmd_ui(cfg, a):
                     _, raw, gz = csv_cache[name]
                     return self.send(raw, gz=gz)
                 if path.startswith("/api/log/"):
+                    if path[9:] not in job_names():
+                        return self.send("", "text/plain; charset=utf-8")
                     f = logs / (path[9:] + ".log")
                     txt = f.read_text(errors="replace")[-20000:] if f.exists() else ""
                     return self.send(txt, "text/plain; charset=utf-8")
-                if path.startswith("/out/"):
-                    return self.send_file(inside(cfg.out, path[5:]))
+                if path.startswith("/out/"):   # pictures, reels, playable copies and reports; not the CSVs or logs
+                    sub = path[5:]
+                    if not (sub.split("/", 1)[0] in ("thumbs", "refs_check", "others", "crops", "reels", "playable")
+                            or re.fullmatch(r"problem-report-[\d-]+\.txt", sub)):
+                        return self.send("not found", "text/plain", 404)
+                    return self.send_file(inside(cfg.out, sub))
                 if path.startswith("/video/"):
                     return self.send_file(inside_video(cfg, path[7:]), download=qs.get("dl") == "1")
                 if path.startswith("/api/playable/"):
@@ -4227,16 +4253,20 @@ def cmd_ui(cfg, a):
                 return   # the page went away before we answered
             except (ValueError, OSError) as e:
                 log_error(cfg, "ui GET", path)
+                if re.match(r"/[spfh]/", path):   # public links: never show Tigger's paths or errors to the world
+                    return self.send("This video isn't available right now.", "text/plain; charset=utf-8", 404)
                 if path.startswith("/api/"):   # say what went wrong; a bare 404 hides it
                     return self.send(f"{type(e).__name__}: {e}"[:300], "text/plain", 500)
             except Exception as e:
                 log_error(cfg, "ui GET", path)
+                if re.match(r"/[spfh]/", path):
+                    return self.send("Something went wrong. Please try again later.", "text/plain; charset=utf-8", 500)
                 return self.send(f"error: {type(e).__name__}: {e}"[:300] + " (details in errors.log)", "text/plain", 500)
             self.send("not found", "text/plain", 404)
 
         def body(self):
             n = int(self.headers.get("Content-Length") or 0)
-            if n > 60_000_000:
+            if n < 0 or n > 60_000_000:
                 raise ValueError("too big")
             return self.rfile.read(n)
 
@@ -4253,6 +4283,18 @@ def cmd_ui(cfg, a):
                     self.send_header("Content-Length", "2")
                     self.end_headers()
                     return self.wfile.write(b"{}")
+                if path == "/api/logout_all":   # every browser that's logged in has to log in again
+                    auth = read_auth(cfg)
+                    if auth and not auth.get("locked"):
+                        import secrets
+                        auth["secret"] = secrets.token_hex(32)
+                        f = auth_file(cfg)
+                        tmp = f.with_name(f.name + ".part")
+                        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                        with os.fdopen(fd, "w") as fh:
+                            json.dump(auth, fh)
+                        os.replace(tmp, f)
+                    return self.send({"ok": True})
                 if path == "/api/password":   # change it from Settings (needs the current one)
                     j = json.loads(self.body() or b"{}")
                     auth = read_auth(cfg)
@@ -4590,6 +4632,8 @@ def cmd_ui(cfg, a):
                     allowed["backup"] = {"keep"}
                 if key not in allowed.get(sec, ()):
                     raise ValueError("that setting can't be changed here")
+                if val == "__saved__":   # the placeholder for a secret the page never saw: keep the real one
+                    return self.send({"ok": True})
                 config_set(cfg.path, sec, key, val)
                 reload()
                 if sec == "transcribe" and key == "enabled" and val in (False, "false", 0):
@@ -4911,6 +4955,27 @@ def person_videos(cfg, key, guesses=False):
         dates = {x["file"]: x["date"] for x in csv.DictReader(open(df, encoding="utf-8")) if x.get("source") != "file time"}
     return sorted(((f, max(0.0, t - 2), dates.get(f, "")) for f, t in pick.items() if f not in skip),
                   key=lambda x: (x[2] or "9999", x[0]))
+
+
+_MEMO = {}
+
+
+def memo(cfg, name, files, fn, *args):
+    """fn(*args), recomputed only when one of these out/ files changes (or after 10 minutes)."""
+    stamp = tuple((cfg.out / f).stat().st_mtime if (cfg.out / f).exists() else 0 for f in files)
+    k = (name, str(cfg.out), args)
+    hit = _MEMO.get(k)
+    if hit and hit[0] == stamp and time.time() - hit[1] < 600:
+        return hit[2]
+    v = fn(*args)
+    if len(_MEMO) > 200:
+        _MEMO.clear()
+    _MEMO[k] = (stamp, time.time(), v)
+    return v
+
+
+ANSWER_FILES = ("segments.csv", "corrections.csv", "excluded.csv", "duplicates.csv", "dates.csv", "family.csv",
+                "catalog.csv", "review_later.csv")
 
 
 def help_link(cfg, key, who):

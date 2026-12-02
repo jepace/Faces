@@ -107,9 +107,9 @@ const q1=s=>String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
 const post=async(url,body)=>{const r=await fetch(url,{method:'POST',body:body instanceof Blob?body:body===undefined?null:JSON.stringify(body)});
  const j=await r.json().catch(()=>({ok:false,msg:'no answer'}));if(!j.ok&&j.msg)alert(j.msg);return j};
 function vcard(r,segs){const th=thumbOf(r),d=dateOf(r);
- return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(r.person)} @ ${r.best_at}')">`:''}
+ return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(q1(r.person))} @ ${r.best_at}')">`:''}
  <b>${esc(r.person)}</b> · ${r.seconds_on_screen}s on screen${d?' · '+d:''}<br><span class="mut">${esc(r.file)}</span>
- ${segs?`<div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=12?'hidden':''} onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>12?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-12} more</span>`:''}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
+ ${segs?`<div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=12?'hidden':''} onclick="play('${esc(q1(r.file))}',${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>12?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-12} more</span>`:''}</div>`:`<br><span class="mut">${r.appearances} appearances · first at ${r.first_seen}</span>`}</div>`}
 // people always listed by name (not the order they were added), wherever names appear
 const byPerson=(a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true});
 // never a blank page: say what we're waiting for, and say plainly when Tigger doesn't answer
@@ -206,7 +206,7 @@ async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
   $('#ogrid').innerHTML=list.map(g=>{const ims=g.images.split(';').filter(Boolean),ex=g.examples.split(';'),sims=(SIM.sim[g.group]||[]).filter(x=>shown.has(x));
    return `<div class="card ocard" id="og${g.group}" data-g="${g.group}"><label class="otick"><input type="checkbox" onchange="oTick('${g.group}',this.checked)"> pick</label>
     <div class="faces">${ims.map((im,i)=>{const [f,t]=(ex[i]||'').split(/@(?=[\d.]+$)/);
-    return `<img loading="lazy" src="/out/others/${encodeURIComponent(im)}" title="play this moment" style="cursor:pointer" onclick="play('${esc(q1(f))}',${(+t||0)},'${esc(f)}')">`}).join('')}</div>
+    return `<img loading="lazy" src="/out/others/${encodeURIComponent(im)}" title="play this moment" style="cursor:pointer" onclick="play('${esc(q1(f))}',${(+t||0)},'${esc(q1(f))}')">`}).join('')}</div>
     <span class="mut">seen ${g.faces} times${+g.videos>1?` in ${g.videos} videos`:''}</span>
     ${sims.length?` · <a href="javascript:void 0" onclick="oSimilar('${g.group}')">select ${sims.length} similar</a>`:''}
     <div class="bar2" style="margin-top:8px"><input list="pnames" placeholder="Who is this?" style="flex:1;min-width:140px" onkeydown="if(event.key==='Enter')nameGroup('${g.group}')">
@@ -244,7 +244,7 @@ async function loadLater(){const el=$('#olater');if(!el)return;const rows=await 
  el.querySelector('.lgrid').innerHTML=rows.length?rows.map(r=>`<div class="card ocard" data-l="${esc(r.id)}"><label class="otick"><input type="checkbox" onchange="this.closest('.card').classList.toggle('picked',this.checked);lBar()"> pick</label>
   <div class="faces">${r.images.split(';').filter(Boolean).slice(0,6).map(im=>`<img loading="lazy" src="/out/others/later/${encodeURIComponent(im)}">`).join('')}</div>
   <span class="mut">seen ${r.faces} times${+r.videos>1?` in ${r.videos} videos`:''} · set aside ${esc(r.set_aside)}</span>
-  <div class="bar2" style="margin-top:6px"><button class="go" onclick="laterBack(['${esc(r.id)}'])">Bring back</button></div></div>`).join(''):'<p class="mut">Nothing set aside.</p>'}
+  <div class="bar2" style="margin-top:6px"><button class="go" onclick="laterBack(['${esc(q1(r.id))}'])">Bring back</button></div></div>`).join(''):'<p class="mut">Nothing set aside.</p>'}
 function lBar(){const n=document.querySelectorAll('#olater .picked').length;$('#lbar').innerHTML=n?`<button class="go" onclick="laterBack([...document.querySelectorAll('#olater .picked')].map(c=>c.dataset.l))">Bring back ${n} picked</button>`:''}
 async function laterBack(ids){if(!(await post('/api/later_back',{ids})).ok)return;
  for(const id of ids){const c=document.querySelector(`#olater [data-l="${id}"]`);if(c){c.innerHTML='<span class="mut">Coming back to “Faces to name” in a minute…</span>';c.style.opacity=.5}}
@@ -327,12 +327,12 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
   const n=mys.filter(r=>+r.best_score>=v).length,nn=mys.filter(r=>+r.best_score>=now).length;
   const ch=mys.filter(r=>v<now?(+r.best_score>=v&&+r.best_score<now):(+r.best_score>=now&&+r.best_score<v)).sort((a,b)=>b.best_score-a.best_score);
   $('#thx').innerHTML=`<p><b>${n} videos</b> at ${v.toFixed(2)} <span class="mut">(${nn} now)</span>${ch.length?(v<now?' — these would be <b>added</b>; are they really '+esc(p.name)+'?':' — these would be <b>dropped</b>:'):''}</p>
-   <table>${ch.slice(0,15).map(r=>`<tr class="click" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(p.name)}? @ ${r.best_at}','${p.key}')"><td>▶ ${esc(r.file)}</td><td>${r.best_at}</td><td class="mut">score ${r.best_score}</td></tr>`).join('')}</table>
+   <table>${ch.slice(0,15).map(r=>`<tr class="click" onclick="play('${esc(q1(r.file))}',${secs(r.best_at)},'${esc(q1(p.name))}? @ ${r.best_at}','${p.key}')"><td>▶ ${esc(r.file)}</td><td>${r.best_at}</td><td class="mut">score ${r.best_score}</td></tr>`).join('')}</table>
    ${ch.length>15?`<p class="mut">…and ${ch.length-15} more</p>`:''}${mys.length?'':'<p class="mut">Run Match faces once to see this.</p>'}`};
  $('#th').oninput=th;th();
  $('#ths').onclick=async()=>{if((await post(`/api/threshold/${p.key}?v=${$('#th').value}`)).ok){run('match');$('#ths').disabled=true;$('#ths').textContent='Saved. Re-matching… (see Home)'}};
 }
-function picBtn(p,u){return `<b class="pic ${p.picture===u?'on':''}" title="use as ${esc(p.name)}'s picture" onclick="event.stopPropagation();setPic('${p.key}','${esc(u)}',this)">★</b>`}
+function picBtn(p,u){return `<b class="pic ${p.picture===u?'on':''}" title="use as ${esc(p.name)}'s picture" onclick="event.stopPropagation();setPic('${p.key}','${esc(q1(u))}',this)">★</b>`}
 // every video they're in, as a simple list: date, name, time on screen; ✓ where you've confirmed them
 // a page about this person, for family (their picture, About, reel and videos), behind one permanent link
 async function drawPersonPage(p){const el=$('#ppage');if(!el)return;const all=await (await fetch('/api/shares')).json(),
@@ -401,7 +401,7 @@ async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
    <span class="click" onclick="play('${esc(q1(x.file))}',${+x.t||+x.seconds||0},'${esc(q1(x.file))} @ ${x.time}')">${x.box?faceImg({file:x.file,start:x.time,peak_at:x.t,box:x.box,frame_wh:x.wh},p.name):`<div class="fimg bad">no picture</div>`}</span>
    ${x.box?picBtn(p,`/api/crop?file=${encodeURIComponent(x.file)}&t=${x.t}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.wh)}`):''}<button title="not ${esc(p.name)}" onclick="unteach([${i}])">✕</button></span>`}).join('')}</div>`+
   (not.length?`<details style="margin-top:12px"><summary class="mut">${not.length} time${not.length>1?'s':''} you said a face was not ${esc(p.name)} (or not a face)</summary>
-   <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(x.file)} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
+   <table>${not.map(x=>{const i=items.indexOf(x);return `<tr id="tn${i}"><td>${x.verdict==='noface'?'not a face':'✗'}</td><td class="click" onclick="play('${esc(q1(x.file))}',${x.seconds},'${esc(q1(x.file))} @ ${x.time}')">▶ ${esc(x.file)} @ ${x.time}</td><td class="mut">${esc(x.added)}</td>
    <td><button class="go" style="background:var(--mut)" onclick="unteach([${i}])">Undo</button></td></tr>`}).join('')}</table></details>`:'');
  faceProgress('#teach')}
 let TEACH={};
@@ -420,9 +420,9 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
  return `<div class="card" id="pc_${btoa(unescape(encodeURIComponent(r.file))).replace(/[^a-z0-9]/gi,'')}">
   ${best&&best.box?`<div style="display:flex;gap:8px">${faceImg({file:r.file,start:best.start,peak_at:best.peak_at,box:best.box,frame_wh:best.frame_wh},p.name).replace('class="fimg"','class="fimg" style="width:96px;height:96px;object-fit:cover;border-radius:8px"')}
    <div style="min-width:0"><b>${esc(p.name)}?</b> <span class="${sc<.42?'warn':'mut'}">${sure} (${sc.toFixed(2)})</span><br><span class="mut">${r.seconds_on_screen}s on screen${d?' · '+d:''}</span></div></div>`:
-   `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(p.name)} @ ${r.best_at}')">`}
+   `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(q1(p.name))} @ ${r.best_at}')">`}
   <div style="margin:6px 0" title="${esc(r.file)}"><b>${esc(nm)}</b><br><span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
-  <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(p.name)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
+  <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(p.name))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
   <div class="bar2 pcb" style="margin-top:8px"><button class="go" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
    <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
 // each card keeps the appearances it was drawn with, so its buttons work even after a re-match
@@ -596,7 +596,7 @@ async function loadReviewGroups(vids,cur,todo){
 // a face picture cut from its video (slow the first time, cached after); shows loading / failure plainly
 function faceImg(x,who){return `<img class="fimg" title="${esc(x.file)} @ ${x.start}" style="cursor:pointer" alt="loading…"
   src="/api/crop?file=${encodeURIComponent(x.file)}&t=${x.peak_at}&box=${encodeURIComponent(x.box)}&wh=${encodeURIComponent(x.frame_wh)}"
-  onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="play('${esc(q1(x.file))}',${Math.max(0,secs(x.start)-1)},'${esc(who)}? @ ${x.start}')">`}
+  onload="this.classList.add('ok');faceTick()" onerror="faceFail(this)" onclick="play('${esc(q1(x.file))}',${Math.max(0,secs(x.start)-1)},'${esc(q1(who))}? @ ${x.start}')">`}
 function faceProgress(sel){RV.fsel=sel;faceTick()}
 function faceTick(){const all=document.querySelectorAll((RV.fsel||'#rgg')+' img.fimg'),done=[...all].filter(i=>i.classList.contains('ok')||i.classList.contains('bad')).length,el=$('#rprog');
  if(!el)return;el.textContent=done<all.length?`Cutting faces out of the videos: ${done} of ${all.length} done… (the first time takes a while; they're kept after that)`:'';}
@@ -788,10 +788,10 @@ async function loadSettings(){const c=await (await fetch('/api/config')).json();
   <div class="card"><b>Password</b> <span class="mut">${S.login?'The page asks for it. Changing it logs everyone out.':'<span class="warn">None set: anyone who can reach this page can use it.</span>'}</span>
    <div class="bar2" style="margin-top:8px">${S.login?'<input type="password" id="pwc" placeholder="current password" autocomplete="current-password">':''}
    <input type="password" id="pwn" placeholder="new password (8+ characters)" autocomplete="new-password"><button class="go" onclick="setPw()">${S.login?'Change':'Set password'}</button>
-   ${S.login?'<button class="go" style="background:var(--mut)" onclick="post(\'/api/logout\',{}).then(()=>location.href=\'/login\')">Log out</button>':''}<span id="pwm" class="mut"></span></div></div>`;
+   ${S.login?'<button class="go" style="background:var(--mut)" onclick="post(\'/api/logout\',{}).then(()=>location.href=\'/login\')">Log out</button>':''}${S.login?'<button class="go" style="background:var(--mut)" title="Every phone and computer that is logged in has to log in again" onclick="post(\'/api/logout_all\',{}).then(()=>location.href=\'/login\')">Log out everywhere</button>':''}<span id="pwm" class="mut"></span></div></div>`;
  for(const [title,fields] of SET){h+=`<div class="card"><b>${title}</b><div class="form">`+fields.map(([sec,k,label,type,help])=>{const v=val(sec,k);
    return `<label>${label}<span class="mut small">${esc(help)}</span></label><div>${type==='lines'?`<textarea data-s="${sec||''}" data-k="${k}" data-lines="1" rows="3" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)">${esc((v||[]).join('\n'))}</textarea>`:type==='checkbox'?`<input type="checkbox" data-s="${sec||''}" data-k="${k}" ${(v??['enabled','thumbnails'].includes(k))?'checked':''}>`:
-    `<input type="${type}" step="any" data-s="${sec||''}" data-k="${k}" value="${esc(v??'')}" style="width:100%">`}<span class="saved"></span></div>`}).join('')+'</div>'+
+    `<input type="${type}" step="any" data-s="${sec||''}" data-k="${k}" value="${v==='__saved__'?'':esc(v??'')}" ${v==='__saved__'?'placeholder="saved — type to replace"':''} autocomplete="off" style="width:100%">`}<span class="saved"></span></div>`}).join('')+'</div>'+
    (title==='Plex'?`<p><button class="go" onclick="jobHere('plex',{dry_run:true})">Test (shows what it would change)</button><button class="go" onclick="jobHere('plex',{})">Update Plex now</button></p>`:'')+
    (title==='Notifications'?`<p><button class="go" onclick="jobHere('notify',{})">Send a test</button></p>`:'')+'</div>'}
  h+=`<p class="mut">These are saved straight into ${esc(S.config)}. You can also edit that file by hand; the page picks up changes.</p>`;
@@ -971,7 +971,7 @@ async function refresh(){
   S.people.map(p=>`<button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+`</div>`+
   S.reels.map(r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc((S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r)}</b> <span class="rstale mut"></span>
    <button class="go" style="float:right;margin-left:8px;padding:3px 10px" onclick="forYouTube(this)">▶ For YouTube</button>
-   <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(r.replace(/\.mp4$/,''))}']],on:this.checked})"> on the family page</label>
+   <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(q1(r.replace(/\.mp4$/,'')))}']],on:this.checked})"> on the family page</label>
    <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
    <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details open><summary class="mut">All clips, by video</summary><div class="rclips"></div></details></div>`).join(''); if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;wireReels()}}
 }
@@ -1008,7 +1008,7 @@ async function unshare(t){if(confirm('Turn this link off? Anyone who has it won\
 async function loadBackups(){const el=$('#bklist');if(!el)return;const b=await (await fetch('/api/backups')).json();
  if(document.activeElement!==$('#bkdir'))$('#bkdir').value=b.dir;$('#bkkeep').value=b.keep;
  el.innerHTML=b.list.length?`<table class="jtab" style="width:100%">${b.list.map(x=>`<tr><td>${esc(x.when)}</td><td class="mut small">${esc(x.name.split('_').slice(2).join(' ')||'daily')}</td>
-  <td style="text-align:right"><button class="go" style="background:var(--warn);padding:3px 10px" onclick="restoreBk('${esc(x.name)}')">Restore</button></td></tr>`).join('')}</table>`:'<p class="mut">None yet: the first one is made within the hour.</p>'}
+  <td style="text-align:right"><button class="go" style="background:var(--warn);padding:3px 10px" onclick="restoreBk('${esc(q1(x.name))}')">Restore</button></td></tr>`).join('')}</table>`:'<p class="mut">None yet: the first one is made within the hour.</p>'}
 async function saveBk(){let j=await post('/api/setting',{section:'backup',key:'dir',value:$('#bkdir').value.trim()});
  if(j.ok)j=await post('/api/setting',{section:'backup',key:'keep',value:+$('#bkkeep').value||30});$('#bkm').textContent=j.ok?'Saved ✓':(j.error||'not saved');loadBackups()}
 async function restoreBk(n){if(!confirm('Put this backup back? Your answers, people, notes and reference photos go back to how they were then. (What you have now is backed up first, so you can undo this.)'))return;
@@ -1046,7 +1046,7 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
     <label>Notes</label><textarea id="vnotes" rows="5" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)" placeholder="Anything worth remembering: who's behind the camera, that it's really Christmas 2004, that it belongs in another folder…">${esc(m.notes||'')}</textarea>
    </div><p class="mut small">Kept by facefind (catalog.csv), not in the video file, so it works on a read-only drive. It follows the video if the file is moved or renamed.</p></div>
   <div class="card"><b>Who's in it</b>${people.length?people.map(r=>`<div style="margin:8px 0"><b>${esc(r.person)}</b> <span class="mut">${fmt(+r.seconds_on_screen)} on screen</span>
-    <div class="chips">${segs.filter(g=>g.person===r.person).map(g=>`<span onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(r.person)} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div></div>`).join(''):
+    <div class="chips">${segs.filter(g=>g.person===r.person).map(g=>`<span onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div></div>`).join(''):
     `<p class="mut">${v.faces?'Nobody named yet. Faces from it are under People → Faces to name.':'Not processed yet.'}</p>`}
    <div class="bar2" style="margin-top:10px"><button class="go" style="background:var(--mut)" onclick="run('process',{only:['${f}'],rescan:${v.faces?'true':'false'}})">${v.faces?'Re-scan':'Process it'}</button>
     <button class="go" style="background:var(--mut)" onclick="post('/api/exclude',{files:['${f}'],on:${v.excluded?'false':'true'}}).then(()=>{rematchSoon();loadVideoPage('${f}')})">${v.excluded?'Look for people again':'Nobody we know is in it'}</button></div></div>
@@ -1082,7 +1082,7 @@ function vidCard(r){const th=thumbOf(r),d=realDate(r),f=esc(q1(r.file)),parts=r.
   <span class="mut">${r.title?esc(r.file):esc(parts.join('/'))||'&nbsp;'}</span><br>
   <span class="mut">${d||'no date'}${r.place?' · '+esc(r.place):''} · processed ${ago(procT(r.file))}</span>
   ${r.tags?`<div class="mut small">${r.tags.split(',').map(t=>'#'+esc(t.trim())).join(' ')}</div>`:''}
-  <div class="chips">${r.people.map(x=>`<span onclick="play('${f}',${secs(x.best_at)},'${esc(x.person)} @ ${x.best_at}')">${esc(x.person)} ${fmt(+x.seconds_on_screen)}</span>`).join('')||
+  <div class="chips">${r.people.map(x=>`<span onclick="play('${f}',${secs(x.best_at)},'${esc(q1(x.person))} @ ${x.best_at}')">${esc(x.person)} ${fmt(+x.seconds_on_screen)}</span>`).join('')||
    '<span class="mut" style="border:0;cursor:default">nobody named yet — <a href="#people">name faces</a></span>'}</div></div>`}
 // ---- output boxes: click one, then Ctrl-A (Cmd-A) selects just its text
 document.addEventListener('keydown',e=>{const pre=document.activeElement;
@@ -1121,7 +1121,7 @@ async function loadSearch(page){page=page||1;const seq=++searchSeq;
  const what=m=>m.kind==='speech'?'“'+esc(m.said)+'”':m.kind==='together'?`<b>${m.who.map(esc).join(' + ')}</b> together for ${m.secs}s`:
   m.kind==='video'?m.who.map((p,i)=>`<b>${esc(p)}</b> ${m.counts[i]}×`).join(' · '):`<b>${esc(m.who[0])}</b> on screen until ${hms(m.until)}`;
  $('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+r.rows.map(m=>
-  `<tr class="click" onclick="play('${esc(q1(m.file))}',${Math.max(0,m.t-2)},'${esc(m.file)} @ ${hms(m.t)}')"><td>${esc(m.file)}</td><td>${hms(m.t)}</td><td>${what(m)}</td></tr>`).join('');
+  `<tr class="click" onclick="play('${esc(q1(m.file))}',${Math.max(0,m.t-2)},'${esc(q1(m.file))} @ ${hms(m.t)}')"><td>${esc(m.file)}</td><td>${hms(m.t)}</td><td>${what(m)}</td></tr>`).join('');
  for(const el of [$('#stp'),$('#sbp')])pager(el,r.total,100,page,p=>loadSearch(p));
  $('#stp').insertAdjacentHTML('afterbegin',r.total?`<div class="card bar2"><b>🎬 Make a reel of these</b>
   <input id="srt" placeholder="title" value="${esc(P.length?P.join(' & '):q)}" style="flex:1;min-width:180px">

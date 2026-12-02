@@ -882,6 +882,51 @@ class TestLogin(unittest.TestCase):
         code, _, _ = self.req("/api/share", {"file": "x.mp4"})
         self.assertEqual(code, 401)
 
+    def test_review_findings(self):
+        lib, cfg = self.lib, self.lib.cfg
+        _, cookie = self.login(ip="100.64.0.30")
+        same = {"Origin": f"http://127.0.0.1:{self.port}"}
+        # secrets never reach the page
+        txt = lib.cfg_path.read_text()
+        lib.cfg_path.write_text(txt + '\n[plex]\ntoken = "PLEXSECRET123"\n[notify]\nsmtp_password = "MAILSECRET"\n')
+        try:
+            code, _, body = self.req("/api/config", cookie=cookie)
+            self.assertEqual(code, 200)
+            self.assertNotIn(b"PLEXSECRET123", body)
+            self.assertNotIn(b"MAILSECRET", body)
+            self.assertIn(b"__saved__", body)
+            self.assertEqual(self.req("/api/setting", {"section": "plex", "key": "token", "value": "__saved__"},
+                                      cookie=cookie, headers=same)[0], 200)
+            self.assertIn("PLEXSECRET123", lib.cfg_path.read_text())             # the placeholder didn't overwrite it
+        finally:
+            lib.cfg_path.write_text(txt)
+        # job logs: only real jobs; /out/: only pictures/reels, never the CSVs, logs or tokens
+        (cfg.out / "secret.log").write_text("nope")
+        for path in ("/api/log/../secret", "/api/log/..%2fsecret", "/out/shares.csv", "/out/corrections.csv",
+                     "/out/facefind.log", "/out/errors.log", "/out/helpers.csv", "/out/facedb/meta.json"):
+            code, _, body = self.req(path, cookie=cookie)
+            self.assertNotIn(b"nope", body, path)
+            self.assertFalse(code == 200 and body.strip() not in (b"", b"[]"), path)
+        # a nonsense byte range is refused, not answered with garbage
+        code, _, _ = self.req("/video/x.mp4", cookie=cookie, headers={"Range": "bytes=50-10"})
+        self.assertEqual(code, 416)
+        code, _, _ = self.req("/video/x.mp4", cookie=cookie, headers={"Range": "bytes=999999-"})
+        self.assertEqual(code, 416)
+        # a public link to a video that's gone says so, without Tigger's paths
+        tok = ff.share_link(cfg, "x.mp4")
+        os.rename(lib.dir / "vids" / "x.mp4", lib.dir / "vids" / "x.bak")
+        try:
+            code, _, body = self.req(f"/s/{tok}/v")
+            self.assertNotEqual(code, 200)
+            self.assertNotIn(str(lib.dir).encode(), body)
+            self.assertNotIn(b"Errno", body)
+        finally:
+            os.rename(lib.dir / "vids" / "x.bak", lib.dir / "vids" / "x.mp4")
+        # log out everywhere: old cookies stop working, the password doesn't change
+        self.assertEqual(self.req("/api/logout_all", {}, cookie=cookie, headers=same)[0], 200)
+        self.assertEqual(self.req("/api/status", cookie=cookie)[0], 401)
+        self.assertEqual(self.login(ip="100.64.0.31")[0], 200)
+
     def test_cookie_is_secure_behind_https(self):
         code, h, _ = self.req("/api/login", {"password": "correct horse battery"},
                               headers={"X-Forwarded-Proto": "https"}, ip="100.64.0.13")
