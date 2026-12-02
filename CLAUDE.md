@@ -164,6 +164,10 @@ as a way to find footage of Rory's late father.
   /h/<tok>/answer {id, yes|no} → add_correction + helpers.csv log (token, file, seconds, person, verdict, when);
   `rematch_later` debounces one match. `help_undo` removes all of one helper's answers. Count = shares 'downloads'.
   nginx share host allows GET /h/... and POST only to /h/<tok>/answer (2 KB).
+- Family page: family.csv (kind video|reel, id, added; `set_family`, `family_items`); one live shares.csv row
+  file='family' (/api/family {link:true}); /f/<tok> (`family_page_html`: [ui] family_title, reels, videos by year,
+  names = confirmed ✓ only), /f/<tok>/v/<n>, /f/<tok>/r/<n> by index. Ticked on the video page, Reels tab, and
+  Search ('Add these N videos', /api/search?files=1). follow_moves + backups include family.csv. TestLogin covers it.
 - Remote: contrib/nginx/faces.conf (tailnet-only allow 100.64.0.0/10, TLS 1.2+, HSTS, proxy_buffering off, 1 h
   timeouts, 200 MB uploads, certbot DNS-01 + cron renew with deploy hook in its header), tested with nginx 1.24.
   /video/<rel>?dl=1 sends Content-Disposition: attachment. `ui` warns when bound beyond localhost without a password.

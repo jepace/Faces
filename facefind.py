@@ -1313,6 +1313,7 @@ def follow_moves(cfg, moved):
                  "catalog.csv", "shares.csv", "scores.csv", "summary.csv", "segments.csv", "hits.csv", "index.csv"):
         fix_file_col(o / name)
     fix_file_col(o / "dup_choices.csv", cols=("a", "b"))
+    fix_file_col(o / "family.csv", cols=("id",))
     fix_file_col(o / "others.csv", lists=("files",), examples=("examples",))
     fix_file_col(o / "others" / "later" / "later.csv", lists=("files",), examples=("examples",))
     log = o / "moved.csv"
@@ -3813,6 +3814,8 @@ def cmd_ui(cfg, a):
                 return True
             if not post and re.fullmatch(r"/p/[A-Za-z0-9_-]{20,40}(/v/\d{1,5}|/reel|/pic)?", path):   # a person page
                 return True
+            if not post and re.fullmatch(r"/f/[A-Za-z0-9_-]{20,40}(/[vr]/\d{1,5})?", path):   # the family page
+                return True
             if re.fullmatch(r"/h/[A-Za-z0-9_-]{20,40}" + (r"/answer" if post else r"(/f/[0-9a-f]{12})?"), path):
                 return True   # a helper link: its own page, its faces, its answers (checked against the link below)
             if post:   # a form on some other website can't make your browser change things here
@@ -3922,6 +3925,21 @@ def cmd_ui(cfg, a):
             try:
                 if path == "/login":
                     return self.send(LOGIN_HTML, "text/html; charset=utf-8")
+                m = re.fullmatch(r"/f/([A-Za-z0-9_-]{20,40})(?:/([vr])/(\d{1,5}))?", path)
+                if m:   # the family page: only what you put on it
+                    sh = share_lookup(cfg, m.group(1), None if m.group(2) else "views")
+                    if not sh or sh["file"] != "family":
+                        return self.send("This link has been turned off, or isn't right.", "text/plain; charset=utf-8", 404)
+                    reels, vids = family_items(cfg)
+                    if m.group(2):
+                        i, lst = int(m.group(3)), (vids if m.group(2) == "v" else reels)
+                        if i >= len(lst):
+                            return self.send("not found", "text/plain", 404)
+                        if qs.get("dl") == "1":
+                            share_lookup(cfg, m.group(1), "downloads")
+                        f = inside_video(cfg, lst[i][0]) if m.group(2) == "v" else cfg.out / "reels" / f"{lst[i]}.mp4"
+                        return self.send_file(f, download=qs.get("dl") == "1")
+                    return self.send(family_page_html(cfg, m.group(1), reels, vids), "text/html; charset=utf-8")
                 m = re.fullmatch(r"/h/([A-Za-z0-9_-]{20,40})(?:/f/([0-9a-f]{12}))?", path)
                 if m:   # a relative helping: 'is this <person>?'
                     sh = share_lookup(cfg, m.group(1), None if m.group(2) else "views")
@@ -3987,6 +4005,8 @@ def cmd_ui(cfg, a):
                     return self.send({"dir": str(backup_dir(cfg)), "keep": int(cfg.backup.get("keep", 30)),
                                       "list": [dict(name=x.name, when=time.strftime("%Y-%m-%d %H:%M",
                                                     time.localtime(x.stat().st_mtime))) for x in list_backups(cfg)]})
+                if path == "/api/family":
+                    return self.send({"items": read_family(cfg), "title": cfg.ui.get("family_title") or "Our home videos"})
                 if path == "/api/shares":   # every link you've given out
                     return self.send(read_shares(cfg)[::-1])
                 if path == "/":
@@ -4044,6 +4064,8 @@ def cmd_ui(cfg, a):
                     proc = {r: v["mtime"] for r, v in FaceDB(cfg).meta["videos"].items()}
                     res = searcher.search(cfg, qs.get("q", ""), people, qs.get("mode", "together"),
                                           qs.get("sort", "name"), dates, proc)
+                    if qs.get("files") == "1":   # every video in the results (for 'add all to the family page')
+                        return self.send({"files": list(dict.fromkeys(m["file"] for m in res))})
                     page, per = max(1, int(qs.get("page", 1))), 100
                     return self.send({"total": len(res), "videos": len({m["file"] for m in res}),
                                       "indexed": bool(searcher.key), "rows": res[(page - 1) * per:page * per]})
@@ -4324,6 +4346,30 @@ def cmd_ui(cfg, a):
                 n = help_undo(cfg, json.loads(self.body())["token"])
                 rematch_later(5)
                 return self.send({"ok": True, "removed": n})
+            if path == "/api/family":   # put things on the family page / take them off; or make its link
+                j = json.loads(self.body())
+                if j.get("link"):
+                    with SHARE_LOCK:
+                        rows = read_shares(cfg)
+                        cur = next((x for x in rows if x["file"] == "family" and x.get("off") != "1"), None)
+                    if not cur:
+                        import secrets
+                        tok = secrets.token_urlsafe(18)
+                        with SHARE_LOCK:
+                            rows = read_shares(cfg)
+                            rows.append(dict(token=tok, file="family", created=time.strftime("%Y-%m-%d %H:%M"), note="",
+                                             off="", views=0, downloads=0, last_used=""))
+                            write_shares(cfg, rows)
+                    return self.send({"ok": True})
+                items = []
+                for k, i in j.get("items", []):
+                    if k == "video":
+                        inside_video(cfg, i)
+                    elif k != "reel" or not re.fullmatch(r"[\w-]+", i):
+                        raise ValueError("bad item")
+                    items.append((k, i))
+                set_family(cfg, items, bool(j.get("on", True)))
+                return self.send({"ok": True})
             if path == "/api/search_reel":   # a reel from any search (usually two or more names together)
                 j = json.loads(self.body())
                 people = [x for x in (j.get("people") or []) if x in {p["name"] for p in cfg.people.values()}]
@@ -4526,7 +4572,7 @@ def cmd_ui(cfg, a):
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree", "min_score"},
                            "transcribe": {"enabled", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
-                           "ui": {"play_cache_gb", "windows_path", "mac_path", "public_url"},
+                           "ui": {"play_cache_gb", "windows_path", "mac_path", "public_url", "family_title"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
                                       "smtp_user", "smtp_password"}}
                 if sec == "backup" and key == "dir":     # the one folder the page may set: checked first
@@ -4943,6 +4989,81 @@ headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{id,verdict:v
 </script></body></html>"""
 
 
+FAMILY_COLS = ["kind", "id", "added"]   # kind: video (id = file) or reel (id = reel key)
+
+
+def read_family(cfg):
+    f = cfg.out / "family.csv"
+    return list(csv.DictReader(open(f, encoding="utf-8"))) if f.exists() else []
+
+
+def set_family(cfg, items, on):
+    """Put videos/reels on the family page, or take them off. items = [(kind, id)]."""
+    with SHARE_LOCK:
+        rows = read_family(cfg)
+        have = {(x["kind"], x["id"]) for x in rows}
+        if on:
+            rows += [dict(kind=k, id=i, added=time.strftime("%Y-%m-%d %H:%M")) for k, i in items if (k, i) not in have]
+        else:
+            drop = set(items)
+            rows = [x for x in rows if (x["kind"], x["id"]) not in drop]
+        write_csv(cfg.out / "family.csv", FAMILY_COLS, [[x[k] for k in FAMILY_COLS] for x in rows])
+
+
+def family_items(cfg):
+    """What the family page shows: (reels [key], videos [(file, date)] oldest first), skipping gone ones."""
+    rows = read_family(cfg)
+    reels = [x["id"] for x in rows if x["kind"] == "reel" and (cfg.out / "reels" / f"{x['id']}.mp4").exists()]
+    dates = {}
+    df = cfg.out / "dates.csv"
+    if df.exists():
+        dates = {x["file"]: x["date"] for x in csv.DictReader(open(df, encoding="utf-8")) if x.get("source") != "file time"}
+    vids = []
+    for x in rows:
+        if x["kind"] == "video":
+            try:
+                if inside_video(cfg, x["id"]).exists():
+                    vids.append((x["id"], dates.get(x["id"], "")))
+            except (ValueError, OSError):
+                pass
+    vids.sort(key=lambda v: (v[1] or "9999", v[0]))
+    return reels, vids
+
+
+def family_page_html(cfg, tok, reels, vids):
+    import html
+    e = html.escape
+    title = e(cfg.ui.get("family_title") or "Our home videos")
+    cat = read_catalog(cfg)
+    names = {k: p["name"] for k, p in cfg.people.items()}
+    seen = {}
+    for c in read_corrections(cfg):   # only people you've confirmed: a wrong guess never becomes a name here
+        if c["verdict"] == "yes":
+            seen.setdefault(c["file"], set()).add(names.get(c["person"], c["person"]))
+    rtitle = lambda k: (reel_spec(cfg, k) or {}).get("title") if k.startswith("search-") else names.get(k, k)
+    rh = "".join(f"""<div class="v"><video controls preload="metadata" playsinline src="/f/{tok}/r/{i}"></video>
+      <div><b>{e(rtitle(k) or k)}</b> <a href="/f/{tok}/r/{i}?dl=1">⬇ download</a></div></div>""" for i, k in enumerate(reels))
+    years, body = {}, ""
+    for i, (f, d) in enumerate(vids):
+        years.setdefault(d[:4] if d[:4].isdigit() else "", []).append((i, f, d))
+    for y in sorted(years, key=lambda y: y or "9999"):
+        body += f"<h2>{e(y or 'Date unknown')}</h2><div class='grid'>"
+        for i, f, d in years[y]:
+            m = cat.get(f, {})
+            who = ", ".join(sorted(seen.get(f, [])))
+            body += f"""<div class="v"><video controls preload="none" playsinline src="/f/{tok}/v/{i}"></video><div>
+              <b>{e(m.get("title") or Path(f).stem)}</b> <span class="m">{e(" · ".join(x for x in (nice_date(d), m.get("place", "")) if x))}</span>
+              {f'<div class="m">{e(who)}</div>' if who else ''}<a href="/f/{tok}/v/{i}?dl=1">⬇ download</a></div></div>"""
+        body += "</div>"
+    return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>{title}</title><style>body{{font:16px system-ui,sans-serif;background:#f6f5f1;color:#222;
+margin:0;padding:16px}}@media(prefers-color-scheme:dark){{body{{background:#1c1c1c;color:#eee}}}}main{{max-width:1100px;margin:auto}}
+h1{{margin:4px 0 12px}}.m{{opacity:.7}}video{{width:100%;border-radius:10px;background:#000}}.grid{{display:grid;
+grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px}}.v div{{margin-top:4px}}a{{color:#2e6e5e}}</style></head>
+<body><main><h1>{title}</h1>{f'<h2>Highlights</h2><div class="grid">{rh}</div>' if reels else ''}{body or '<p class="m">Nothing here yet.</p>'}
+</main></body></html>"""
+
+
 def share_lookup(cfg, token, count=None):
     """The video behind a live link (None if unknown or turned off); count = 'views' / 'downloads'."""
     import hmac
@@ -5071,7 +5192,7 @@ def session_ok(auth, token):
 
 # ======================================================================= backups
 
-BACKUP_OUT = ["corrections.csv", "people.csv", "catalog.csv", "shares.csv", "dates.csv", "excluded.csv",
+BACKUP_OUT = ["family.csv", "corrections.csv", "people.csv", "catalog.csv", "shares.csv", "dates.csv", "excluded.csv",
               "review_later.csv", "dup_choices.csv", "moved.csv", "helpers.csv", "others/later"]
 SYSTEM_DIRS = ["/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/lib", "/boot",
                "/dev", "/proc", "/sys", "/root", "/var/db", "/var/run", "/usr/local/etc", "/usr/local/bin",

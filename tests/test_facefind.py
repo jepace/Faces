@@ -833,6 +833,40 @@ class TestLogin(unittest.TestCase):
         got = {(c["file"], c["person"]) for c in ff.read_corrections(cfg)}
         self.assertFalse({("h0.mp4", "dad"), ("h1.mp4", "dad")} & got)
 
+    def test_family_page_shows_only_what_you_put_on_it(self):
+        lib, cfg = self.lib, self.lib.cfg
+        for n in ("fam1.mp4", "fam2.mp4", "secret2.mp4"):
+            (lib.dir / "vids" / n).write_bytes(n.encode() * 5)
+        ff.write_csv(cfg.out / "dates.csv", ["file", "date", "source"],
+                     [["fam1.mp4", "2003-07-04", "you"], ["fam2.mp4", "1995-12-25", "name"]])
+        ff.add_correction(cfg, "fam1.mp4", 3, "dad", "yes")        # confirmed: his name shows
+        ff.write_csv(cfg.out / "segments.csv", ["file", "person", "start", "end", "length_s", "peak_score", "frames",
+                     "peak_at", "box", "frame_wh", "rgroup"], [["fam2.mp4", "Mystery Guess", "0:00:01", "0:00:05", 4,
+                                                                  0.5, 2, 2, "1 1 9 9", "9 9", "0-0"]])
+        ff.set_family(cfg, [("video", "fam1.mp4"), ("video", "fam2.mp4"), ("reel", "nope")], True)
+        tok = "F" * 24
+        with ff.SHARE_LOCK:
+            ff.write_shares(cfg, ff.read_shares(cfg) + [dict(token=tok, file="family", created="", note="", off="",
+                                                             views=0, downloads=0, last_used="")])
+        code, _, body = self.req(f"/f/{tok}")
+        self.assertEqual(code, 200)
+        self.assertLess(body.index(b"1995"), body.index(b"2003"))          # by year, oldest first
+        self.assertIn(b"December 25, 1995", body)
+        self.assertIn(b"Dad", body)                                         # a confirmed name
+        self.assertNotIn(b"Mystery Guess", body)                            # a guess never shows as a name
+        self.assertNotIn(b"secret2", body)
+        self.assertEqual(self.req(f"/f/{tok}/v/0")[2], b"fam2.mp4" * 5)
+        for path in (f"/f/{tok}/v/2", f"/f/{tok}/r/0", f"/f/{tok}/v/../../video/secret2.mp4", f"/f/{tok}/x"):
+            code, _, body = self.req(path)
+            self.assertNotEqual(code, 200, path)
+            self.assertNotIn(b"secret2", body)
+        self.assertEqual(self.req("/f/" + "G" * 24)[0], 404)                # not a real family link
+        ff.set_family(cfg, [("video", "fam1.mp4")], False)                  # taken off
+        self.assertNotIn(b"fam1", self.req(f"/f/{tok}")[2])
+        cf = cfg.out / "corrections.csv"                                    # tidy up for the other tests
+        ff.write_csv(cf, ff.CORR_HEADER, [[c.get(k, "") for k in ff.CORR_HEADER] for c in
+                                          csv.DictReader(open(cf)) if c["file"] != "fam1.mp4"])
+
     def test_turned_off_link_stops_working(self):
         tok = ff.share_link(self.lib.cfg, "x.mp4", note="for grandma")
         _, cookie = self.login(ip="100.64.0.20")
