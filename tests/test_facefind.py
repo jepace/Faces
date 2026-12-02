@@ -1305,3 +1305,11 @@ class TestReelWaitsForAnswers(unittest.TestCase):
             ff.wait_for_match(cfg, say=said.append)
             self.assertGreaterEqual(time.time() - t0, 0.9)
             self.assertTrue(said and "Waiting" in said[0])
+
+
+class TestSeekNotPulledBack(unittest.TestCase):
+    """Dragging the player's time bar jumped back to the start moment: the 'land on t' nudge kept running (user report)."""
+    def test_nudge_stops(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn("done=true;v.oncanplay=v.onseeked=null", html)
+        self.assertNotIn("v.oncanplay=jump;v.onseeked=jump};", html)

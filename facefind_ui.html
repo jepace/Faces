@@ -944,8 +944,11 @@ async function play(file,t,label){const v=$('#pv');const vp=$('#vpv');if(vp)vp.p
  v.removeAttribute('src');v.load();
  // Tigger checks the format first; anything a browser can't play is converted once and cached
  const go=(url)=>{if(PL.file!==file)return;$o('#pt').textContent=label||file;v.src=url;
-  let tries=0;const jump=()=>{if(Math.abs(v.currentTime-t)>1&&tries++<5){v.currentTime=t}};
-  v.onloadedmetadata=()=>{v.currentTime=t;v.play()};v.oncanplay=jump;v.onseeked=jump};
+  // some files land a little off on the first seek: nudge it to t a few times, but only until it gets there.
+  // After that it's the viewer's: seeking with the time bar must never be pulled back to t (it was).
+  let tries=0,done=false;const jump=()=>{if(done)return;if(Math.abs(v.currentTime-t)<=1||tries++>=5){done=true;v.oncanplay=v.onseeked=null;return}v.currentTime=t};
+  v.onloadedmetadata=()=>{v.currentTime=t;v.play()};v.oncanplay=jump;v.onseeked=jump;
+  const mine=()=>{done=true;v.oncanplay=v.onseeked=null};v.addEventListener('pointerdown',mine,{once:true});v.addEventListener('keydown',mine,{once:true})};
  const poll=async(force)=>{if(PL.file!==file)return;
   const st=await (await fetch('/api/playable/'+enc(file)+(force?'?force=1':''))).json();
   if(st.state==='direct'||st.state==='ready')go(st.url);
