@@ -1211,3 +1211,15 @@ class TestScanTimes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVideoPagePlayer(unittest.TestCase):
+    """The video page plays the video itself; its moments seek it instead of opening the pop-up."""
+    def test_inline_player(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        a = html.index("async function loadVideoPage(file)")
+        body = html[a:html.index("\nasync function ", a + 10)]
+        self.assertIn('id="vpv"', body)
+        self.assertIn("vpLoad(file)", body)
+        self.assertNotIn("onclick=\"play('${f}',", body)   # moments seek the page's own player
+        self.assertIn("Tag faces", body)

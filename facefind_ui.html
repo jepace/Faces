@@ -903,7 +903,7 @@ function nextOf(w){const v=$('#pv'),ts=PL.apps.filter(a=>a.who===w).map(a=>a.s).
 async function nobodyHere(btn){if(!(await post('/api/exclude',{files:[PL.file],on:true})).ok)return;
  PL.apps=[];appChips();btn.outerHTML='<b class="warn">✗ Marked: nobody we know is in this video. Its guesses disappear after the update.</b>';
  cache.lib=undefined;rematchSoon()}
-async function play(file,t,label){const v=$('#pv');PL={file,apps:[],here:null};$('#pdet').href='#videos/'+encodeURIComponent(file);
+async function play(file,t,label){const v=$('#pv');const vp=$('#vpv');if(vp)vp.pause();PL={file,apps:[],here:null};$('#pdet').href='#videos/'+encodeURIComponent(file);
  $('#pk').src='/api/vtt/'+enc(file);$o('#pt').textContent=label||file;$('#player').style.display='flex';
  v.removeAttribute('src');v.load();
  // Tigger checks the format first; anything a browser can't play is converted once and cached
@@ -1139,6 +1139,17 @@ async function loadShares(){const el=$('#shares');if(!el)return;const all=await 
   <td class="mut small">made ${esc(x.created)}<br>opened ${x.views||0}× · downloaded ${x.downloads||0}×</td>
   <td style="text-align:right">${x.off==='1'?'<span class="mut">off</span>':`<button class="go" style="padding:3px 10px" onclick="navigator.clipboard&&navigator.clipboard.writeText('${x.file==='family'?shareURL(x.token).replace('/s/','/f/'):x.file.startsWith('person:')?shareURL(x.token).replace('/s/','/p/'):x.file.startsWith('help:')?shareURL(x.token).replace('/s/','/h/'):shareURL(x.token)}');this.textContent='Copied ✓'">Copy</button>
    <button class="go" style="background:var(--warn);padding:3px 10px" onclick="unshare('${x.token}').then(loadShares)">Turn off</button>`}</td></tr>`).join('')}</table>`:'<p class="mut">No links yet. Make one on any video\'s page.</p>'}
+// The video page's own player: same playable/convert logic as the pop-up one.
+let VP={file:null,t:0};
+async function vpLoad(file){VP={file,t:0};const v=$o('#vpv'),st0=$o('#vpst');
+ const go=async()=>{if(VP.file!==file)return;let st;try{st=await (await fetch('/api/playable/'+enc(file))).json()}catch(e){st0.textContent='Could not reach Tigger.';return}
+  if(st.state==='converting'){st0.textContent=`Getting it ready for the browser (one time): ${st.pct||0}%…`;return setTimeout(go,3000)}
+  if(!st.url){st0.textContent=(st.msg?'Couldn\'t convert it: '+st.msg+'. ':'')+'This browser can\'t play it; use Download original.';return}
+  st0.textContent='';v.src=st.url;if(VP.t)v.currentTime=VP.t};
+ v.onerror=()=>{clog({video_error:v.error&&v.error.code,file,where:'video page'});st0.textContent='This browser can\'t play it; use Download original.'};
+ go()}
+function vseek(t){const v=$('#vpv');if(!v)return;t=Math.max(0,+t||0);VP.t=t;if(v.src){v.currentTime=t;v.play().catch(()=>{})}
+ v.scrollIntoView({block:'nearest',behavior:'smooth'})}
 async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div class="card">Loading…</div>';
  const [v,sum,seg]=await Promise.all([(await fetch('/api/video?file='+encodeURIComponent(file))).json(),csv('summary'),csv('segments')]);
  const m=v.meta||{},f=esc(q1(file)),people=sum.filter(r=>r.file===file),segs=seg.filter(g=>g.file===file);
@@ -1146,9 +1157,10 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
  box.innerHTML=`<p><a href="#videos">‹ All videos</a></p>
  <div class="card"><div class="bar2"><button class="go" id="vfav" title="favourite" style="font-size:18px;padding:4px 12px">${m.favorite==='1'?'★':'☆'}</button>
   <input id="vtitle" value="${esc(m.title||'')}" placeholder="${esc(file.split('/').pop())} (give it a title)" style="flex:1;font-size:18px;font-weight:600">
-  <button class="go" onclick="play('${f}',0,'${f}')">▶ Play</button></div>
+  <button class="go" style="background:var(--mut)" title="the big player with ✓/✗ and naming" onclick="$('#vpv').pause();play('${f}',$('#vpv').currentTime||0,'${f}')">Tag faces…</button></div>
   <p class="mut" style="margin:6px 0 0">${esc(file)} · ${(v.size/1e6).toFixed(0)} MB${v.duration?' · '+hms(v.duration):''}${v.faces?` · ${v.faces} faces seen`:' · not processed yet'}
    ${v.dup?` · <span class="warn">a duplicate of ${esc(v.dup)} (that copy is used)</span>`:''}${v.excluded?' · <span class="warn">marked “nobody we know”</span>':''}</p></div>
+ <div class="card" style="padding:8px"><video id="vpv" controls playsinline preload="metadata" style="width:100%;max-height:70vh;background:#000;border-radius:8px"></video><div class="mut small" id="vpst"></div></div>
  <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
   <div class="card"><b>What you know about it</b> <span class="mut small" style="width:auto" id="vsaved"></span>
    <div class="form" style="grid-template-columns:110px 1fr">
@@ -1158,7 +1170,7 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
     <label>Notes</label><textarea id="vnotes" rows="5" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)" placeholder="Anything worth remembering: who's behind the camera, that it's really Christmas 2004, that it belongs in another folder…">${esc(m.notes||'')}</textarea>
    </div><p class="mut small">Kept by facefind (catalog.csv), not in the video file, so it works on a read-only drive. It follows the video if the file is moved or renamed.</p></div>
   <div class="card"><b>Who's in it</b>${people.length?people.map(r=>`<div style="margin:8px 0"><b>${esc(r.person)}</b> <span class="mut">${fmt(+r.seconds_on_screen)} on screen</span>
-    <div class="chips">${segs.filter(g=>g.person===r.person).map(g=>`<span onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div></div>`).join(''):
+    <div class="chips">${segs.filter(g=>g.person===r.person).map(g=>`<span onclick="vseek(${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div></div>`).join(''):
     `<p class="mut">${v.faces?'Nobody named yet. Faces from it are under People → Faces to name.':'Not processed yet.'}</p>`}
    <div class="bar2" style="margin-top:10px"><button class="go" style="background:var(--mut)" onclick="run('process',{only:['${f}'],rescan:${v.faces?'true':'false'}})">${v.faces?'Re-scan':'Process it'}</button>
     <button class="go" style="background:var(--mut)" onclick="post('/api/exclude',{files:['${f}'],on:${v.excluded?'false':'true'}}).then(()=>{rematchSoon();loadVideoPage('${f}')})">${v.excluded?'Look for people again':'Nobody we know is in it'}</button></div></div>
@@ -1177,8 +1189,8 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
   <label style="display:block;margin-top:10px"><input type="checkbox" id="vfam" onchange="post('/api/family',{items:[['video',VP_FILE]],on:this.checked}).then(()=>this.nextElementSibling.textContent=this.checked?' ✓ on it':'')">
    <b>On the family page</b><span class="mut"></span> <span class="mut small">(one link for everyone; set it up in Settings)</span></label></div>
  <div class="card"><b>What was said</b>${v.transcript.length?`<input id="vtq" placeholder="find in the transcript" style="margin-left:10px">
-   <div id="vtr" style="max-height:420px;overflow:auto;margin-top:8px">${v.transcript.map(x=>`<div class="click lrow" data-s="${esc(x.said.toLowerCase())}" onclick="play('${f}',${Math.max(0,x.t-1)},'${f} @ ${hms(x.t)}')"><span class="mut">${hms(x.t)}</span> ${esc(x.said)}</div>`).join('')}</div>`:
-   '<p class="mut">No transcript yet.</p>'}</div>`;
+   <div id="vtr" style="max-height:420px;overflow:auto;margin-top:8px">${v.transcript.map(x=>`<div class="click lrow" data-s="${esc(x.said.toLowerCase())}" onclick="vseek(${Math.max(0,x.t-1)},'${f} @ ${hms(x.t)}')"><span class="mut">${hms(x.t)}</span> ${esc(x.said)}</div>`).join('')}</div>`:
+   '<p class="mut">No transcript yet.</p>'}</div>`;vpLoad(file);
  drawShare(file);VP_FILE=file;fetch('/api/family').then(r=>r.json()).then(j=>{const c=$('#vfam');if(c)c.checked=j.items.some(x=>x.kind==='video'&&x.id===file)});
  const save=async(o)=>{const r=await post('/api/video',{file,...o});$o('#vsaved').textContent=r.ok?'saved ✓':'';cache.catalog=undefined;setTimeout(()=>{const e=$('#vsaved');if(e)e.textContent=''},2500)};
  $o('#vtitle').onchange=e=>save({title:e.target.value});$o('#vplace').onchange=e=>save({place:e.target.value});

@@ -233,6 +233,8 @@ as a way to find footage of Rory's late father.
   file→name with `rel()`. `list_videos` skips Live Photo companion clips (a still with the same stem beside it).
 
 ## Catalog
+- The video page has its own player (#vpv, `vpLoad`: /api/playable, converts once like the pop-up); its people chips and
+  transcript lines `vseek` it. 'Tag faces…' opens the pop-up player (✓/✗, naming) at the current time. TestVideoPagePlayer.
 - catalog.csv (file, fp, title, place, tags, notes, favorite, updated): what the user knows about a video; the drive
   is read-only. `read_catalog(cfg, names)` re-attaches entries whose file moved, by fingerprint. The video page
   (#videos/<encoded file>, `loadVideoPage`) edits it via /api/video; dates still go to dates.csv (source 'you').
