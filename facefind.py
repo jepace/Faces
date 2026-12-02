@@ -3755,6 +3755,9 @@ def cmd_ui(cfg, a):
                         title=html.escape(meta.get("title") or Path(sh["file"]).stem), token=m.group(1),
                         sub=html.escape(" · ".join(x for x in (d, meta.get("place", "")) if x)),
                         mb=round(src.stat().st_size / 1e6)), "text/html; charset=utf-8")
+                if path == "/api/onthisday":
+                    how, items = on_this_day(cfg)
+                    return self.send({"how": how, "items": items})
                 if path == "/api/backups":
                     return self.send({"dir": str(backup_dir(cfg)), "keep": int(cfg.backup.get("keep", 30)),
                                       "list": [dict(name=x.name, when=time.strftime("%Y-%m-%d %H:%M",
@@ -4470,6 +4473,42 @@ def read_dates_row(cfg, file):
             if x["file"] == file and x.get("source") != "file time":
                 return x["date"]
     return ""
+
+
+def on_this_day(cfg, today=None, widen=3):
+    """Videos filmed on this day in earlier years (real dates only: not file times). If none, this week.
+    -> (how: 'today'|'this week', [dict(file, date, years_ago, title, place, people, thumbnail, best_at)])"""
+    import datetime as dt
+    today = today or dt.date.today()
+    f = cfg.out / "dates.csv"
+    rows = [x for x in csv.DictReader(open(f, encoding="utf-8"))] if f.exists() else []
+    cands = []
+    for x in rows:
+        m = re.fullmatch(r"(\d{4})-(\d\d)-(\d\d)", x.get("date", ""))
+        if not m or x.get("source") == "file time" or int(m.group(1)) >= today.year:
+            continue
+        try:
+            d = dt.date(today.year, int(m.group(2)), int(m.group(3)))
+        except ValueError:   # 29 February
+            d = dt.date(today.year, 2, 28)
+        cands.append((abs((d - today).days), x["file"], x["date"], int(m.group(1))))
+    how, pick = "today", [c for c in cands if c[0] == 0]
+    if not pick:
+        how, pick = "this week", [c for c in cands if c[0] <= widen]
+    skip = excluded(cfg) | set(dupes(cfg))
+    pick = sorted((c for c in pick if c[1] not in skip), key=lambda c: c[3])
+    who, thumb = {}, {}
+    sf = cfg.out / "summary.csv"
+    if sf.exists():
+        for x in csv.DictReader(open(sf, encoding="utf-8")):
+            who.setdefault(x["file"], []).append(x["person"])
+            if x.get("thumbnail") and x["file"] not in thumb:
+                thumb[x["file"]] = (x["thumbnail"], x.get("best_at", ""))
+    cat = read_catalog(cfg)
+    return how, [dict(file=fl, date=date, years_ago=today.year - y, title=cat.get(fl, {}).get("title", ""),
+                      place=cat.get(fl, {}).get("place", ""), people=who.get(fl, []),
+                      thumbnail=thumb.get(fl, ("", ""))[0], best_at=thumb.get(fl, ("", ""))[1])
+                 for _, fl, date, y in pick[:30]]
 
 
 def read_shares(cfg):

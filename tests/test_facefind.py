@@ -182,6 +182,27 @@ class TestBackups(unittest.TestCase):
             lib.close()
 
 
+class TestOnThisDay(unittest.TestCase):
+    def test_same_day_earlier_years_real_dates_only(self):
+        import datetime as dt
+        lib = Library()
+        try:
+            ff.write_csv(lib.cfg.out / "dates.csv", ["file", "date", "source"], [
+                ["xmas98.mp4", "1998-12-02", "name"], ["xmas05.mp4", "2005-12-02", "you"],
+                ["copied.mp4", "2010-12-02", "file time"],      # just when the file was copied: not shown
+                ["june.mp4", "2001-06-01", "name"], ["thisyear.mp4", "2026-12-02", "name"],
+                ["nearby.mp4", "2003-12-04", "metadata"]])
+            how, items = ff.on_this_day(lib.cfg, dt.date(2026, 12, 2))
+            self.assertEqual(how, "today")
+            self.assertEqual([(i["file"], i["years_ago"]) for i in items], [("xmas98.mp4", 28), ("xmas05.mp4", 21)])
+            how, items = ff.on_this_day(lib.cfg, dt.date(2026, 12, 5))   # nothing that day: this week instead
+            self.assertEqual((how, [i["file"] for i in items]), ("this week", ["xmas98.mp4", "nearby.mp4", "xmas05.mp4"]))
+            ff.write_csv(lib.cfg.out / "dates.csv", ["file", "date", "source"], [["leap.mp4", "2000-02-29", "name"]])
+            self.assertEqual(len(ff.on_this_day(lib.cfg, dt.date(2026, 2, 28))[1]), 1)   # leap day shows on the 28th
+        finally:
+            lib.close()
+
+
 class TestMovedFiles(unittest.TestCase):
     def test_moving_a_video_keeps_everything_known_about_it(self):
         lib = Library()

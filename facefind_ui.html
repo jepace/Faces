@@ -848,8 +848,17 @@ function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim()
   if(rt)s+=` · ${rt[1]}× real time`;if(eta&&m&&m[1]!==m[2])s+=` (about ${eta[1]} left)`;return s}
  const bad=L.find(l=>/Traceback|^\[\d+\/\d+\] ERROR|Couldn't download|couldn't load|hit an error/.test(l));const last=L[L.length-1]||'';
  return (bad&&!/Done\./.test(last)?'⚠ '+bad.slice(0,160)+' — ':'')+last.slice(0,220)}
+// On this day: videos filmed on today's date in earlier years
+async function loadOnThisDay(){const el=$('#hday');if(!el||el.dataset.done===new Date().toDateString())return;el.dataset.done=new Date().toDateString();
+ const j=await (await fetch('/api/onthisday')).json();if(!j.items.length){el.innerHTML='';return}
+ el.innerHTML=`<div class="card"><b style="font-size:17px">On this day</b> <span class="mut">${j.how==='today'?new Date().toLocaleDateString(undefined,{month:'long',day:'numeric'}):'this week'}, in years gone by</span>
+  <div class="grid" style="margin-top:10px">${j.items.map(x=>{const f=esc(q1(x.file));return `<div class="card" style="margin:0">
+   ${x.thumbnail?`<img loading="lazy" class="thumb" src="/out/${x.thumbnail.split('/').map(encodeURIComponent).join('/')}" onclick="play('${f}',${secs(x.best_at||'0:00:00')},'${f}')">`:`<div class="thumb noimg" style="aspect-ratio:4/3;cursor:pointer" onclick="play('${f}',0,'${f}')">▶ play</div>`}
+   <b>${x.years_ago} year${x.years_ago==1?'':'s'} ago</b> <span class="mut">${esc(x.date)}</span><br>
+   <a href="#videos/${encodeURIComponent(x.file)}">${esc(x.title||x.file.split('/').pop())}</a>${x.place?` <span class="mut">· ${esc(x.place)}</span>`:''}
+   ${x.people.length?`<div class="mut small">${x.people.map(esc).join(', ')}</div>`:''}</div>`}).join('')}</div></div>`}
 function homeSkeleton(){if($('#hjobs'))return;
- $('#home').innerHTML=`<div id="hsetup"></div><div class="card" id="hprog"></div><div id="hjobs"></div><div id="hold"></div>
+ $('#home').innerHTML=`<div id="hsetup"></div><div id="hday"></div><div class="card" id="hprog"></div><div id="hjobs"></div><div id="hold"></div>
   <details class="card" id="hstart"><summary><b>Start something</b> <span class="mut">(or make a problem report)</span></summary><div id="hbtns" style="margin-top:10px"></div>
   <p class="mut">Jobs keep going even if you close this page, and are safe to stop and restart — finished videos are kept.</p>
   <p><button class="go" style="background:var(--mut)" onclick="makeReport(this)">Make a problem report</button></p></details>`}
@@ -873,7 +882,7 @@ async function refresh(){
   S.pending?`<span class="pill bad">${S.pending} answer${S.pending>1?'s':''} not applied yet</span> <a href="javascript:void 0" onclick="post('/api/run/match',{others:true}).then(()=>setTimeout(refresh,800))">Apply now</a>`:
   (typeof rematchTimer!=='undefined'&&rematchTimer&&rematchWanted===false&&Date.now()-(window.lastAnswer||0)<6000)?'<span class="pill busy">⟳ applying in a moment…</span>':
   '<span class="pill ok">✓ up to date</span>';
- homeSkeleton();
+ homeSkeleton();loadOnThisDay();
  const setH=(el,h)=>{if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h}};   // only touch what changed: no jumping
  setH($('#hsetup'),S.setup.length?`<div class="card" style="border-color:var(--warn)"><b>Finish setting up</b><ul>${S.setup.map(x=>`<li>${esc(x[1])}</li>`).join('')}</ul><button class="go" onclick="show('settings')">Open Settings</button></div>`:'');
  setH($('#hprog'),`<b>Faces scanned</b>${bar(S.scanned,S.videos)}${S.scan_err?` <span class="warn">· ${S.scan_err} couldn't be read</span> <a href="#library" onclick="LIB.show='fail'">see which</a>`:''}
