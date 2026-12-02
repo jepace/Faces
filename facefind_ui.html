@@ -340,7 +340,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
   <p class="mut" style="margin:4px 0 10px">These are guesses, made by comparing every face in your videos with ${esc(p.name)}'s reference photos and
    confirmed faces (above). Each card shows the face it picked. <b>✓</b> if it's right (that also teaches it), <b>✗</b> if not — it then looks for
    whoever that really is. With few references, expect mistakes in crowds; “Least sure first” puts the doubtful ones on top.</p>
-  <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
+  <div class="bar2">${sortSel('pps','p.sort','recent')}<input id="ppq" placeholder="search names and folders"><label class="mut" title="videos where you've already said ✓ or ✗ for ${esc(p.name)}"><input type="checkbox" id="ppa" ${pref('p.answered','')?'checked':''} onchange="setPref('p.answered',this.checked?'1':'');$o('#ppq').dispatchEvent(new Event('input'))"> show ones you've answered</label><span id="ppy"></span><span id="ppn" class="mut"></span></div></div>
  <div id="ppt"></div><div class="grid" id="ppg"></div><div id="ppb"></div></div>`;
  loadTeach(p);pVideos(p,mine,myc);drawPersonPage(p);drawHelp(p);
  for(const el of document.querySelectorAll('#about [data-a]'))el.onchange=async()=>{const k=el.dataset.a;
@@ -348,8 +348,11 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
  $o('#pborn').onchange=async e=>{const y=e.target.value.trim();if((await post(`/api/born/${p.key}?y=${encodeURIComponent(y)}`)).ok){e.target.style.outline='2px solid var(--acc)';rematchSoon()}};
  const segsBy={};for(const g of seg)if(g.person===p.name)(segsBy[g.file]??=[]).push(g);
  const draw=page=>{const q=$o('#ppq').value.toLowerCase(),per=24,
-   f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))),$o('#pps').value,'pps');
-  $o('#ppn').textContent=`${f.length} videos`+(mine.length?'':' — run Match faces first');
+   ans=new Set(myc.filter(c=>c.verdict==='yes'||c.verdict==='no').map(c=>c.file)),showA=$('#ppa')&&$('#ppa').checked,
+   f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))&&(showA||!ans.has(r.file))),$o('#pps').value,'pps');
+  const nA=mine.filter(r=>ans.has(r.file)).length;
+  $o('#ppn').textContent=`${f.length} videos${showA?'':' still to check'}`+(nA&&!showA?` · ${nA} you've answered are hidden`:'')+(mine.length?'':' — run Match faces first');
+  PANS=ans;
   $o('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
   $o('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>personCard(r,segsBy[r.file]||[],p)).join('');faceProgress('#ppg');
   for(const el of [$('#ppt'),$('#ppb')])pager(el,f.length,per,page,draw)};
@@ -421,7 +424,7 @@ function pVideos(p,mine,myc,all){const yes=new Set(myc.filter(c=>c.verdict==='ye
    <td style="text-align:right"><button class="go" style="padding:2px 10px" onclick="play('${esc(q1(r.file))}',${secs(r.best_at||'0:00:00')},'${esc(q1(r.file))}')">▶</button></td></tr>`}).join('')}</table>
    ${rows.length>shown.length?`<button class="go" style="background:var(--mut);margin-top:6px" onclick="pVideos(PV.p,PV.mine,PV.myc,true)">Show all ${rows.length}</button>`:''}`
   :'<p class="mut">None yet. Add photos of them below, or name them in “Faces to name”.</p>'}`;PV={p,mine,myc}}
-let PV={};
+let PV={},PANS=new Set();
 async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const items=await (await fetch('/api/teach/'+p.key)).json();
  const yes=items.filter(x=>x.verdict==='yes'),not=items.filter(x=>x.verdict!=='yes');
@@ -473,7 +476,7 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
  const sure=sc>=.5?'sure':sc>=.42?'fairly sure':'not sure';
  return `<div class="card" id="pc_${btoa(unescape(encodeURIComponent(r.file))).replace(/[^a-z0-9]/gi,'')}">
   ${best&&best.box?`<div style="display:flex;gap:8px">${faceImg({file:r.file,start:best.start,peak_at:best.peak_at,box:best.box,frame_wh:best.frame_wh},p.name).replace('class="fimg"','class="fimg" style="width:96px;height:96px;object-fit:cover;border-radius:8px"')}
-   <div style="min-width:0"><b>${esc(p.name)}?</b> <span class="${sc<.42?'warn':'mut'}">${sure} (${sc.toFixed(2)})</span><br><span class="mut">${r.seconds_on_screen}s on screen</span></div></div>`:
+   <div style="min-width:0">${PANS.has(r.file)?'<b class="pill" style="font-size:12px" title="you\'ve answered this video before">answered before</b><br>':''}<b>${esc(p.name)}?</b> <span class="${sc<.42?'warn':'mut'}">${sure} (${sc.toFixed(2)})</span><br><span class="mut">${r.seconds_on_screen}s on screen</span></div></div>`:
    `<img loading="lazy" class="thumb" src="${thumbOf(r)}" onclick="play('${f}',${secs(r.best_at)},'${esc(q1(p.name))} @ ${r.best_at}')">`}
   <div style="margin:6px 0" title="${esc(r.file)}"><b>${VL(r.file,nm)}</b><br>${d?`<b>${esc(niceD(d))}</b> · `:(dateOf(r)?`<span class="mut" title="only the file's own time: may be when it was copied">${esc(dateOf(r).slice(0,4))}? · </span>`:'<span class="mut">no date · </span>')}<span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
   <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(p.name))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>

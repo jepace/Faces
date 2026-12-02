@@ -1330,3 +1330,11 @@ class TestPlayerAnswerLine(unittest.TestCase):
     def test_css(self):
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         self.assertIn(".prow .pst{grid-column:2/-1", html)
+
+
+class TestCheckHidesAnswered(unittest.TestCase):
+    """'Is this X?' kept showing videos already answered, so the user tagged twice (user report)."""
+    def test_hidden(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn("(showA||!ans.has(r.file))", html)
+        self.assertIn("show ones you've answered", html)
