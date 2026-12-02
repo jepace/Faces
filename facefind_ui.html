@@ -241,14 +241,31 @@ function oBar(){const n=OTH.sel.size,bar=$('#obar');if(!bar)return;bar.hidden=!n
   <button class="go" style="background:var(--mut)" onclick="for(const g of [...OTH.sel]){const c=$('#og'+g);if(c)c.querySelector('.otick input').checked=false;oTick(g,false)}">Clear</button></div>`;
  $o('#obn').textContent=`${n} picked`}
 async function oNameAll(){const name=$('#obname').value.trim();if(!name)return $('#obname').focus();
- for(const g of [...OTH.sel]){const c=$('#og'+g);if(!c)continue;c.querySelector('.bar2 input').value=name;await nameGroup(g);OTH.sel.delete(g)}
+ const rs=await resolveName(name);if(!rs)return;
+ for(const g of [...OTH.sel]){const c=$('#og'+g);if(!c)continue;c.querySelector('.bar2 input').value=rs.name;await nameGroup(g,rs);OTH.sel.delete(g)}
  $o('#obname').value='';oBar()}
 async function oIgnoreAll(){for(const g of [...OTH.sel]){await ignoreGroup(g);OTH.sel.delete(g)}oBar()}
-async function addPerson(){const n=$('#np').value.trim();if(!n)return;const j=await post('/api/person',{name:n});if(j.ok){cache={};await refresh();show('people/'+j.key)}}
-async function nameGroup(g){const c=$('#og'+g),inp=c.querySelector('.bar2 input'),name=inp?inp.value.trim():'';
- if(!name)return inp&&inp.focus();OTH.sel.delete(g);
+// A typed name → someone you already have, or (only if you say so) a new person. "rory" is Rory Pace, not a new "rory".
+function likelyPeople(name){const n=name.toLowerCase().trim();if(!n)return [];
+ return S.people.filter(p=>{const words=(p.name+' '+((p.about||{}).aka||'')).toLowerCase().split(/[\s,]+/).filter(Boolean);
+  return p.name.toLowerCase().startsWith(n)||p.key.startsWith(n.replace(/\s+/g,'_'))||words.some(w=>w.startsWith(n)||(n.length>=3&&n.startsWith(w)&&w.length>=3))})}
+async function resolveName(name){name=(name||'').trim();if(!name)return null;
+ const exact=S.people.find(p=>p.name.toLowerCase()===name.toLowerCase()||((p.about||{}).aka||'').toLowerCase().split(/\s*,\s*/).includes(name.toLowerCase()));
+ if(exact)return {name:exact.name,key:exact.key,isNew:false};
+ const like=likelyPeople(name);
+ if(like.length===1&&confirm(`“${name}” — did you mean ${like[0].name}?\n\nOK: yes, ${like[0].name}\nCancel: no, someone else`))return {name:like[0].name,key:like[0].key,isNew:false};
+ if(like.length>1){const a=prompt(`“${name}” could be:\n${like.map((p,i)=>`  ${i+1}. ${p.name}`).join('\n')}\n\nType the number, or leave empty for someone else:`,'');
+  if(a===null)return null;const k=parseInt(a);if(k>=1&&k<=like.length)return {name:like[k-1].name,key:like[k-1].key,isNew:false}}
+ if(!confirm(`Make a NEW person called “${name}”?\n\n(People so far: ${S.people.map(p=>p.name).join(', ')||'none'})`))return null;
+ return {name,key:null,isNew:true}}
+async function addPerson(){const n=$('#np').value.trim();if(!n)return;const r=await resolveName(n);if(!r)return;
+ if(!r.isNew){show('people/'+r.key);return}
+ const j=await post('/api/person',{name:r.name,new:true});if(j.ok){cache={};await refresh();show('people/'+j.key)}}
+async function nameGroup(g,who){const c=$('#og'+g),inp=c.querySelector('.bar2 input'),typed=inp?inp.value.trim():'';
+ if(!typed)return inp&&inp.focus();const rs=who||await resolveName(typed);if(!rs)return;OTH.sel.delete(g);
  const images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
- const j=await post(`/api/others/${g}/name`,{name,images});
+ const j=await post(`/api/others/${g}/name`,{name:rs.name,key:rs.key||undefined,new:rs.isNew,images});
+ if(j.ok&&rs.isNew){rs.isNew=false;rs.key=j.key;S=await getStatus();refreshNames()}   // made once; the rest join them
  if(!j.ok){cache={};return loadPeople()}
  // keep the card where it is (nothing reshuffles); just mark it done
  c.innerHTML=`<div class="faces">${c.querySelector('.faces').innerHTML}</div><b>✓ Added to ${esc(j.name||name)}</b> <span class="mut">(${j.copied} faces)</span>`;c.style.opacity=.7;
@@ -663,8 +680,8 @@ async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.pe
 async function rgUndo(i){const g=RV.groups[i],c=$('#rgc'+i),u=g.undo;if(!u||!(await undoAnswers(u.items)).ok)return;
  u.rest.forEach(x=>delete x.v);g.undo=null;c.querySelector('.rgb').innerHTML=u.before;c.style.opacity=1;cache.corrections=undefined;rematchSoon()}
 async function rgWho(i,name){const g=RV.groups[i],c=$('#rgc'+i);name=(name||'').trim();
- if(name){let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
-  if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
+ if(name){const rs=await resolveName(name);if(!rs)return;let p=rs.key&&S.people.find(x=>x.key===rs.key);
+  if(!p){const j=await post('/api/person',{name:rs.name,new:true});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
   await post('/api/correct_many',{items:(g.lastBatch||g.items).map(x=>({file:x.file,t:+x.peak_at,person:p.key,verdict:'yes',box:x.box}))});rematchSoon();
   c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)} — they're ${esc(p.name)}</b>`}
  else c.querySelector('.rgb').innerHTML=`<b>✗ Not ${esc(g.person)}</b>`;
@@ -714,8 +731,8 @@ async function rvSet(i,v){const g=RV.list[i];if(!v){g.v='';g.who=''}else await r
  c.querySelector('.rbtn').innerHTML=g.v?rvDone(i,g):rvBtns(i);
  if(v)rvNext(i)}
 async function rvWho(i,name){const g=RV.list[i],c=$(`#rg .rc[data-i="${i}"]`);name=(name||'').trim();
- if(name){let p=S.people.find(x=>x.name.toLowerCase()===name.toLowerCase());
-  if(!p){const j=await post('/api/person',{name});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
+ if(name){const rs=await resolveName(name);if(!rs)return;let p=rs.key&&S.people.find(x=>x.key===rs.key);
+  if(!p){const j=await post('/api/person',{name:rs.name,new:true});if(!j.ok)return;S=await getStatus();p=S.people.find(x=>x.key===j.key);refreshNames()}
   const r=await post('/api/correct',{file:g.file,t:+g.peak_at||secs(g.start),person:p.key,verdict:'yes'});if(r.ok)g.who=p.name;rematchSoon()}
  c.querySelector('.rbtn').innerHTML=rvDone(i,g);rvNext(i)}
 function rvNext(i){const next=[...document.querySelectorAll('#rg .rc')].find(x=>+x.dataset.i>i&&!RV.list[+x.dataset.i].v);
@@ -936,8 +953,9 @@ async function facesHere(){const v=$('#pv');v.pause();const t=v.currentTime,box=
   <input list="plnames" placeholder="who?" onkeydown="if(event.key==='Enter')nameFace(${i})"><button onclick="nameFace(${i})">✓</button></div>`).join('')}</div>
   <p class="mut2" style="margin:2px 0">Name any of them (new names are created); leave the rest.</p>`;
  PL.faces=r.faces;box.querySelector('input').focus()}
-async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`),name=el.querySelector('input').value.trim();if(!name)return;
- const r=await post('/api/name_face',{id:f.id,name});if(!r.ok)return;
+async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`),typed=el.querySelector('input').value.trim();if(!typed)return;
+ const rs=await resolveName(typed);if(!rs)return;const name=rs.name;
+ const r=await post('/api/name_face',{id:f.id,name,new:rs.isNew});if(!r.ok)return;
  S=await getStatus();refreshNames();const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('');
  el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(r.name)}</b>`;
  const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}

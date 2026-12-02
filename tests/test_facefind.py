@@ -639,6 +639,22 @@ class TestWebPage(unittest.TestCase):
         self.assertEqual([c["added"][:10] for c in left], ["2026-12-01"])          # other days untouched
         self.assertTrue(any("before-undo-2026-11-30" in b.name for b in ff.list_backups(cfg)))
 
+    def test_a_short_name_never_quietly_makes_a_new_person(self):
+        cfg = self.lib.cfg
+        before = set(ff.Cfg(self.lib.cfg_path).people)
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/person", data=json.dumps({"name": "da"}).encode(),
+                                     method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as e:   # 'da' for Dad: refused unless you confirmed it's new
+            urllib.request.urlopen(req, timeout=30)
+        self.assertIn("did you mean Dad", e.exception.read().decode())
+        self.assertEqual(set(ff.Cfg(self.lib.cfg_path).people), before)
+        self.assertEqual(self.post("/api/person", {"name": "DAD"})["key"], "dad")          # the same person, any case
+        ff.save_about(cfg, "dad", {"aka": "Grandpa Joe, Pops"})
+        self.assertEqual(self.post("/api/person", {"name": "pops"})["key"], "dad")          # an 'also called' name
+        j = self.post("/api/person", {"name": "Dana", "new": True})                         # confirmed: made
+        self.assertIn(j["key"], ff.Cfg(self.lib.cfg_path).people)
+        ff.config_remove_person(self.lib.cfg_path, j["key"])
+
     def test_review_later_and_bring_back(self):
         it = {"file": "x.mp4", "person": "Dad", "t": 5}
         self.assertTrue(self.post("/api/review_later", {"items": [it], "on": True})["ok"])

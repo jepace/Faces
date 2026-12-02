@@ -160,6 +160,11 @@ as a way to find footage of Rory's late father.
   Show all, ✓ = confirmed there, links to the video page, ▶ plays their best moment; + their faces) and #people/<key>/check ('Is this X?': by-year,
   How strict, guessed videos with ✓/✗). Faces facefind isn't using (set-aside photos, unused_refs ✓) go first in a red 'Not used' box (.nubox, 'not used' badge;
   the old faint outline was invisible in dark mode). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
+- Typed names never quietly make a new person: the page's `resolveName` takes an exact name or 'also called' name,
+  else asks 'did you mean X?' (`likelyPeople`: name/word prefixes, aka, key), else 'Make a NEW person called …?'. Used by
+  Add a person, Faces to name (once for 'Save to all'), Review 'who are they', the player's 'Name the faces here'.
+  Server side, /api/person, /api/others/<g>/name and /api/name_face only create when sent new:true (`person_by_name`,
+  `new_person_ok`); otherwise 400 'did you mean …'.
 - `people.csv` (`read_about`/`save_about`, /api/about/<key>): aka, relation, died, notes per person, edited in the
   person page's About card (saves on change); status sends it as `about`. Name/born stay in the config.
 - Runs as root on Tigger, so: `drop_root()` (first thing in main) becomes FACEFIND_USER or the config file's owner

@@ -3749,6 +3749,27 @@ def slug(name):
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "person"
 
 
+def person_by_name(cfg, name):
+    """The person this exact name (or key, or one of their 'also called' names) belongs to, or None."""
+    n = (name or "").strip().lower()
+    about = read_about(cfg)
+    for k, p in cfg.people.items():
+        aka = [x.strip().lower() for x in (about.get(k, {}).get("aka") or "").split(",") if x.strip()]
+        if n in (p["name"].lower(), k) or n in aka:
+            return k
+    return None
+
+
+def new_person_ok(cfg, j):
+    """Only make a new person when the page says you confirmed it: a typo or a short name ('rory' for Rory Pace)
+    must never quietly become a new person."""
+    if not j.get("new"):
+        n = (j.get("name") or "").strip().lower()
+        like = [p["name"] for p in cfg.people.values() if any(w.startswith(n) for w in p["name"].lower().split())]
+        raise ValueError(f"“{j.get('name')}” isn't anyone yet" + (f" (did you mean {', '.join(like)}?)" if like else "")
+                         + ". Reload the page and try again; it will ask before making a new person.")
+
+
 def config_add_person(path, name):
     """Append a [people.x] block to the config; returns the key. Comments are kept."""
     c = tomllib.loads(Path(path).read_text(encoding="utf-8"))
@@ -4646,8 +4667,10 @@ def cmd_ui(cfg, a):
                 if not src.exists():
                     raise ValueError("that face has expired; click 'Name the faces here' again")
                 nm = j["name"].strip()[:60]
-                key = next((k for k, p in cfg.people.items() if p["name"].lower() == nm.lower()), None) \
-                    or config_add_person(cfg.path, nm)
+                key = person_by_name(cfg, nm)
+                if not key:
+                    new_person_ok(cfg, j)
+                    key = config_add_person(cfg.path, nm)
                 reload()
                 d = cfg.people[key]["refs"]
                 d.mkdir(parents=True, exist_ok=True)
@@ -4840,9 +4863,13 @@ def cmd_ui(cfg, a):
                 add_correction(cfg, j["file"], float(j["t"]), j["person"], j["verdict"], j.get("box", ""))
                 return self.send({"ok": True})
             if path == "/api/person":
-                name = json.loads(self.body())["name"].strip()[:60]
+                j = json.loads(self.body())
+                name = j["name"].strip()[:60]
                 if not name:
                     raise ValueError("needs a name")
+                if person_by_name(cfg, name):
+                    return self.send({"ok": True, "key": person_by_name(cfg, name)})
+                new_person_ok(cfg, j)
                 key = config_add_person(cfg.path, name)
                 reload()
                 cfg.people[key]["refs"].mkdir(parents=True, exist_ok=True)
@@ -4897,8 +4924,9 @@ def cmd_ui(cfg, a):
                     ignore_group(cfg, g, j.get("images") or [])
                     return self.send({"ok": True})
                 if not j.get("key") and j.get("name"):   # one box: an existing name adds to that person
-                    nm = j["name"].strip().lower()
-                    j["key"] = next((k for k, p in cfg.people.items() if p["name"].lower() == nm or k == nm), None)
+                    j["key"] = person_by_name(cfg, j["name"])
+                    if not j["key"]:
+                        new_person_ok(cfg, j)
                 imgs = j.get("images") or []
                 if not any((cfg.out / "others" / Path(i).name).exists() for i in imgs) and imgs:
                     raise ValueError("Those faces were updated since the page loaded. Here are the new "
