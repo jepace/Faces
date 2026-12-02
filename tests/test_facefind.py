@@ -1258,3 +1258,12 @@ class TestNamesAreLinks(unittest.TestCase):
         self.assertIn("const PLK=n=>", html)
         self.assertGreaterEqual(html.count("${VL("), 6)
         self.assertGreaterEqual(html.count("${PLK("), 5)
+
+
+class TestSearchPage(unittest.TestCase):
+    """Search: one chip per person (no repeated 'rory'), most-filmed first with '+ N more', examples instead of a blank box."""
+    def test_page(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn("async function drawSearchPeople(all)", html)
+        self.assertIn("!seen.has(p.name)&&seen.add(p.name)", html)
+        self.assertIn("For example:", html)

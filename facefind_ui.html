@@ -67,6 +67,7 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 .photos .bad img{outline:3px solid var(--warn);opacity:.6}.photos span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .photos button{font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:2px 6px;cursor:pointer}
 a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
+#spp .more{border-style:dashed;opacity:.8}
 </style></head><body>
 <div id="top"><header><h1>facefind <small id="sub"></small> <small id="apply"></small></h1></header>
 <nav id="tabs"></nav></div>
@@ -75,7 +76,7 @@ a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
 <section id="people"></section>
 <section id="videos"></section>
 <section id="search"><div class="card"><input id="sq" placeholder='what was said: birthday   cake or candles   "happy birthday"   -grandma' style="width:100%">
-<div class="bar2" style="margin-top:10px"><span class="mut">Who:</span><span id="spp" class="chips"></span>
+<div class="bar2" style="margin-top:10px"><span class="mut">Who:</span><span id="spp" class="chips" style="flex:1"></span>
 <select id="sm"><option value="together">on screen together</option><option value="video">in the same video</option><option value="any">any of them</option></select>
 <select id="ss"><option value="name">In file order</option><option value="recent">Recently processed first</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
 <span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
@@ -1087,7 +1088,7 @@ async function refresh(){
  setH($('#hold'),old.length?`<details class="card"><summary class="mut">Older jobs (${old.length})</summary>${old.map(j=>
   `<p><b>${JOB[j]||j}</b> <span class="mut">finished ${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
- if(!$('#spp').children.length)$o('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
+ if(!$('#spp').children.length)drawSearchPeople();
  drawReels()
 }
 async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('summary'),libData(),csv('dates'),csv('catalog')]);
@@ -1261,14 +1262,26 @@ function inter(A,B){const o=[];for(const [a0,a1] of A)for(const [b0,b1] of B){co
 const SLACK=2;   // seconds of leeway when matching a spoken line to who was on screen
 const hms=t=>{t=Math.round(t);return `${Math.floor(t/3600)}:${String(Math.floor(t%3600/60)).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`};
 let searchSeq=0;
+// Search's "Who": one chip per person (no repeats), most-filmed first; the first 12, then "+ N more"
+async function drawSearchPeople(all){const sum=await csv('summary').catch(()=>[]),n={};for(const r of sum)n[r.person]=(n[r.person]||0)+1;
+ const on=new Set([...document.querySelectorAll('#spp .on')].map(x=>x.dataset.n)),seen=new Set();
+ const ppl=S.people.filter(p=>!seen.has(p.name)&&seen.add(p.name)).sort((a,b)=>(n[b.name]||0)-(n[a.name]||0)||a.name.localeCompare(b.name));
+ const show=all?ppl:ppl.filter((p,i)=>i<12||on.has(p.name));
+ $o('#spp').innerHTML=show.map(p=>`<span data-n="${esc(p.name)}" class="${on.has(p.name)?'on':''}" title="${n[p.name]||0} videos">${esc(p.name)}</span>`).join('')+
+  (ppl.length>show.length?`<span class="more" onclick="event.stopPropagation();drawSearchPeople(true)">+ ${ppl.length-show.length} more</span>`:'')}
 async function loadSearch(page){page=page||1;const seq=++searchSeq;
  const q=$o('#sq').value.trim(),P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n),mode=$o('#sm').value;
  $('#sm').style.display=P.length>1?'':'none';
- if(!q&&!P.length){$o('#sn').textContent='type words, pick people, or both';$o('#st').innerHTML='';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';return}
+ $('#st').parentElement.hidden=false;$('#ss').style.display='';
+ if(!q&&!P.length){$o('#sn').textContent='';$('#ss').style.display='none';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';
+  const top=[...document.querySelectorAll('#spp span[data-n]')].slice(0,2).map(x=>x.dataset.n);
+  $o('#st').innerHTML=`<tr><td class="mut" style="padding:10px 4px">Type what was said, click people, or both. For example:
+   ${['birthday','christmas','"happy birthday"','I love you'].map(w=>`<a href="#search" class="vl" onclick="event.preventDefault();$o('#sq').value=this.textContent;loadSearch(1)">${esc(w)}</a>`).join(' · ')}
+   ${top.length==2?` · <a href="#search" class="vl" onclick="event.preventDefault();for(const n of ${esc(JSON.stringify(top))})document.querySelector('#spp [data-n=&quot;'+CSS.escape(n)+'&quot;]').classList.add('on');loadSearch(1)">${esc(top.join(' + '))} together</a>`:''}</td></tr>`;return}
  $o('#sn').textContent='searching…';
  const r=await (await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(P.join('|'))}&mode=${mode}&sort=${$o('#ss').value}&page=${page}`)).json();
  if(seq!==searchSeq)return;   // a newer search was typed meanwhile
- $o('#sn').textContent=!r.indexed?'— run Build index first':`${r.total} matches`+(r.videos>1?` in ${r.videos} videos`:'');
+ $o('#sn').textContent=!r.indexed?'— run Build index first':`${r.total} match${r.total==1?"":"es"}`+(r.videos>1?` in ${r.videos} videos`:'');
  const what=m=>m.kind==='speech'?'“'+esc(m.said)+'”':m.kind==='together'?`<b>${m.who.map(esc).join(' + ')}</b> together for ${m.secs}s`:
   m.kind==='video'?m.who.map((p,i)=>`<b>${esc(p)}</b> ${m.counts[i]}×`).join(' · '):`<b>${esc(m.who[0])}</b> on screen until ${hms(m.until)}`;
  $o('#st').innerHTML='<tr><th>File</th><th>When</th><th>What</th></tr>'+r.rows.map(m=>
@@ -1285,7 +1298,7 @@ async function searchReel(){const P=[...$('#spp').querySelectorAll('.on')].map(x
  const j=await post('/api/search_reel',{title:$o('#srt').value.trim(),q:$o('#sq').value.trim(),people:P,mode:$o('#sm').value});
  $o('#srm').innerHTML=j.ok?'Making it — it will appear under <a href="#reels">Highlight reels</a> (see Home for progress).':esc(j.error||'failed')}
 let searchTimer=null;const searchSoon=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadSearch(1),250)};
-$o('#spp').onclick=e=>{if(e.target.dataset.n){e.target.classList.toggle('on');loadSearch(1)}};
+$o('#spp').onclick=e=>{if(e.target.dataset&&e.target.dataset.n){e.target.classList.toggle('on');loadSearch(1)}};
 $o('#sm').onchange=()=>loadSearch(1);$o('#ss').value=pref('s.sort','name');$o('#ss').onchange=()=>{setPref('s.sort',$o('#ss').value);loadSearch(1)};
 $o('#sq').oninput=searchSoon;
 const ready=refresh();let refreshing=false;   // one status check at a time; never pile them up on a slow Tigger
