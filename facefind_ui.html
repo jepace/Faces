@@ -104,7 +104,7 @@ function show(h,keep){const [t,arg,sub]=h.split('/');if(!T[t])return show('home'
  document.querySelectorAll('section,nav button').forEach(x=>x.classList.toggle('on',x.id===t||x.dataset.t===t));
  if(location.hash.slice(1)!==h)location.hash=h;
  if(t==='people')arg?loadPerson(decodeURIComponent(arg),sub):loadPeople();
- if(t==='videos')arg?loadVideoPage(decodeURIComponent(arg)):loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='review')loadReview();if(t==='settings')loadSettings();if(!keep)window.scrollTo(0,0)}
+ if(t==='videos')arg?loadVideoPage(decodeURIComponent(arg)):loadVideos();if(t==='search')loadSearch();if(t==='library')loadLibrary();if(t==='review')loadReview();if(t==='settings')loadSettings();if(t==='reels')drawReels();if(!keep)window.scrollTo(0,0)}
 // ---- paging: render(page) draws a page; pager() draws Prev / Page x of y / Next
 // « First ‹ Prev 1 … 4 5 [6] 7 8 … 40 Next › Last »  (+ type a page number); a new page starts at its top
 function pager(el,total,per,page,go){const n=Math.ceil(total/per);if(n<=1){el.innerHTML='';return}
@@ -516,6 +516,31 @@ async function forYouTube(btn){const card=btn.closest('.reel'),key=card.dataset.
   <p><a class="go" style="display:inline-block;text-decoration:none" href="/out/reels/${encodeURIComponent(key)}.mp4" download="${esc(title)}.mp4">⬇ 1. Download the video</a>
    <a class="go" style="display:inline-block;text-decoration:none" href="https://www.youtube.com/upload" target="_blank" rel="noopener">2. Open YouTube upload ↗</a>
    <span class="mut small">3. paste the title and description</span></p>`}
+// Highlight reels: a list (one row per reel) → its own page (#reels/<key>) with the player and its clips.
+// Making one: pick a person from one menu (not a button per person).
+function drawReels(){const el=$('#reels');if(!el||!S.reels)return;
+ const [t,arg]=location.hash.slice(1).split('/'),key=t==='reels'&&arg?decodeURIComponent(arg):'';
+ const title=r=>(S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r,have=new Set(S.reels.map(r=>r.replace(/\.mp4$/,'')));
+ let h;
+ if(key&&have.has(key)){const r=key+'.mp4';
+  h=`<p><a href="#reels">‹ All highlight reels</a></p>`+REELCARD(r)}
+ else{const no=S.people.filter(p=>!have.has(p.key));
+  h=`<div class="card"><b>Make a highlight reel</b>
+   <div class="bar2" style="margin-top:6px"><select id="rnew"><option value="">pick a person…</option>${no.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select>
+    <button class="go" onclick="const k=$o('#rnew').value;if(k)run('reel',{person:k}).then(()=>setTimeout(refresh,800))">Make it</button>
+    <span class="mut small">or Search → “Make a reel of these” for two or more people together</span></div>
+   <p class="mut small" style="margin:6px 0 0">Every clip of one person, oldest first, made only from moments you've confirmed (✓). It's rebuilt by itself when your answers change.</p>
+   ${(S.reels_waiting||[]).length?`<p class="mut">Waiting for confirmed clips: ${S.reels_waiting.map(esc).join(', ')}.</p>`:''}</div>`+
+   (S.reels.length?`<div class="card"><table style="width:100%">${S.reels.slice().sort((a,b)=>title(a).localeCompare(title(b))).map(r=>{const k=r.replace(/\.mp4$/,''),p=S.people.find(x=>x.key===k),d=S.reelv&&S.reelv[r];
+    return `<tr class="click" onclick="location.hash='reels/${encodeURIComponent(k)}'"><td style="width:56px">${p?avatar(p):'🔎'}</td>
+     <td><b>${esc(title(r))}</b></td><td class="mut">${d?'made '+ago(d):''}</td><td style="text-align:right">▶ Watch</td></tr>`}).join('')}</table></div>`:'<p class="mut">No reels yet.</p>')}
+ if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;if(key)wireReels()}}
+const REELCARD=r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc((S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r)}</b> <span class="rstale mut"></span>
+   <button class="go" style="float:right;margin-left:8px;padding:3px 10px" onclick="forYouTube(this)">▶ For YouTube</button>
+   <label class="mut" style="float:right;margin-left:10px" title="Off: only appearances you've confirmed (✓). On: facefind's guesses too, which can be wrong."><input type="checkbox" class="rguess" onchange="post('/api/reel_guesses',{key:'${esc(q1(r.replace(/\.mp4$/,'')))}',on:this.checked}).then(()=>{this.closest('.reel').querySelector('.rstale').textContent='· rebuilding (see Home)'})"> use guesses too</label>
+   <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(q1(r.replace(/\.mp4$/,'')))}']],on:this.checked})"> on the family page</label>
+   <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
+   <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details open><summary class="mut">All clips, by video</summary><div class="rclips"></div></details></div>`;
 async function wireReels(){const seg=await csv('segments').catch(()=>[]);
  const fam=await (await fetch('/api/family')).json();
  for(const cb of document.querySelectorAll('#reels .rfam'))cb.checked=fam.items.some(x=>x.kind==='reel'&&x.id===cb.closest('.reel').dataset.key);
@@ -1059,17 +1084,7 @@ async function refresh(){
   `<p><b>${JOB[j]||j}</b> <span class="mut">finished ${new Date(S.jobs[j].t*1000).toLocaleString()}</span> <a href="/api/log/${j}" target="_blank">log</a></p>`).join('')}</details>`:'');
  const opts='<option value="">Everyone</option>'+S.people.map(p=>`<option>${esc(p.name)}</option>`).join('');
  if(!$('#spp').children.length)$o('#spp').innerHTML=S.people.map(p=>`<span data-n="${esc(p.name)}">${esc(p.name)}</span>`).join('');
- {const el=$('#reels'),h=`<div class="card"><p>A highlight reel is every clip of one person, oldest first, in one video, made only from appearances you've
-  <b>confirmed</b> (✓), so it never guesses (tick “use guesses too” on a reel to include facefind's guesses). While one plays, the bar under it says which video
-  that clip is from: open the source, or say it isn't them. It's rebuilt by itself after your answers change its clips.</p>`+
-  S.people.map(p=>`<button class="go" onclick="run('reel',{person:'${p.key}'}).then(()=>setTimeout(refresh,800))">Make ${esc(p.name)}'s reel</button>`).join('')+
-  ((S.reels_waiting||[]).length?`<p class="mut">Waiting for confirmed clips: ${S.reels_waiting.map(esc).join(', ')}. They appear once you say ✓ to some of their moments in Review.</p>`:'')+`</div>`+
-  S.reels.map(r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc((S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r)}</b> <span class="rstale mut"></span>
-   <button class="go" style="float:right;margin-left:8px;padding:3px 10px" onclick="forYouTube(this)">▶ For YouTube</button>
-   <label class="mut" style="float:right;margin-left:10px" title="Off: only appearances you've confirmed (✓). On: facefind's guesses too, which can be wrong."><input type="checkbox" class="rguess" onchange="post('/api/reel_guesses',{key:'${esc(q1(r.replace(/\.mp4$/,'')))}',on:this.checked}).then(()=>{this.closest('.reel').querySelector('.rstale').textContent='· rebuilding (see Home)'})"> use guesses too</label>
-   <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(q1(r.replace(/\.mp4$/,'')))}']],on:this.checked})"> on the family page</label>
-   <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
-   <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details open><summary class="mut">All clips, by video</summary><div class="rclips"></div></details></div>`).join(''); if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;wireReels()}}
+ drawReels()
 }
 async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('summary'),libData(),csv('dates'),csv('catalog')]);
  const CAT=Object.fromEntries(cat.map(c=>[c.file,c]));
