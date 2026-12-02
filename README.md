@@ -407,3 +407,10 @@ like `1998/` or `2003-07-04`, else the file's modified time). It also writes
 
 Each test is a bug that really happened. One test (face boxes in moving video) also needs ffmpeg, the face
 models and a photo with one face: `FACEFIND_TEST_FACE=/path/to/face.jpg python3 -m unittest discover -s tests`.
+
+## Moving or renaming videos
+
+Go ahead. facefind fingerprints every video, so the next scan or match notices a video that moved or was renamed
+and carries everything over: its scan (no re-scan), transcript, your answers, dates, notes, "nobody we know",
+Later and duplicate choices. Each move is listed in `out/moved.csv`. A video that's simply offline (its drive
+isn't mounted) is left alone, and an edited video (different contents) counts as a new one.

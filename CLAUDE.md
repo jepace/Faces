@@ -139,6 +139,10 @@ as a way to find footage of Rory's late father.
   Next likely ask: sharing videos (a 'home YouTube') on top of this.
 
 ## Duplicates
+- Moves/renames (`find_moves`/`follow_moves`, inside `fingerprints()`, so scan and match both see them): an old name whose
+  file is gone (its root is mounted) + a new name with the same fingerprint, one-to-one → .npz/.err and transcripts are
+  moved, and every CSV's file column is rewritten (corrections, dates, excluded, review_later, catalog, dup_choices a/b,
+  others/later files+examples, results). Logged in moved.csv. fingerprints.csv keeps every video ever seen.
 - `find_dupes` (start of match): identical files by `file_fingerprint` (size + 3×256 KB samples; cached in
   fingerprints.csv); same footage by faces moment-by-moment (`same_footage`, both directions, durations within 1%).
   Keeps the main-folder or bigger copy, or the one you chose (dup_choices.csv: use / notdup); writes duplicates.csv.

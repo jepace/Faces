@@ -1022,9 +1022,98 @@ def fingerprints(cfg, names):
             changed = True
         out[r] = fp
         rows.append([r, st.st_size, int(st.st_mtime), fp])
-    if changed or len(rows) != len(old):
+    moved = find_moves(cfg, old, out)
+    if moved:
+        follow_moves(cfg, moved)
+    # remember every video ever seen (not just this run's): a later move or rename is then recognized
+    rows += [[r, o["size"], o["mtime"], o["fp"]] for r, o in old.items() if r not in out and r not in moved]
+    if changed or moved or len(rows) != len(old):
         write_csv(f, ["file", "size", "mtime", "fp"], rows)
     return out
+
+
+def root_of(cfg, r):
+    for label, root in cfg.roots[1:]:
+        if r == label or r.startswith(label + "/"):
+            return root
+    return cfg.videos
+
+
+def find_moves(cfg, old, now):
+    """Videos that were moved or renamed: an old name whose file is gone (its folder's drive is there,
+    so it's not just offline) and a new name with the same fingerprint. Only one-to-one matches count."""
+    gone = {}
+    for r, o in old.items():
+        if r not in now and root_of(cfg, r).exists() and not vpath(cfg, r).exists():
+            gone.setdefault(o["fp"], []).append(r)
+    if not gone:
+        return {}
+    new = {}
+    for r, fp in now.items():
+        if r not in old:
+            new.setdefault(fp, []).append(r)
+    return {g[0]: new[fp][0] for fp, g in gone.items() if len(g) == 1 and len(new.get(fp, [])) == 1}
+
+
+def follow_moves(cfg, moved):
+    """Carry everything known about a video to its new name: scan results, transcripts, your answers,
+    dates, 'nobody we know', Later, duplicate choices, Faces-to-name examples. Logged in moved.csv."""
+    print(f"  {len(moved)} video{'s' if len(moved) != 1 else ''} moved or renamed: keeping what's known about "
+          f"{'them' if len(moved) != 1 else 'it'} (see moved.csv)", flush=True)
+    for a, b in moved.items():   # files named after the video
+        for d in (cfg.faces_dir, cfg.subs_dir):
+            src_dir = (d / a).parent
+            if not src_dir.is_dir():
+                continue
+            for f in src_dir.glob(glob_escape(Path(a).name) + ".*"):
+                dst = d / (b + f.name[len(Path(a).name):])
+                if not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(f, dst)
+
+    def fix_file_col(path, cols=("file",), lists=(), examples=()):
+        if not path.exists():
+            return
+        with open(path, encoding="utf-8") as fh:
+            rd = csv.DictReader(fh)
+            head, rows = rd.fieldnames, list(rd)
+        hit = False
+        for row in rows:
+            for c in cols:
+                if row.get(c) in moved:
+                    row[c], hit = moved[row[c]], True
+            for c in lists:   # "a.mp4;b.mp4"
+                v = [moved.get(x, x) for x in (row.get(c) or "").split(";")]
+                if ";".join(v) != row.get(c, ""):
+                    row[c], hit = ";".join(v), True
+            for c in examples:   # "a.mp4@12.0;..."
+                v = []
+                for x in (row.get(c) or "").split(";"):
+                    fn, _, t = x.rpartition("@")
+                    v.append(f"{moved[fn]}@{t}" if fn in moved else x)
+                if ";".join(v) != row.get(c, ""):
+                    row[c], hit = ";".join(v), True
+        if hit:
+            write_csv(path, head, [[row.get(k, "") for k in head] for row in rows])
+    o = cfg.out
+    for name in ("corrections.csv", "excluded.csv", "dates.csv", "review_later.csv", "unused_refs.csv",
+                 "catalog.csv", "scores.csv", "summary.csv", "segments.csv", "hits.csv", "index.csv"):
+        fix_file_col(o / name)
+    fix_file_col(o / "dup_choices.csv", cols=("a", "b"))
+    fix_file_col(o / "others.csv", lists=("files",), examples=("examples",))
+    fix_file_col(o / "others" / "later" / "later.csv", lists=("files",), examples=("examples",))
+    log = o / "moved.csv"
+    new = not log.exists()
+    with open(log, "a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["from", "to", "when"])
+        for a, b in moved.items():
+            w.writerow([a, b, time.strftime("%Y-%m-%d %H:%M")])
+
+
+def glob_escape(s):
+    return re.sub(r"([*?\[])", r"[\1]", s)
 
 
 def dup_choices(cfg):

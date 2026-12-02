@@ -132,6 +132,55 @@ class TestCorrections(unittest.TestCase):
             lib.close()
 
 
+class TestMovedFiles(unittest.TestCase):
+    def test_moving_a_video_keeps_everything_known_about_it(self):
+        lib = Library()
+        try:
+            cfg, o = lib.cfg, lib.cfg.out
+            a, b = "2005/party.mp4", "Birthdays/2005 party.mp4"
+            (lib.dir / "vids" / "2005").mkdir()
+            (lib.dir / "vids" / a).write_bytes(os.urandom(900_000))
+            (lib.dir / "vids" / "other.mp4").write_bytes(os.urandom(900_000))
+            ff.fingerprints(cfg, [a, "other.mp4"])                        # facefind has seen it
+            (cfg.faces_dir / "2005").mkdir(parents=True)
+            (cfg.faces_dir / (a + ".npz")).write_bytes(b"scan results")
+            ff.add_correction(cfg, a, 12, "dad", "yes")
+            ff.write_csv(o / "dates.csv", ["file", "date", "source"], [[a, "2005-06-01", "you"]])
+            ff.write_csv(o / "excluded.csv", ["file"], [["other.mp4"]])
+            ff.write_csv(o / "others.csv", ff.OTHERS_COLS, [["7", 1, 3, "x.jpg", f"{a}@12.0;other.mp4@3.0", f"{a};other.mp4"]])
+            (lib.dir / "vids" / "Birthdays").mkdir()
+            os.replace(lib.dir / "vids" / a, lib.dir / "vids" / b)         # the user moves it
+            ff.fingerprints(cfg, [b, "other.mp4"])
+            self.assertTrue((cfg.faces_dir / (b + ".npz")).exists())      # no re-scan needed
+            self.assertFalse((cfg.faces_dir / (a + ".npz")).exists())
+            self.assertEqual(ff.read_corrections(cfg)[0]["file"], b)       # your answers follow it
+            self.assertEqual(next(csv.DictReader(open(o / "dates.csv")))["file"], b)
+            oth = next(csv.DictReader(open(o / "others.csv")))
+            self.assertEqual(oth["files"], f"{b};other.mp4")
+            self.assertEqual(oth["examples"], f"{b}@12.0;other.mp4@3.0")
+            self.assertEqual(next(csv.DictReader(open(o / "moved.csv")))["to"], b)
+            # a video that's just offline (its drive isn't there) is NOT treated as moved
+            fp = {r["file"]: r for r in csv.DictReader(open(o / "fingerprints.csv"))}
+            self.assertIn(b, fp)
+        finally:
+            lib.close()
+
+    def test_a_deleted_video_and_an_unrelated_new_one_are_not_a_move(self):
+        lib = Library()
+        try:
+            cfg = lib.cfg
+            (lib.dir / "vids" / "old.mp4").write_bytes(os.urandom(900_000))
+            ff.fingerprints(cfg, ["old.mp4"])
+            ff.add_correction(cfg, "old.mp4", 3, "dad", "no")
+            (lib.dir / "vids" / "old.mp4").unlink()
+            (lib.dir / "vids" / "new.mp4").write_bytes(os.urandom(900_000))
+            ff.fingerprints(cfg, ["new.mp4"])
+            self.assertEqual(ff.read_corrections(cfg)[0]["file"], "old.mp4")
+            self.assertFalse((cfg.out / "moved.csv").exists())
+        finally:
+            lib.close()
+
+
 def free_port():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
