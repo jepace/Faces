@@ -1355,3 +1355,10 @@ class TestPlayerEditsVideo(unittest.TestCase):
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         for x in ('id="pm_title"', 'id="pm_date"', 'id="pm_place"', 'id="pm_notes"', "playerMeta(file);"):
             self.assertIn(x, html)
+
+
+class TestPlayerNameJumps(unittest.TestCase):
+    """Clicking a person's name in the player jumps to their next appearance (user request)."""
+    def test_jump(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn("next appearance\" onclick=\"nextOf('${esc(q1(p.name))}')\">${esc(p.name)} ▸</b>", html)

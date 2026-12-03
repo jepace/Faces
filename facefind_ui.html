@@ -990,7 +990,7 @@ function step(d){const c=$('#pv').currentTime,a=d>0?PL.apps.find(a=>a.s>c+1.5):[
 // A row lights up while that person is on screen; its buttons are always in the same place.
 function buildFix(){const seen=[];for(const a of PL.apps)if(!seen.includes(a.who))seen.push(a.who);
  const ppl=seen.map(n=>S.people.find(p=>p.name===n)).filter(Boolean);
- $o('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b>${esc(p.name)}</b>
+ $o('#pfix').innerHTML=`<div class="fixp">${ppl.map(p=>`<div class="prow" data-k="${p.key}"><span class="dot"></span><b class="click" style="text-decoration:underline dotted" title="jump to ${esc(p.name)}'s next appearance" onclick="nextOf('${esc(q1(p.name))}')">${esc(p.name)} ▸</b>
    <button onclick="fix('${p.key}','yes')">✓ That's ${esc(p.name)}</button><button onclick="fix('${p.key}','no')" title="this appearance (the stretch around now)">✗ Not ${esc(p.name)} here</button><button onclick="fix('${p.key}','no',true)" title="every guess of ${esc(p.name)} in this video">✗ Not anywhere in this video</button><span class="pst mut2"></span></div>`).join('')}
   <div class="prow"><span class="dot" style="visibility:hidden"></span><b>Someone missed?</b>
    <button onclick="facesHere()">Name the faces here…</button><span class="mut2">pause first; shows every face at this moment</span></div></div>
