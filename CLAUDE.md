@@ -236,6 +236,7 @@ as a way to find footage of Rory's late father.
   file→name with `rel()`. `list_videos` skips Live Photo companion clips (a still with the same stem beside it).
 
 ## Catalog
+- Videos tab '📁 By folder' (#vv, pref v.view/v.dir): breadcrumb #vcrumb, sub-folder cards #vdirs (count + first thumbnail, filters apply), then that folder's own videos. TestVideosByFolder.
 - Names are links: `VL(file,text)` → #videos/<file>, `PLK(name)` → #people/<key> (stopPropagation so rows don't also fire). Use them for any new place a video or person is named. TestNamesAreLinks.
 - The video page has its own player (#vpv, `vpLoad`: /api/playable, converts once like the pop-up); its people chips and
   transcript lines `vseek` it. 'Tag faces…' opens the pop-up player (✓/✗, naming) at the current time. TestVideoPagePlayer.

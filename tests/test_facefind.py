@@ -1338,3 +1338,12 @@ class TestCheckHidesAnswered(unittest.TestCase):
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         self.assertIn("(showA||!ans.has(r.file))", html)
         self.assertIn("show ones you've answered", html)
+
+
+class TestVideosByFolder(unittest.TestCase):
+    """Videos tab has a '📁 By folder' view: breadcrumb, sub-folder cards, then that folder's videos (user request)."""
+    def test_view(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        self.assertIn('<option value="dirs"', html)
+        self.assertIn("setPref('v.dir'", html)
+        self.assertIn("vv:'v.view'", html)

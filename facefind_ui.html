@@ -1111,14 +1111,29 @@ async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('su
  $o('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option><option value="★" ${pref('v.who','')==='★'?'selected':''}>★ Favorites</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
   ${S.roots.length>1?`<select id="vf"><option value="*">All folders</option>${S.roots.map(r=>`<option value="${esc(r.label)}" ${pref('v.folder','*')===r.label?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`:''}
   ${yearSel('vy','v.year',all)}${whenSel('vw','v.when')}${sortSel('vs','v.sort','recent',['unsure'])}<input id="vq" placeholder="search names and folders">
-  <span id="vn" class="mut"></span></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
+  <select id="vv" title="how to show them"><option value="grid">All videos</option><option value="dirs" ${pref('v.view','grid')==='dirs'?'selected':''}>📁 By folder</option></select>
+  <span id="vn" class="mut"></span></div><div id="vcrumb"></div><div id="vdirs" class="grid"></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
  $o('#vp').value=pref('v.who','');
  const draw=page=>{const p=$o('#vp').value,per=24;
-  const f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:p==='★'?r.fav:r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$o('#vf').value:'*')&&yearOk(r,$o('#vy').value)&&whenOk(r.file,$o('#vw').value)&&textOk(r,$o('#vq').value)),$o('#vs').value,'vs');
+  let f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:p==='★'?r.fav:r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$o('#vf').value:'*')&&yearOk(r,$o('#vy').value)&&whenOk(r.file,$o('#vw').value)&&textOk(r,$o('#vq').value)),$o('#vs').value,'vs');
   $o('#vn').textContent=`${f.length} of ${all.length} processed videos`;
-  $o('#vg').innerHTML=f.slice((page-1)*per,page*per).map(vidCard).join('')||'<p class="mut">Nothing matches. Loosen a filter, or process some videos in Library.</p>';
+  // 📁 By folder: where you are (breadcrumb), the folders inside it, then the videos right in it
+  let shown=f;$o('#vcrumb').innerHTML='';$o('#vdirs').innerHTML='';
+  if($o('#vv').value==='dirs'){let dir=pref('v.dir','');const dirOf=x=>x.includes('/')?x.slice(0,x.lastIndexOf('/')):'';
+   if(dir&&!f.some(r=>r.file.startsWith(dir+'/'))&&!all.some(r=>r.file.startsWith(dir+'/'))){dir='';setPref('v.dir','')}
+   const pre=dir?dir+'/':'',sub={};shown=[];
+   for(const r of f){if(!r.file.startsWith(pre))continue;const rest=r.file.slice(pre.length);
+    if(rest.includes('/')){const d=rest.split('/')[0];(sub[d]??=[]).push(r)}else shown.push(r)}
+   const parts=dir?dir.split('/'):[];
+   $o('#vcrumb').innerHTML=`<div class="bar2" style="margin:4px 0 8px"><a href="#videos" class="vl" onclick="event.preventDefault();setPref('v.dir','');VDRAW(1)">📁 All folders</a>${parts.map((x,i)=>` › <a href="#videos" class="vl" onclick="event.preventDefault();setPref('v.dir','${esc(q1(parts.slice(0,i+1).join('/')))}');VDRAW(1)">${esc(x)}</a>`).join('')}</div>`;
+   $o('#vdirs').innerHTML=Object.keys(sub).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(d=>{const rs=sub[d],th=rs.map(thumbOf).find(Boolean);
+    return `<div class="card click" onclick="setPref('v.dir','${esc(q1(pre+d))}');VDRAW(1)">${th?`<img loading="lazy" class="thumb" src="${th}">`:'<div class="thumb noimg" style="aspect-ratio:4/3">📁</div>'}
+     <b>📁 ${esc(d)}</b><br><span class="mut">${rs.length} video${rs.length>1?'s':''}</span></div>`}).join('')}
+  f=shown;
+  $o('#vg').innerHTML=f.slice((page-1)*per,page*per).map(vidCard).join('')||($('#vdirs').children.length?'':'<p class="mut">Nothing matches. Loosen a filter, or process some videos in Library.</p>');
   for(const el of [$('#vt'),$('#vb')])pager(el,f.length,per,page,draw)};
- wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q',vf:'v.folder'},draw);draw(1)}
+ VDRAW=draw;wire({vp:'v.who',vy:'v.year',vw:'v.when',vs:'v.sort',vq:'v.q',vf:'v.folder',vv:'v.view'},draw);draw(1)}
+let VDRAW=()=>{};
 // ---------------------------------------------------------------- one video: what you know about it
 let VP_FILE='';
 // YouTube for any video: title and description from what you've said about it (confirmed people only)
