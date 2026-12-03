@@ -1638,32 +1638,79 @@ class SearchIndex:
                 alts.append((t, x))
         return alts
 
-    def search(self, cfg, q, people, mode, order, dates, proc):
+    @staticmethod
+    def union(iv):
+        out = []
+        for a, b in sorted(iv):
+            if out and a <= out[-1][1]:
+                out[-1] = (out[-1][0], max(out[-1][1], b))
+            else:
+                out.append((a, b))
+        return out
+
+    @staticmethod
+    def minus(iv, cut):
+        """iv with the parts inside `cut` removed (both lists of (a, b))."""
+        for c0, c1 in cut:
+            iv = [x for a, b in iv for x in ((a, min(b, c0)), (max(a, c1), b)) if x[1] - x[0] > 0.5]
+        return iv
+
+    def search(self, cfg, q, people, mode, order, dates, proc, anyof=(), without=()):
+        """people: all of them; anyof: at least one of these too (Gale and (Rory or Erin or Gavin));
+        without: none of these (on screen at that moment; in 'same video', anywhere in the video)."""
         self.load(cfg)
         alts = self.parse(q)
         hit = lambda said: any(all(w in said for w in t) and not any(w in said for w in x) for t, x in alts)
         out = []
-        if people:
-            files = [f for f, d in self.seg.items() if all(p in d for p in people)]
+        anyof = [p for p in anyof if p not in people]
+        without = [p for p in without if p not in people and p not in anyof]
+        seg = self.seg
+        if anyof:   # 'one of them' acts as one more person: on screen whenever any of them is
+            seg = {}
+            for f, d in self.seg.items():
+                got = [p for p in anyof if p in d]
+                seg[f] = dict(d, **({"\x00any": self.union([x for p in got for x in d[p]])} if got else {}))
             if mode == "any":
-                for f, d in self.seg.items():
+                people = people + anyof
+            else:
+                people = people + ["\x00any"]
+        if people:
+            files = [f for f, d in seg.items() if all(p in d for p in people)]
+            if without and mode == "video":
+                files = [f for f in files if not any(p in seg[f] for p in without)]
+            if mode == "any":
+                for f, d in seg.items():
                     for p in people:
                         for a, b in d.get(p, []):
                             out.append(dict(file=f, t=a, kind="seen", who=[p], until=b, iv=[(a, b)]))
-            elif mode == "video" or len(people) == 1:
+            elif mode == "video" or (len(people) == 1 and not without):
                 for f in files:
-                    first = min(self.seg[f][p][0][0] for p in people)
+                    first = min(seg[f][p][0][0] for p in people)
                     out.append(dict(file=f, t=first, kind="video", who=people,
-                                    counts=[len(self.seg[f][p]) for p in people],
-                                    iv=self.seg[f][people[0]] if len(people) == 1 else [(0, 1e9)]))
+                                    counts=[len(seg[f][p]) for p in people],
+                                    iv=seg[f][people[0]] if len(people) == 1 else [(0, 1e9)]))
             else:
                 for f in files:
-                    iv = self.seg[f][people[0]]
+                    iv = seg[f][people[0]]
                     for p in people[1:]:
-                        iv = sorted((max(a0, b0), min(a1, b1)) for a0, a1 in iv for b0, b1 in self.seg[f][p]
+                        iv = sorted((max(a0, b0), min(a1, b1)) for a0, a1 in iv for b0, b1 in seg[f][p]
                                     if max(a0, b0) < min(a1, b1))
+                    iv = self.minus(iv, [x for p in without for x in seg[f].get(p, [])])
                     out += [dict(file=f, t=a, kind="together", who=people, secs=round(b - a), iv=[(a, b)])
                             for a, b in iv]
+            if without and mode == "any":
+                out = [m for m in out if not self.minus(m["iv"], [x for p in without
+                                                                   for x in seg[m["file"]].get(p, [])]) == []]
+            if anyof:   # say which of 'one of them' it was
+                for m in out:
+                    if "\x00any" in m["who"]:
+                        a, b = min(x for x, _ in m["iv"]), max(y for _, y in m["iv"])
+                        got = [p for p in anyof if any(x < b and y > a for x, y in seg[m["file"]].get(p, []))]
+                        i = m["who"].index("\x00any")
+                        m["who"] = m["who"][:i] + got + m["who"][i + 1:]
+                        if "counts" in m:
+                            m["counts"] = m["counts"][:i] + [len(seg[m["file"]][p]) for p in got] + m["counts"][i + 1:]
+                        m["anyof"] = got
             if alts:   # words too: lines said during those moments
                 by = {}
                 for m in out:
@@ -3314,18 +3361,21 @@ def reel_clips(cfg, name, pad=2, min_length=2, max_clip=60, guesses=None):
 
 def search_clips(cfg, spec, pad=2, min_length=2, max_clip=60):
     """The clips of a reel made from a search (words and/or people, e.g. Tom and Rory together)."""
-    people = spec.get("people") or []
-    mode = spec.get("mode") or ("together" if len(people) > 1 else "any")
-    rows = SearchIndex().search(cfg, spec.get("q", ""), people, mode, "oldest", {}, {})
+    people, anyof, without = spec.get("people") or [], spec.get("anyof") or [], spec.get("without") or []
+    mode = spec.get("mode") or ("together" if len(people) + bool(anyof) > 1 else "any")
+    rows = SearchIndex().search(cfg, spec.get("q", ""), people, mode, "oldest", {}, {}, anyof=anyof, without=without)
     skip = excluded(cfg) | set(dupes(cfg))
-    yes = {p: confirmed(cfg, p) for p in people} if not spec.get("guesses") else None
+    yes = {p: confirmed(cfg, p) for p in people + anyof} if not spec.get("guesses") else None
     clips = []
     for m in rows:
         if m["file"] in skip:
             continue
         if yes is not None:   # every named person you've confirmed in this moment, or it's a guess: left out
             who = m.get("who") or people
-            if not all(is_confirmed(cfg, yes[p], m["file"], m["t"] - 30, m["end"] + 30) for p in who if p in yes):
+            ok = lambda p: is_confirmed(cfg, yes[p], m["file"], m["t"] - 30, m["end"] + 30)
+            if not all(ok(p) for p in who if p in yes and p not in anyof):
+                continue
+            if anyof and mode != "any" and not any(ok(p) for p in m.get("anyof", anyof)):   # one of them, ✓'d
                 continue
         s0, s1 = max(0.0, m["t"] - pad), min(m["end"], m["t"] + max_clip) + pad
         if s1 - s0 >= min_length:
@@ -4536,7 +4586,9 @@ def cmd_ui(cfg, a):
                         dates = {r["file"]: (r["date"], r["source"]) for r in csv.DictReader(open(df, encoding="utf-8"))}
                     proc = {r: v["mtime"] for r, v in FaceDB(cfg).meta["videos"].items()}
                     res = searcher.search(cfg, qs.get("q", ""), people, qs.get("mode", "together"),
-                                          qs.get("sort", "name"), dates, proc)
+                                          qs.get("sort", "name"), dates, proc,
+                                          anyof=[x for x in qs.get("po", "").split("|") if x],
+                                          without=[x for x in qs.get("pn", "").split("|") if x])
                     if qs.get("rev") == "1":   # ⇅ on the page
                         res = list(reversed(res))
                     if qs.get("files") == "1":   # every video in the results (for 'add all to the family page')
@@ -4896,11 +4948,18 @@ def cmd_ui(cfg, a):
                 return self.send({"ok": True})
             if path == "/api/search_reel":   # a reel from any search (usually two or more names together)
                 j = json.loads(self.body())
-                people = [x for x in (j.get("people") or []) if x in {p["name"] for p in cfg.people.values()}]
+                names = {p["name"] for p in cfg.people.values()}
+                people = [x for x in (j.get("people") or []) if x in names]
+                anyof = [x for x in (j.get("anyof") or []) if x in names]
+                without = [x for x in (j.get("without") or []) if x in names]
                 spec = dict(title=str(j.get("title") or " & ".join(people) or j.get("q") or "Highlights")[:80],
                             q=str(j.get("q") or "")[:200], people=people, mode=j.get("mode") if j.get("mode") in
                             ("together", "video", "any") else "together")
-                if not spec["q"] and not people:
+                if anyof:
+                    spec["anyof"] = anyof
+                if without:
+                    spec["without"] = without
+                if not spec["q"] and not people and not anyof:
                     raise ValueError("search for some words or people first")
                 rd = cfg.out / "reels"
                 rd.mkdir(parents=True, exist_ok=True)

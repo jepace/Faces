@@ -68,6 +68,8 @@ pre:focus{outline:2px solid var(--acc)}pre{background:var(--bg);padding:10px;bor
 .photos button{font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:2px 6px;cursor:pointer}
 a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
 #spp .more{border-style:dashed;opacity:.8}
+#spp .or{background:#3b82f6;color:#fff;border-color:#3b82f6}#spp .or::before{content:'or '}#spp .not{background:var(--warn);color:#fff;border-color:var(--warn);text-decoration:line-through}
+#sph{font-size:12px}
 </style></head><body>
 <div id="top"><header><h1>facefind <small id="sub"></small> <small id="apply"></small></h1></header>
 <nav id="tabs"></nav></div>
@@ -79,7 +81,7 @@ a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
 <div class="bar2" style="margin-top:10px"><span class="mut">Who:</span><span id="spp" class="chips" style="flex:1"></span>
 <select id="sm"><option value="together">on screen together</option><option value="video">in the same video</option><option value="any">any of them</option></select>
 <select id="ss"><option value="name">In file order</option><option value="recent">Recently processed first</option><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><button class="go rev" id="ssr" title="reverse the order" style="padding:3px 9px;background:var(--mut)" onclick="setPref('s.rev',pref('s.rev','')?'':'1');this.style.background=pref('s.rev','')?'var(--acc)':'var(--mut)';loadSearch(1)">⇅</button>
-<span id="sn" class="mut"></span></div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
+<span id="sn" class="mut"></span></div><div id="sph" class="mut">Click a name: once = <b>must be there</b>, twice = <b>one of these</b> (blue: any one of the blue names will do), three times = <b>not</b> (red), again = off. E.g. Gale, then Rory/Erin/Gavin twice = Gale with any of them.</div></div><div id="stp"></div><div class="card"><table id="st"></table></div><div id="sbp"></div></section>
 <section id="reels"></section>
 <section id="library"></section>
 <section id="review"></section>
@@ -1304,24 +1306,28 @@ const SLACK=2;   // seconds of leeway when matching a spoken line to who was on 
 const hms=t=>{t=Math.round(t);return `${Math.floor(t/3600)}:${String(Math.floor(t%3600/60)).padStart(2,'0')}:${String(t%60).padStart(2,'0')}`};
 let searchSeq=0;
 // Search's "Who": one chip per person (no repeats), most-filmed first; the first 12, then "+ N more"
+// Who: .on = must be there, .or = at least one of the blue ones, .not = none of the red ones
+const WHO=()=>{const g=c=>[...document.querySelectorAll('#spp .'+c)].map(x=>x.dataset.n);return {P:g('on'),O:g('or'),N:g('not')}};
+const whoQ=w=>`&p=${encodeURIComponent(w.P.join('|'))}&po=${encodeURIComponent(w.O.join('|'))}&pn=${encodeURIComponent(w.N.join('|'))}`;
+const whoTitle=w=>[w.P.join(' & '),w.O.length?(w.P.length?'(':'')+w.O.join(' or ')+(w.P.length?')':''):'',w.N.length?'not '+w.N.join(', '):''].filter(Boolean).join(w.P.length&&w.O.length?' & ':' ').replace(' & not',', not');
 async function drawSearchPeople(all){const sum=await csv('summary').catch(()=>[]),n={};for(const r of sum)n[r.person]=(n[r.person]||0)+1;
- const on=new Set([...document.querySelectorAll('#spp .on')].map(x=>x.dataset.n)),seen=new Set();
+ const st={};for(const x of document.querySelectorAll('#spp [data-n]'))if(x.className)st[x.dataset.n]=x.className;const on=new Set(Object.keys(st)),seen=new Set();
  const ppl=S.people.filter(p=>!seen.has(p.name)&&seen.add(p.name)).sort((a,b)=>(n[b.name]||0)-(n[a.name]||0)||a.name.localeCompare(b.name));
  const show=all?ppl:ppl.filter((p,i)=>i<12||on.has(p.name));
- $o('#spp').innerHTML=show.map(p=>`<span data-n="${esc(p.name)}" class="${on.has(p.name)?'on':''}" title="${n[p.name]||0} videos">${esc(p.name)}</span>`).join('')+
+ $o('#spp').innerHTML=show.map(p=>`<span data-n="${esc(p.name)}" class="${st[p.name]||''}" title="${n[p.name]||0} videos">${esc(p.name)}</span>`).join('')+
   (ppl.length>show.length?`<span class="more" onclick="event.stopPropagation();drawSearchPeople(true)">+ ${ppl.length-show.length} more</span>`:'')}
 async function loadSearch(page){page=page||1;const seq=++searchSeq;
- const q=$o('#sq').value.trim(),P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n),mode=$o('#sm').value;
- $('#sm').style.display=P.length>1?'':'none';
+ const q=$o('#sq').value.trim(),w=WHO(),P=w.P,mode=$o('#sm').value,nwho=P.length+(w.O.length?1:0);
+ $('#sm').style.display=nwho>1||(nwho&&w.N.length)?'':'none';
  $('#st').parentElement.hidden=false;$('#ss').style.display='';
  $o('#ssr').style.background=pref('s.rev','')?'var(--acc)':'var(--mut)';$('#ssr').style.display='';
- if(!q&&!P.length){$o('#sn').textContent='';$('#ss').style.display='none';$('#ssr').style.display='none';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';
+ if(!q&&!P.length&&!w.O.length){$o('#sn').textContent='';$('#ss').style.display='none';$('#ssr').style.display='none';for(const el of [$('#stp'),$('#sbp')])el.innerHTML='';
   const top=[...document.querySelectorAll('#spp span[data-n]')].slice(0,2).map(x=>x.dataset.n);
   $o('#st').innerHTML=`<tr><td class="mut" style="padding:10px 4px">Type what was said, click people, or both. For example:
    ${['birthday','christmas','"happy birthday"','I love you'].map(w=>`<a href="#search" class="vl" onclick="event.preventDefault();$o('#sq').value=this.textContent;loadSearch(1)">${esc(w)}</a>`).join(' · ')}
    ${top.length==2?` · <a href="#search" class="vl" onclick="event.preventDefault();for(const n of ${esc(JSON.stringify(top))})document.querySelector('#spp [data-n=&quot;'+CSS.escape(n)+'&quot;]').classList.add('on');loadSearch(1)">${esc(top.join(' + '))} together</a>`:''}</td></tr>`;return}
  $o('#sn').textContent='searching…';
- const r=await (await fetch(`/api/search?q=${encodeURIComponent(q)}&p=${encodeURIComponent(P.join('|'))}&mode=${mode}&sort=${$o('#ss').value}&rev=${pref('s.rev','')?1:0}&page=${page}`)).json();
+ const r=await (await fetch(`/api/search?q=${encodeURIComponent(q)}${whoQ(w)}&mode=${mode}&sort=${$o('#ss').value}&rev=${pref('s.rev','')?1:0}&page=${page}`)).json();
  if(seq!==searchSeq)return;   // a newer search was typed meanwhile
  $o('#sn').textContent=!r.indexed?'— run Build index first':`${r.total} match${r.total==1?"":"es"}`+(r.videos>1?` in ${r.videos} videos`:'');
  const what=m=>m.kind==='speech'?'“'+esc(m.said)+'”':m.kind==='together'?`<b>${m.who.map(esc).join(' + ')}</b> together for ${m.secs}s`:
@@ -1330,17 +1336,17 @@ async function loadSearch(page){page=page||1;const seq=++searchSeq;
   `<tr class="click" onclick="play('${esc(q1(m.file))}',${Math.max(0,m.t-2)},'${esc(q1(m.file))} @ ${hms(m.t)}')"><td>${VL(m.file)}</td><td>${hms(m.t)}</td><td>${what(m)}</td></tr>`).join('');
  for(const el of [$('#stp'),$('#sbp')])pager(el,r.total,100,page,p=>loadSearch(p));
  $('#stp').insertAdjacentHTML('afterbegin',r.total?`<div class="card bar2"><b>🎬 Make a reel of these</b>
-  <input id="srt" placeholder="title" value="${esc(P.length?P.join(' & '):q)}" style="flex:1;min-width:180px">
+  <input id="srt" placeholder="title" value="${esc(P.length||w.O.length?whoTitle(w):q)}" style="flex:1;min-width:180px">
   <button class="go" onclick="searchReel()">Make it</button>
   <button class="go" style="background:var(--mut)" onclick="searchFamily()">Add these ${r.videos} video${r.videos==1?'':'s'} to the family page</button><span id="srm" class="mut"></span></div>`:'')}
-async function searchFamily(){const P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n);
- const f=(await (await fetch(`/api/search?q=${encodeURIComponent($o('#sq').value.trim())}&p=${encodeURIComponent(P.join('|'))}&mode=${$o('#sm').value}&files=1`)).json()).files;
+async function searchFamily(){const w=WHO();
+ const f=(await (await fetch(`/api/search?q=${encodeURIComponent($o('#sq').value.trim())}${whoQ(w)}&mode=${$o('#sm').value}&files=1`)).json()).files;
  const j=await post('/api/family',{items:f.map(x=>['video',x]),on:true});$o('#srm').textContent=j.ok?`${f.length} added to the family page ✓`:(j.error||'failed')}
-async function searchReel(){const P=[...$('#spp').querySelectorAll('.on')].map(x=>x.dataset.n);
- const j=await post('/api/search_reel',{title:$o('#srt').value.trim(),q:$o('#sq').value.trim(),people:P,mode:$o('#sm').value});
+async function searchReel(){const w=WHO();
+ const j=await post('/api/search_reel',{title:$o('#srt').value.trim(),q:$o('#sq').value.trim(),people:w.P,anyof:w.O,without:w.N,mode:$o('#sm').value});
  $o('#srm').innerHTML=j.ok?'Making it — it will appear under <a href="#reels">Highlight reels</a> (see Home for progress).':esc(j.error||'failed')}
 let searchTimer=null;const searchSoon=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadSearch(1),250)};
-$o('#spp').onclick=e=>{if(e.target.dataset&&e.target.dataset.n){e.target.classList.toggle('on');loadSearch(1)}};
+$o('#spp').onclick=e=>{if(e.target.dataset&&e.target.dataset.n){const c=e.target,nx={'':'on',on:'or',or:'not',not:''};c.className=nx[c.className]||'';loadSearch(1)}};
 $o('#sm').onchange=()=>loadSearch(1);$o('#ss').value=pref('s.sort','name');$o('#ss').onchange=()=>{setPref('s.sort',$o('#ss').value);loadSearch(1)};
 $o('#sq').oninput=searchSoon;
 const ready=refresh();let refreshing=false;   // one status check at a time; never pile them up on a slow Tigger

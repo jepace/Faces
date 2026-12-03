@@ -1440,3 +1440,48 @@ class TestReelNotStale(unittest.TestCase):
         self.assertIn('/out/reels/${encodeURIComponent(r)}?v=', page)
         self.assertIn("/out/reels/${encodeURIComponent(key)}.mp4?v=", page)
         self.assertIn("['transcribe','threads',", page)
+
+
+class TestSearchBoolean(unittest.TestCase):
+    """'Gale and (Rory or Erin or Gavin), not Sheila': must / one of / not."""
+    def setUp(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+        import facefind
+        self.ff = facefind
+        s = facefind.SearchIndex()
+        s.load = lambda cfg: None
+        s.key = 1
+        s.seg = {"a.mov": {"Gale": [(0, 20)], "Rory": [(10, 30)]},           # Gale + Rory 10-20
+                 "b.mov": {"Gale": [(0, 20)], "Erin": [(5, 8)], "Sheila": [(6, 7)]},   # Erin, but Sheila in the middle
+                 "c.mov": {"Gale": [(0, 20)], "Tom": [(0, 20)]},             # none of the 'one of'
+                 "d.mov": {"Rory": [(0, 20)], "Gavin": [(0, 20)]}}           # no Gale
+        s.speech = []
+        self.s = s
+        self.cfg = types.SimpleNamespace(interval=2)
+
+    def q(self, mode="together", **kw):
+        return self.s.search(self.cfg, "", kw.get("p", ["Gale"]), mode, "name", {}, {},
+                             anyof=kw.get("o", ["Rory", "Erin", "Gavin"]), without=kw.get("n", []))
+
+    def test_and_or(self):
+        r = self.q()
+        self.assertEqual(sorted({m["file"] for m in r}), ["a.mov", "b.mov"])
+        a = [m for m in r if m["file"] == "a.mov"][0]
+        self.assertEqual((a["t"], a["end"]), (10, 20))
+        self.assertEqual(a["who"], ["Gale", "Rory"])
+
+    def test_not_cuts_the_moment(self):
+        r = self.q(n=["Sheila"])
+        b = [(m["t"], m["end"]) for m in r if m["file"] == "b.mov"]
+        self.assertEqual(b, [(5, 6), (7, 8)])
+
+    def test_not_in_same_video(self):
+        r = self.q("video", n=["Sheila"])
+        self.assertEqual([m["file"] for m in r], ["a.mov"])
+
+    def test_page_and_reel_send_it(self):
+        page = open(os.path.join(os.path.dirname(__file__), "..", "facefind_ui.html")).read()
+        self.assertIn("anyof:w.O,without:w.N", page)
+        self.assertIn("&po=", page)
+        src = open(self.ff.__file__).read()
+        self.assertIn('anyof=anyof, without=without)', src)

@@ -56,6 +56,7 @@ as a way to find footage of Rory's late father.
   nothing confirmed left and rebuilds search reels from their .json once something is (status reels_waiting).
   clips_sig salt 'intro3'. TestReelsDontGuess. Video page 'For YouTube' (`ytVideo`): title/description from the
   catalog, nice date, confirmed people only, tags as hashtags, download original.
+- Search Who chips cycle: once = must be there (.on), twice = one of these (.or, blue), three = not (.not, red), four = off. /api/search p/po/pn → `SearchIndex.search(anyof, without)`: 'one of' acts as one extra person (union of their times); 'not' cuts those moments out (same video: drops the video). Search reel spec keeps anyof/without; search_clips needs every must ✓ and one of the 'or' ✓. TestSearchBoolean.
 - Search reels: Search → 'Make a reel of these' → /api/search_reel writes out/reels/search-<slug>.json {title, q,
   people, mode (together when 2+ names)} and starts `reel search-<slug>`. `search_clips` turns SearchIndex rows
   (each now has `end`) into padded, merged, date-ordered clips; `cut_reel` is shared with person reels (intro_fn
