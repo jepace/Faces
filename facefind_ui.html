@@ -86,7 +86,12 @@ a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
 <section id="settings"></section>
 </main>
 <div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls crossorigin="anonymous"><track id="pk" kind="subtitles" srclang="en" label="What was said" default></video>
-<p id="pt"></p><p style="margin:0"><a id="pdet" href="#" onclick="closeP()" style="color:#9cd">details, title & notes for this video ›</a></p>
+<p id="pt"></p>
+<div id="pmeta" class="bar2" style="flex-wrap:wrap;gap:6px;margin:2px 0 6px">
+ <input id="pm_title" placeholder="title" style="flex:2;min-width:160px"><input id="pm_date" placeholder="date: 1998 or 1998-07-04" style="width:170px">
+ <input id="pm_place" placeholder="place" style="flex:1;min-width:120px"><input id="pm_notes" placeholder="notes" style="flex:3;min-width:200px">
+ <span id="pm_saved" class="mut small" style="width:auto"></span>
+ <a id="pdet" href="#" onclick="closeP()" style="color:#9cd;font-size:13px">full page ›</a></div>
 <div class="pctl"><button onclick="step(-1)" title="key: p">◀ Previous</button><button onclick="step(1)" title="key: n">Next ▶</button>
 <button onclick="nobodyHere(this)" title="facefind stops guessing anyone in this video">✗ Nobody we know is in this video</button><span id="papp" class="chips"></span></div>
 <div class="pctl" id="pfix"></div><div class="pctl" id="pmsg"></div><div class="pctl"><button onclick="closeP()">Close (Esc)</button></div></div></div>
@@ -944,7 +949,16 @@ function nextOf(w){const v=$('#pv'),ts=PL.apps.filter(a=>a.who===w).map(a=>a.s).
 async function nobodyHere(btn){if(!(await post('/api/exclude',{files:[PL.file],on:true})).ok)return;
  PL.apps=[];appChips();btn.outerHTML='<b class="warn">✗ Marked: nobody we know is in this video. Its guesses disappear after the update.</b>';
  cache.lib=undefined;rematchSoon()}
-async function play(file,t,label){const v=$('#pv');const vp=$('#vpv');if(vp)vp.pause();PL={file,apps:[],here:null};$('#pdet').href='#videos/'+encodeURIComponent(file);
+// the player edits what you know about the video right there (same as its page: catalog.csv, dates.csv)
+async function playerMeta(file){const box=$('#pmeta');if(!box)return;
+ for(const k of ['title','date','place','notes']){const el=$('#pm_'+k);el.value='';el.onchange=null}
+ let v;try{v=await (await fetch('/api/video?file='+encodeURIComponent(file))).json()}catch(e){return}
+ if(PL.file!==file)return;const m=v.meta||{},d=v.date&&v.date.source!=='file time'?v.date.date:'';
+ $('#pm_title').value=m.title||'';$('#pm_date').value=d;$('#pm_place').value=m.place||'';$('#pm_notes').value=m.notes||'';
+ const ok=()=>{$o('#pm_saved').textContent='saved ✓';cache.catalog=undefined;setTimeout(()=>$o('#pm_saved').textContent='',2000)};
+ for(const k of ['title','place','notes'])$('#pm_'+k).onchange=async e=>{if((await post('/api/video',{file,[k]:e.target.value})).ok)ok()};
+ $('#pm_date').onchange=async e=>{const x=e.target.value.trim();if(!x)return;const r=await post('/api/date',{file,date:x});if(r.ok){cache.dates=undefined;ok()}else $o('#pm_saved').textContent=r.error||'not saved'}}
+async function play(file,t,label){const v=$('#pv');const vp=$('#vpv');if(vp)vp.pause();PL={file,apps:[],here:null};playerMeta(file);$('#pdet').href='#videos/'+encodeURIComponent(file);
  $('#pk').src='/api/vtt/'+enc(file);$o('#pt').textContent=label||file;$('#player').style.display='flex';
  v.removeAttribute('src');v.load();
  // Tigger checks the format first; anything a browser can't play is converted once and cached

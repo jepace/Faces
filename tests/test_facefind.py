@@ -1347,3 +1347,11 @@ class TestVideosByFolder(unittest.TestCase):
         self.assertIn('<option value="dirs"', html)
         self.assertIn("setPref('v.dir'", html)
         self.assertIn("vv:'v.view'", html)
+
+
+class TestPlayerEditsVideo(unittest.TestCase):
+    """Title/date/place/notes are edited right in the player, next to who's in it (user: consolidate)."""
+    def test_fields(self):
+        html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
+        for x in ('id="pm_title"', 'id="pm_date"', 'id="pm_place"', 'id="pm_notes"', "playerMeta(file);"):
+            self.assertIn(x, html)
