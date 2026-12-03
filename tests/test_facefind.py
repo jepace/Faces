@@ -1400,3 +1400,10 @@ class TestEtaClock(unittest.TestCase):
         self.assertIn("done ~Fri 02:00", ff.eta_str(16 * 3600, now))
         src = open(ff.__file__).read()
         self.assertIn("ETA {eta_str(", src)
+
+
+class TestReelDownload(unittest.TestCase):
+    def test_reel_card_has_download(self):
+        page = open(os.path.join(os.path.dirname(__file__), "..", "facefind_ui.html")).read()
+        card = page[page.index("const REELCARD"):][:3000]
+        self.assertIn('href="/out/reels/${encodeURIComponent(r)}" download=', card)
