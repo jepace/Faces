@@ -1390,3 +1390,13 @@ class TestLocalTime(unittest.TestCase):
                 else:
                     os.environ["TZ"] = old
                 time.tzset()
+
+
+class TestEtaClock(unittest.TestCase):
+    def test_eta_has_finish_time(self):
+        import time as _t
+        now = _t.mktime((2026, 12, 3, 10, 0, 0, 0, 0, -1))
+        self.assertIn("done ~12:00", ff.eta_str(7200, now))
+        self.assertIn("done ~Fri 02:00", ff.eta_str(16 * 3600, now))
+        src = open(ff.__file__).read()
+        self.assertIn("ETA {eta_str(", src)

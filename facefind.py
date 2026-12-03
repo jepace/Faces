@@ -445,6 +445,14 @@ def notify(cfg, title, body=""):
     return sent
 
 
+def eta_str(left, now=None):
+    """'9:14:24 (done ~02:30)': time left plus the local clock time it should finish
+    (with the weekday when that isn't today)."""
+    now = time.time() if now is None else now
+    end, today = time.localtime(now + left), time.localtime(now)
+    when = time.strftime("%H:%M" if end[:3] == today[:3] else "%a %H:%M", end)
+    return f"{fmt_t(left)} (done ~{when})"
+
 def fmt_t(sec):
     sec = int(round(sec))
     return f"{sec // 3600:d}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
@@ -963,7 +971,7 @@ def cmd_scan(cfg, a):
                     media += r["duration"]
                     el = time.time() - t_start
                     print(f"[{n}/{len(todo)}] {rel(cfg, v)} ({fmt_t(r['duration'])}, {r['faces']} faces)"
-                          f"  | {media / max(el, 1):.0f}x realtime, ETA {fmt_t(el / n * (len(todo) - n))}")
+                          f"  | {media / max(el, 1):.0f}x realtime, ETA {eta_str(el / n * (len(todo) - n))}")
         except BrokenProcessPool:
             # a worker died (out of memory, a codec crash...). Start a fresh pool, keep going.
             left = [futs[f] for f in futs if f not in handled

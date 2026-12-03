@@ -17,7 +17,7 @@ as a way to find footage of Rory's late father.
   max_width: old 320/640 footage otherwise loses background faces), and every face's embedding is saved to
   `out/faces/<relpath>.npz`. It doesn't depend on who anyone is, so it only runs once.
   It's resumable, and writes are atomic (`.part` then rename).
-  Face times are i*interval + interval/2 (the fps filter hands over the end of each window; .npz has `tmid`=1;
+  Scan progress: ETA = time left + local finish clock (`eta_str`, TestEtaClock). Face times are i*interval + interval/2 (the fps filter hands over the end of each window; .npz has `tmid`=1;
   FaceDB adds interval/2 to older .npz and rebuilt itself once, meta `tfix`). Single-frame grabs use `seek_args`
   (fast seek to t-3, then exact): a plain -ss lands on a keyframe in .mts/.ts.
 - `match`: the fast pass. Compares the saved embeddings to `refs/<person>/` photos, then
