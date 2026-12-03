@@ -1416,3 +1416,14 @@ class TestReelTitleNoYears(unittest.TestCase):
         yt = page[page.index("async function forYouTube"):page.index("function drawReels")]
         self.assertIn('value="${esc(title)}"', yt)
         self.assertNotIn("' ('+span", yt)
+
+
+class TestTranscribeOneCore(unittest.TestCase):
+    """Transcribing on 8 cores made Tigger's other services unresponsive: default is 1 core, lowest priority."""
+    def test_defaults(self):
+        src = open(os.path.join(os.path.dirname(__file__), "..", "facefind.py")).read()
+        self.assertIn('tr.get("threads", 1)', src)
+        one = src[src.index("def transcribe_one"):][:1500]
+        self.assertIn('"-n", "19"', one)
+        self.assertIn('nice + ["ffmpeg"', one)
+        self.assertLess(one.index("nice = "), one.index('nice + ["ffmpeg"'))

@@ -2649,7 +2649,7 @@ def _transcribe(cfg, a):
     exe = tr.get("whisper", "whisper-cli")
     if not shutil.which(exe) and not Path(exe).exists():
         sys.exit(f"Can't find whisper.cpp binary '{exe}'. Set [transcribe] whisper = ...")
-    threads = str(tr.get("threads", max(1, (os.cpu_count() or 4) // 2)))   # half the cores: the rest stays usable
+    threads = str(max(1, int(tr.get("threads", 1))))   # one core by default: Tigger runs other services too
     lang = tr.get("language", "en")
     sidecar = bool(tr.get("plex_sidecar", False))
     extra = [str(x) for x in tr.get("extra_args", [])]
@@ -2740,10 +2740,11 @@ def _transcribe(cfg, a):
 def transcribe_one(cfg, v, dest, exe, threads, lang, extra):
     """Returns the audio length in seconds, or an error message (str)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
+    nice = ["nice", "-n", "19"] if shutil.which("nice") else []   # lowest priority: other services first
     with tempfile.TemporaryDirectory(dir=cfg.tmp) as td:
         wav = os.path.join(td, "a.wav")
         try:
-            p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(v),
+            p = subprocess.run(nice + ["ffmpeg", "-nostdin", "-loglevel", "error", "-threads", threads, "-i", str(v),
                                 "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav],
                                capture_output=True, text=True, timeout=cfg.timeout)
         except subprocess.TimeoutExpired:
@@ -2756,7 +2757,6 @@ def transcribe_one(cfg, v, dest, exe, threads, lang, extra):
         # ("Don't make this happen." x 25 over a noisy party); -bs 5: search harder
         # first try: fast (one reading at a time). Only if it loops: the careful, ~3x slower settings.
         tries = [["-mc", "0", "-bs", "1"], ["-mc", "0", "-bs", "5", "-et", "2.8", "-tp", "0.4"]]
-        nice = ["nice", "-n", "10"] if shutil.which("nice") else []   # leave the machine responsive
         for n, flags in enumerate(tries):
             try:
                 p = subprocess.run(nice + [exe, "-m", cfg.tr["model"], "-f", wav, "-l", lang, "-t", threads,

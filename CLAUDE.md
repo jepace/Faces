@@ -38,7 +38,7 @@ as a way to find footage of Rory's late father.
   Folder/file names are used only if `reasonable_title` (words, not JUNK_WORDS/generic camera names/(2)/hashes/copies).
 - Transcription is serial: `transcriber_lock` (out/transcribe.running, host+pid, refreshed per video) allows one per
   library; others (Process, run, a second click) `queue_transcripts` into transcribe_queue.txt and exit; the running
-  one `take_queue`s before every video (queued go first), uses half the cores by default, and runs `index` at the end
+  one `take_queue`s before every video (queued go first), uses 1 core by default ([transcribe] threads; whisper + its ffmpeg under nice 19, TestTranscribeOneCore), and runs `index` at the end
   (descriptions get the new lines). start_background queues instead of claiming 'it will get to these'. TestTranscribeQueue.
 - `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV (reel_s = where each clip
   starts in the reel) and a `.sig` of its clips. `reels` (started by match in the background) rebuilds any reel whose

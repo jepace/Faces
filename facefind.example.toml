@@ -47,7 +47,7 @@ max_refs = 20                                 # photos kept per person, spread a
 whisper  = "whisper-cli"                      # whisper.cpp binary (full path if not on PATH)
 model    = "models/ggml-small.en.bin"         # small.en is the sweet spot; medium.en if you have a GPU
 language = "en"
-# threads = 8
+# threads = 1                                 # CPU cores whisper uses (1 keeps the machine responsive)
 plex_sidecar = false                          # true = also write "<video>.en.srt" next to each video for Plex
                                               # (needs write access to the videos folder)
 # extra_args = ["--no-speech-thold", "0.6"]  # extra whisper-cli flags if you want them
