@@ -954,7 +954,7 @@ async function playerMeta(file){const box=$('#pmeta');if(!box)return;
  for(const k of ['title','date','place','notes']){const el=$('#pm_'+k);el.value='';el.onchange=null}
  let v;try{v=await (await fetch('/api/video?file='+encodeURIComponent(file))).json()}catch(e){return}
  if(PL.file!==file)return;const m=v.meta||{},d=v.date&&v.date.source!=='file time'?v.date.date:'';
- $('#pm_title').value=m.title||'';$('#pm_date').value=d;$('#pm_place').value=m.place||'';$('#pm_notes').value=m.notes||'';
+ $o('#pm_title').value=m.title||'';$o('#pm_date').value=d;$o('#pm_place').value=m.place||'';$o('#pm_notes').value=m.notes||'';
  const ok=()=>{$o('#pm_saved').textContent='saved ✓';cache.catalog=undefined;setTimeout(()=>$o('#pm_saved').textContent='',2000)};
  for(const k of ['title','place','notes'])$('#pm_'+k).onchange=async e=>{if((await post('/api/video',{file,[k]:e.target.value})).ok)ok()};
  $('#pm_date').onchange=async e=>{const x=e.target.value.trim();if(!x)return;const r=await post('/api/date',{file,date:x});if(r.ok){cache.dates=undefined;ok()}else $o('#pm_saved').textContent=r.error||'not saved'}}
