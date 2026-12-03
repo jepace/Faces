@@ -1362,3 +1362,31 @@ class TestPlayerNameJumps(unittest.TestCase):
     def test_jump(self):
         html = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "facefind_ui.html")).read()
         self.assertIn("next appearance\" onclick=\"nextOf('${esc(q1(p.name))}')\">${esc(p.name)} ▸</b>", html)
+
+
+class TestLocalTime(unittest.TestCase):
+    """Times are local ([ui] timezone), and job logs have a time on every line (user request)."""
+    def test_stamp_and_tz(self):
+        import facefind as ff, io
+        buf = io.StringIO()
+        st = ff.Stamp(buf)
+        st.write("one\ntwo")
+        st.write(" more\n\n")
+        lines = buf.getvalue().split("\n")
+        self.assertRegex(lines[0], r"^\d\d:\d\d:\d\d  one$")
+        self.assertRegex(lines[1], r"^\d\d:\d\d:\d\d  two more$")
+        self.assertEqual(lines[2], "")
+        with self.assertRaises(ValueError):
+            ff.check_timezone("../../etc/passwd")
+        self.assertEqual(ff.check_timezone(""), "")
+        if Path("/usr/share/zoneinfo/America/Los_Angeles").exists():
+            old = os.environ.get("TZ")
+            try:
+                ff.use_timezone(ff.check_timezone("America/Los_Angeles"))
+                self.assertIn(time.strftime("%Z"), ("PST", "PDT"))
+            finally:
+                if old is None:
+                    os.environ.pop("TZ", None)
+                else:
+                    os.environ["TZ"] = old
+                time.tzset()

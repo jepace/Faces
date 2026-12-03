@@ -280,6 +280,47 @@ def touch_locks(dests):   # heartbeat for long videos, so locks don't look stale
             pass
 
 
+def check_timezone(tz):
+    """'America/Los_Angeles' style names only (or empty = Tigger's own clock setting)."""
+    tz = tz.strip()
+    if tz and not (re.fullmatch(r"[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}", tz)
+                   and any(Path(d, tz).is_file() for d in ("/usr/share/zoneinfo", "/usr/lib/zoneinfo"))):
+        raise ValueError(f"unknown time zone {tz!r}: use a name like America/Los_Angeles")
+    return tz
+
+
+def use_timezone(tz):
+    """Every time facefind writes or shows is local time; [ui] timezone says whose (jobs inherit TZ)."""
+    if tz:
+        os.environ["TZ"] = tz
+    if hasattr(time, "tzset"):
+        time.tzset()
+
+
+class Stamp:
+    """Job logs: put the local time in front of every line, so you can tell when each step happened."""
+    def __init__(self, stream):
+        self.stream, self.bol = stream, True
+
+    def write(self, s):
+        out = []
+        for part in s.splitlines(keepends=True):
+            if self.bol and part.strip():
+                out.append(time.strftime("%H:%M:%S  "))
+            out.append(part)
+            self.bol = part.endswith("\n")
+        return self.stream.write("".join(out))
+
+    def flush(self):
+        self.stream.flush()
+
+    def isatty(self):
+        return False
+
+    def __getattr__(self, k):
+        return getattr(self.stream, k)
+
+
 class Tee:
     """Copy everything printed into out/facefind.log (time-stamped), so a days-long run
     leaves a record."""
@@ -4072,7 +4113,7 @@ def cmd_ui(cfg, a):
                     tail = fh.read().decode("utf-8", "replace").replace("\r", "\n")
                 m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", head)
                 info["started"] = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) if m else st.st_ctime
-                lines = [re.sub(r"^\d{4}-\d\d-\d\d [\d:]+ (\[\w+\] )?", "", x).strip() for x in tail.split("\n")]
+                lines = [re.sub(r"^(\d{4}-\d\d-\d\d [\d:]+ (\[\w+\] )?|\d\d:\d\d:\d\d  )", "", x).strip() for x in tail.split("\n")]
                 info["last"] = next((x for x in reversed(lines) if x), "")[:120]
             except OSError:
                 pass
@@ -4130,7 +4171,8 @@ def cmd_ui(cfg, a):
                            if not j.with_suffix(".mp4").exists()],
             reeltitle={f.stem: (reel_spec(cfg, f.stem) or {}).get("title", f.stem) if f.stem.startswith("search-")
                        else cfg.people.get(f.stem, {}).get("name", f.stem) for f in (cfg.out / "reels").glob("*.mp4")},
-            jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)), public_url=cfg.public_url)
+            jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)), public_url=cfg.public_url,
+            tz=time.strftime("%Z (UTC%z), now %H:%M"))
 
     # A busy Tigger (load 30) made each status check take 1-2 minutes, and every open page asked again.
     # One worker computes it; everyone gets the latest answer at once, and a fresh one is made behind them.
@@ -5050,7 +5092,7 @@ def cmd_ui(cfg, a):
                            "match": {"threshold", "min_face", "thumbnails", "ref_agree", "min_score"},
                            "transcribe": {"enabled", "language", "threads", "plex_sidecar"},
                            "plex": {"url", "token", "library", "min_seconds"},
-                           "ui": {"play_cache_gb", "windows_path", "mac_path", "public_url", "family_title"},
+                           "ui": {"play_cache_gb", "windows_path", "mac_path", "public_url", "family_title", "timezone"},
                            "notify": {"ntfy", "email_to", "email_from", "smtp_host", "smtp_port",
                                       "smtp_user", "smtp_password"}}
                 if sec == "backup" and key == "dir":     # the one folder the page may set: checked first
@@ -5068,6 +5110,10 @@ def cmd_ui(cfg, a):
                     allowed["backup"] = {"keep"}
                 if key not in allowed.get(sec, ()):
                     raise ValueError("that setting can't be changed here")
+                if sec == "ui" and key == "timezone":
+                    val = check_timezone(str(val))
+                    os.environ.pop("TZ", None)
+                    use_timezone(val)   # this page and the jobs it starts, from now on
                 if val == "__saved__":   # the placeholder for a secret the page never saw: keep the real one
                     return self.send({"ok": True})
                 config_set(cfg.path, sec, key, val)
@@ -5944,7 +5990,10 @@ def main():
     set_only(cfg, getattr(a, "only", None))
     cfg.out.mkdir(parents=True, exist_ok=True)
     install_wall(cfg)
+    use_timezone(str(cfg.ui.get("timezone", "")).strip())
     if a.command not in ("ui", "status", "doctor", "report"):
+        if not sys.stdout.isatty():   # a job started from the page: its log gets times on every line
+            sys.stdout, sys.stderr = Stamp(sys.stdout), Stamp(sys.stderr)
         sys.stdout = Tee(sys.stdout, cfg.out / "facefind.log", f"[{a.command}] ")
         sys.stderr = Tee(sys.stderr, cfg.out / "facefind.log", f"[{a.command}!] ")
     {"refs": cmd_refs, "scan": cmd_scan, "match": cmd_match, "transcribe": cmd_transcribe,

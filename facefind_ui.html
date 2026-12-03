@@ -879,6 +879,7 @@ const SET=[
  ['Your videos',[[null,'videos','Videos folder','text','Where the home videos are (read only; nothing is written there). E.g. /tank/media/home-videos or Z:/'],
    [null,'more_videos','Also look in these folders','lines','One folder per line, e.g. an iPhone dump. Only its videos are used (photos are skipped, and so are the short clips iPhones keep next to Live Photos). Shown in Library under the folder\'s name.'],
    [null,'tmp','Scratch folder','text','For temporary frames while scanning. Leave empty for the system default.'],
+   ['ui','timezone','Time zone','text','Times everywhere are local time. Empty = Tigger\'s own setting (now: '+(S.tz||'?')+'). e.g. America/Los_Angeles'],
    ['ui','public_url','Address for share links','text','What family use to reach Tigger, e.g. https://faces.pacehouse.com. Share links start with it.'],
    ['ui','windows_path','Videos folder as Windows sees it','text','So a video\'s page can show its Windows path to copy, e.g. \\\\tigger\\Video or Z:\\'],
    ['ui','mac_path','Videos folder as the Mac sees it','text','e.g. /Volumes/Video (Finder: Go → Go to Folder… takes this)'],
@@ -1042,7 +1043,7 @@ function bar(a,b){return `<div class="bar"><i style="width:${b?100*a/b:0}%"></i>
 const JOB={reels:'Updating highlight reels',thumbs:'Getting Review pictures ready',process:'Processing picked videos',others:'Finding faces to name',doctor:'Setup check',models:'Downloading models',notify:'Test notification',reel:'Highlight reel',scan:'Scan new videos',match:'Match faces',transcribe:'Transcribe',index:'Build index',others:'Find other faces',plex:'Update Plex',run:'Do everything'};
 const NEXT={process:['Name or check the faces it found','people'],others:['Name the faces it found','people'],match:['Check what it found','review'],
  scan:['Process them to find faces','library'],run:['See who was found','people'],reel:['Watch it','reels'],doctor:['Settings','settings'],models:['Settings','settings']};
-function jobSummary(name,log,running){const L=log.split('\n').filter(l=>l.trim());
+function jobSummary(name,log,running){const L=log.split('\n').map(l=>l.replace(/^\d\d:\d\d:\d\d  /,'')).filter(l=>l.trim());
  const si=L.map(l=>/^== \d\/\d/.test(l)).lastIndexOf(true),step=si>=0?L[si]:null;
  const prog=[...L.slice(si+1)].reverse().find(l=>/^\[\d+\/\d+\]/.test(l));
  if(running){let s=step?step.replace(/^== /,'Step '):'Working…';const m=prog&&prog.match(/^\[(\d+)\/(\d+)\]\s*(.*?)\s*(\||$)/);

@@ -220,6 +220,7 @@ as a way to find footage of Rory's late father.
   `check_backup_dir` (full path, not SYSTEM_DIRS, not inside videos, not a link) then it joins WRITABLE. TestBackups.
 - On this day (`on_this_day`, /api/onthisday, Home: a folded <details> #hdayd, closed by default, open state in pref h.otd): dates.csv rows (not 'file time', earlier years) on
   today's month-day, else within 3 days ('this week'); Feb 29 shows on the 28th; excluded/duplicate copies skipped.
+- Local time everywhere: `[ui] timezone` (Settings, `check_timezone`: zoneinfo names only) → `use_timezone` sets TZ in main (jobs inherit; the ui applies a change at once); status `tz` shows the zone. Jobs not on a tty wrap stdout/stderr in `Stamp` (HH:MM:SS on every line); job_info/jobSummary strip it. TestLocalTime.
 - `notify`: ntfy and/or SMTP, counts only. `contrib/rc.d/facefind` = daemon(8) for `run --watch` + `ui`.
   SIGTERM is turned into KeyboardInterrupt, so a stop is graceful.
 - Reference selection (`choose_ref_faces`): in each photo, it picks the face that agrees best with the person's
