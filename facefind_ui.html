@@ -209,7 +209,7 @@ async function loadPeople(){cache.others=cache.summary=undefined;const [sum,oth]
 async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
  if(!oth.length){box.innerHTML=`<div class="card">No unnamed faces right now. Process a video in <a href="#library">Library</a> and its faces show up here.
   <button class="go" style="background:var(--mut)" onclick="run('others')">Look across all processed videos</button></div>
-  <details class="card" id="olater" ontoggle="loadLater()" style="margin-top:14px"><summary class="mut">Set aside for later</summary><div id="lbar" style="margin:8px 0"></div><div class="grid lgrid"></div></details>`;loadLater();return}
+  <details class="card" id="olater" ontoggle="loadLater()" style="margin-top:14px"><summary class="mut">📂 Show the ones you put off for later</summary><div id="lbar" style="margin:8px 0"></div><div class="grid lgrid"></div></details>`;loadLater();return}
  const SIM=await (await fetch('/api/others_similar')).json();OTH.sim=SIM.sim;OTH.sel=new Set();
  const per={};for(const g of oth)for(const f of g.files.split(';').filter(Boolean))(per[f]??=[]).push(g);
  const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
@@ -219,7 +219,7 @@ async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
   ${vids.map(f=>`<option value="${esc(f)}" ${f===cur?'selected':''}>${esc(f)} — ${per[f].length} to name · processed ${ago(procT(f))}</option>`).join('')}</select>
   <span class="mut">Look-alikes sit together. Tick several (or “select similar”) to name them all at once.</span></div>
   <datalist id="pnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="ogrid"></div>
-  <details class="card" id="olater" ontoggle="loadLater()" style="margin-top:14px"><summary class="mut">Set aside for later</summary><div id="lbar" style="margin:8px 0"></div><div class="grid lgrid"></div></details>
+  <details class="card" id="olater" ontoggle="loadLater()" style="margin-top:14px"><summary class="mut">📂 Show the ones you put off for later</summary><div id="lbar" style="margin:8px 0"></div><div class="grid lgrid"></div></details>
   <div class="card actions" id="obar" hidden></div>`;
  const draw=()=>{const v=$o('#ov').value,base=v==='*'?oth:per[v];
   // families of look-alikes stay together; the family with the newest video first
@@ -234,7 +234,7 @@ async function drawOthers(oth){const lib=await libData(),box=$('#otherz');
     <span class="mut">seen ${g.faces} times${+g.videos>1?` in ${g.videos} videos`:''}</span>
     ${sims.length?` · <a href="javascript:void 0" onclick="oSimilar('${g.group}')">select ${sims.length} similar</a>`:''}
     <div class="bar2" style="margin-top:8px"><input list="pnames" placeholder="Who is this?" style="flex:1;min-width:140px" onkeydown="if(event.key==='Enter')nameGroup('${g.group}')">
-    <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not now: off this list, nothing deleted. Find it under 'Set aside for later'." onclick="ignoreGroup('${g.group}')">Later</button></div></div>`}).join('');
+    <button class="go" onclick="nameGroup('${g.group}')">Save</button><button class="go" style="background:var(--mut)" title="Not now: off this list, nothing deleted. Find it under '📂 Show the ones you put off for later'." onclick="ignoreGroup('${g.group}')">Later</button></div></div>`}).join('');
   OTH.sel.clear();oBar()};
  $o('#ov').onchange=()=>{setPref('o.video',$o('#ov').value);draw()};draw();loadLater()}
 let OTH={sel:new Set(),sim:{}};
@@ -277,10 +277,10 @@ async function nameGroup(g,who){const c=$('#og'+g),inp=c.querySelector('.bar2 in
  S=await getStatus();$o('#pnames').innerHTML=S.people.map(p=>`<option value="${esc(p.name)}">`).join('');
  rematchSoon()}
 async function ignoreGroup(g){const c=$('#og'+g),images=[...c.querySelectorAll('.faces img')].map(i=>decodeURIComponent(i.src.split('/').pop()));
- if((await post(`/api/others/${g}/ignore`,{images})).ok){c.innerHTML='<span class="mut">Set aside for later. (Bring it back from “Set aside for later” at the bottom.)</span>';c.style.opacity=.5;loadLater()}}
+ if((await post(`/api/others/${g}/ignore`,{images})).ok){c.innerHTML='<span class="mut">Set aside for later. (Bring it back from “📂 Show the ones you put off for later” at the bottom.)</span>';c.style.opacity=.5;loadLater()}}
 // the shelf: faces you don't want to deal with now; nothing is lost, bring any back later
 async function loadLater(){const el=$('#olater');if(!el)return;const rows=await (await fetch('/api/later')).json();LATER.rows=rows;
- el.querySelector('summary').innerHTML=`<b>Set aside for later</b> <span class="mut">(${rows.length}) — faces you didn't want to deal with yet. Nothing is deleted; bring any back to name them.</span>`;
+ el.querySelector('summary').innerHTML=`<b>📂 Put off for later</b> <span class="mut">(${rows.length}) — faces you didn't want to deal with yet. Nothing is deleted; bring any back to name them.</span>`;
  if(!el.open)return;
  el.querySelector('.lgrid').innerHTML=rows.length?rows.map(r=>`<div class="card ocard" data-l="${esc(r.id)}"><label class="otick"><input type="checkbox" onchange="this.closest('.card').classList.toggle('picked',this.checked);lBar()"> pick</label>
   <div class="faces">${r.images.split(';').filter(Boolean).slice(0,6).map(im=>`<img loading="lazy" src="/out/others/later/${encodeURIComponent(im)}">`).join('')}</div>
@@ -672,7 +672,7 @@ async function loadReviewGroups(vids,cur,todo){
  $o('#review').innerHTML=`<div class="card"><p style="margin-top:0">Faces facefind matched by itself, grouped so look-alikes are answered together. The face it means is boxed in yellow.
    <b>Yes to all</b> / <b>No to all</b>, or <b>Show them</b> to go one by one. <b>Not faces</b> for shadows and patterns it mistook for a face. Each answer teaches it.</p>
   <div class="bar2">${rvHead(vids,cur,todo)}<span class="mut">${gs.length} groups · ${gs.reduce((a,g)=>a+g.items.length,0)} faces${RV.later?' set aside for later':''}</span>
-  <a href="javascript:void 0" onclick="RV.later=!RV.later;RV.gkey=null;loadReview()">${RV.later?'‹ back to the faces to check':'Set aside for later ›'}</a></div></div>
+  <a href="javascript:void 0" onclick="RV.later=!RV.later;RV.gkey=null;loadReview()">${RV.later?'‹ back to the faces to check':'📂 Show the ones you put off for later ›'}</a></div></div>
   <datalist id="rnames">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist><div class="grid" id="rgg"></div>`;
  rvWire();$o('#rv').onchange=e=>{setPref('r.video',e.target.value);loadReview()};
  RV.groups=gs;
@@ -705,7 +705,7 @@ async function faceFail(img){img.classList.add('bad');img.removeAttribute('onerr
 async function rgLater(i,on){const g=RV.groups[i],c=$('#rgc'+i);
  const items=g.items.filter(x=>!x.v).map(x=>({file:x.file,person:g.person,t:+x.peak_at}));
  if(!(await post('/api/review_later',{items,on})).ok)return;g.items.forEach(x=>x.v='later');
- c.querySelector('.rgb').innerHTML=on?'<b class="mut">Set aside for later — find it under “Set aside for later”</b>':'<b>Back in the faces to check</b>';c.style.opacity=.5}
+ c.querySelector('.rgb').innerHTML=on?'<b class="mut">Set aside for later — find it under “📂 Show the ones you put off for later”</b>':'<b>Back in the faces to check</b>';c.style.opacity=.5}
 async function rgAll(i,v){const g=RV.groups[i],k=(S.people.find(p=>p.name===g.person)||{}).key,c=$('#rgc'+i);if(!k)return;
  const rest=g.items.filter(x=>!x.v);   // faces you already answered one by one keep your answer
  const items=rest.map(x=>({file:x.file,t:+x.peak_at,person:k,verdict:v,box:x.box}));if(!items.length)return;
