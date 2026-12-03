@@ -1407,3 +1407,12 @@ class TestReelDownload(unittest.TestCase):
         page = open(os.path.join(os.path.dirname(__file__), "..", "facefind_ui.html")).read()
         card = page[page.index("const REELCARD"):][:3000]
         self.assertIn('href="/out/reels/${encodeURIComponent(r)}" download=', card)
+
+
+class TestReelTitleNoYears(unittest.TestCase):
+    """A reel's YouTube title is just its name: '(1985–2003)' after a late person's name reads like a headstone."""
+    def test_title_has_no_span(self):
+        page = open(os.path.join(os.path.dirname(__file__), "..", "facefind_ui.html")).read()
+        yt = page[page.index("async function forYouTube"):page.index("function drawReels")]
+        self.assertIn('value="${esc(title)}"', yt)
+        self.assertNotIn("' ('+span", yt)

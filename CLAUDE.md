@@ -62,7 +62,7 @@ as a way to find footage of Rory's late father.
   differs). `reels` rebuilds them when their clips change; Reels tab = a list (`drawReels`: avatar, title, made N ago) → #reels/<key> = one reel (REELCARD + wireReels); a person menu (#rnew) makes a reel. Reels tab shows titles (status reeltitle), no ✗ buttons, a ⬇ Download link (named after the title; TestReelDownload).
 - YouTube: Reels tab '▶ For YouTube' (`forYouTube`, page only): title, description with chapters from the reel's cards
   (0:00 + one per new source video, ≥10 s apart, ≥3 or none; a too-close first one joins 0:00), download, link to
-  youtube.com/upload. No API upload (needs a Google Cloud OAuth client + pip libs); suggest Unlisted.
+  youtube.com/upload. The title is just the name, never a year range (TestReelTitleNoYears). No API upload (needs a Google Cloud OAuth client + pip libs); suggest Unlisted.
 - Person pages (`person_page_link`, shares.csv file='person:<key>', note='guesses' = include unconfirmed):
   /p/<tok> (page: picture, About, reel, videos), /p/<tok>/v/<n> (by index in `person_videos`, never by name),
   /reel, /pic. Default = videos with a ✓ only. /s/ and /p/ tokens can't be swapped. Card on the person page.
