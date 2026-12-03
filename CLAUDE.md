@@ -38,7 +38,7 @@ as a way to find footage of Rory's late father.
   Folder/file names are used only if `reasonable_title` (words, not JUNK_WORDS/generic camera names/(2)/hashes/copies).
 - Transcription is serial: `transcriber_lock` (out/transcribe.running, host+pid, refreshed per video) allows one per
   library; others (Process, run, a second click) `queue_transcripts` into transcribe_queue.txt and exit; the running
-  one `take_queue`s before every video (queued go first), uses 1 core by default ([transcribe] threads; whisper + its ffmpeg under nice 19, TestTranscribeOneCore), and runs `index` at the end
+  one `take_queue`s before every video (queued go first), uses 1 core by default ([transcribe] threads, a Settings field; whisper + its ffmpeg under nice 19, TestTranscribeOneCore), and runs `index` at the end
   (descriptions get the new lines). start_background queues instead of claiming 'it will get to these'. TestTranscribeQueue.
 - `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV (reel_s = where each clip
   starts in the reel) and a `.sig` of its clips. `reels` (started by match in the background) rebuilds any reel whose
@@ -59,7 +59,7 @@ as a way to find footage of Rory's late father.
 - Search reels: Search → 'Make a reel of these' → /api/search_reel writes out/reels/search-<slug>.json {title, q,
   people, mode (together when 2+ names)} and starts `reel search-<slug>`. `search_clips` turns SearchIndex rows
   (each now has `end`) into padded, merged, date-ordered clips; `cut_reel` is shared with person reels (intro_fn
-  differs). `reels` rebuilds them when their clips change; Reels tab = a list (`drawReels`: avatar, title, made N ago) → #reels/<key> = one reel (REELCARD + wireReels); a person menu (#rnew) makes a reel. Reels tab shows titles (status reeltitle), no ✗ buttons, a ⬇ Download link (named after the title; TestReelDownload).
+  differs). `reels` rebuilds them when their clips change; Reels tab = a list (`drawReels`: avatar, title, made N ago) → #reels/<key> = one reel (REELCARD + wireReels); a person menu (#rnew) makes a reel. Reels tab shows titles (status reeltitle), no ✗ buttons, a ⬇ Download link (named after the title; TestReelDownload). Reels are served no-cache and every reel link has ?v=<mtime> (a re-made reel keeps its name; the browser replayed the old one; TestReelNotStale).
 - YouTube: Reels tab '▶ For YouTube' (`forYouTube`, page only): title, description with chapters from the reel's cards
   (0:00 + one per new source video, ≥10 s apart, ≥3 or none; a too-close first one joins 0:00), download, link to
   youtube.com/upload. The title is just the name, never a year range (TestReelTitleNoYears). No API upload (needs a Google Cloud OAuth client + pip libs); suggest Unlisted.

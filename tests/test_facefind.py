@@ -1406,7 +1406,7 @@ class TestReelDownload(unittest.TestCase):
     def test_reel_card_has_download(self):
         page = open(os.path.join(os.path.dirname(__file__), "..", "facefind_ui.html")).read()
         card = page[page.index("const REELCARD"):][:3000]
-        self.assertIn('href="/out/reels/${encodeURIComponent(r)}" download=', card)
+        self.assertIn('href="/out/reels/${encodeURIComponent(r)}?v=', card)
 
 
 class TestReelTitleNoYears(unittest.TestCase):
@@ -1427,3 +1427,16 @@ class TestTranscribeOneCore(unittest.TestCase):
         self.assertIn('"-n", "19"', one)
         self.assertIn('nice + ["ffmpeg"', one)
         self.assertLess(one.index("nice = "), one.index('nice + ["ffmpeg"'))
+
+
+class TestReelNotStale(unittest.TestCase):
+    """A re-made reel keeps its file name; the browser replayed/downloaded the old one. Reels are no-cache
+    and every link carries the file's version. Transcribe cores are a Settings field."""
+    def test_reel_no_cache_and_versioned(self):
+        d = os.path.join(os.path.dirname(__file__), "..")
+        src = open(os.path.join(d, "facefind.py")).read()
+        self.assertIn('"no-cache, private, no-transform" if f.parent.name == "reels"', src)
+        page = open(os.path.join(d, "facefind_ui.html")).read()
+        self.assertIn('/out/reels/${encodeURIComponent(r)}?v=', page)
+        self.assertIn("/out/reels/${encodeURIComponent(key)}.mp4?v=", page)
+        self.assertIn("['transcribe','threads',", page)

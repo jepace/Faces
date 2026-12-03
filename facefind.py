@@ -4314,7 +4314,9 @@ def cmd_ui(cfg, a):
             if not f.is_file():   # a folder, or gone
                 return self.send("not found", "text/plain", 404)
             # pictures/videos: this browser may keep them a while (private: never a shared cache)
-            self.cache = "private, max-age=3600" if f.suffix.lower() in (".jpg", ".png") else "private, no-transform"
+            self.cache = ("private, max-age=3600" if f.suffix.lower() in (".jpg", ".png")
+                          # a re-made reel keeps its name: the browser must ask every time, never replay the old one
+                          else "no-cache, private, no-transform" if f.parent.name == "reels" else "private, no-transform")
             ctype = {".jpg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4",
                      ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
                      ".csv": "text/csv", ".txt": "text/plain; charset=utf-8"}.get(f.suffix.lower(), "application/octet-stream")
