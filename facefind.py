@@ -160,6 +160,7 @@ class Cfg:
                   *(p["refs"] for p in self.people.values())]:   # facefind's own areas: no symlinks inside them
             USER_ROOTS.add((os.path.normpath(os.path.abspath(str(x))), os.path.realpath(str(x))))
         self.wall = bool(c.get("security", {}).get("wall", True))
+        self.allow_hosts = [str(h).lower() for h in c.get("security", {}).get("allow_hosts", [])]
 
 
 STILL_EXTS = IMAGE_EXTS | {".heic", ".heif", ".dng", ".gif"}
@@ -533,7 +534,7 @@ def may_write(path):
 # its out/, refs/, models/, scratch and its config/password files, and START only ffmpeg, ffprobe, nice,
 # whisper.cpp and itself. Anything else raises PermissionError (and is logged). ffmpeg runs in its own process,
 # outside this wall: for a wall the OS enforces, use the jail (contrib/jail).
-_WALL = {"on": False, "progs": set()}
+_WALL = {"on": False, "progs": set(), "hosts": set(), "ips": set()}
 _SYS_READ = ["/dev/null", "/dev/urandom", "/dev/random", "/dev/tty", "/proc", "/sys", "/usr/share", "/usr/local/share",
              "/usr/lib", "/usr/local/lib", "/lib", "/lib64", "/usr/lib64", "/etc/ssl", "/usr/local/etc/ssl",
              "/etc/localtime", "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/services",
@@ -591,9 +592,73 @@ def _wall_say(what):
     raise PermissionError(msg)
 
 
+# Where facefind may connect: the hosts in your config (Plex, ntfy, SMTP, [security] allow_hosts), the model
+# downloads, and this machine. Nothing else: no code path can send your faces or videos anywhere you didn't name.
+MODEL_HOSTS = ("githubusercontent.com", "github.com", "huggingface.co", "hf.co")
+_NET = __import__("threading").local()
+
+
+def net_hosts(cfg):
+    import urllib.parse
+    hs = {"localhost"}
+    for u in (cfg.plex.get("url", ""), cfg.notify.get("ntfy", "")):
+        h = urllib.parse.urlsplit(str(u)).hostname if u else None
+        if h:
+            hs.add(h.lower())
+    if cfg.notify.get("smtp_host"):
+        hs.add(str(cfg.notify["smtp_host"]).lower())
+    for v in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):   # a proxy you set up yourself
+        h = urllib.parse.urlsplit(os.environ.get(v, "")).hostname
+        if h:
+            hs.add(h.lower())
+    return hs | set(cfg.allow_hosts)
+
+
+def _host_ok(h):
+    h = str(h).lower().rstrip(".")
+    return h in _WALL["hosts"] or any(h == d or h.endswith("." + d) for d in MODEL_HOSTS) or _local_ip(h)
+
+
+def _local_ip(ip):
+    import ipaddress
+    try:
+        return ipaddress.ip_address(str(ip).split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _wall_net(event, args):
+    if event == "socket.getaddrinfo":
+        host = args[0]
+        if host is None or getattr(_NET, "busy", False):
+            return
+        host = os.fsdecode(host) if isinstance(host, bytes) else str(host)
+        if not _host_ok(host):
+            _wall_say(f"connecting to {host} (not in your config; add it to [security] allow_hosts if you mean it)")
+        _NET.busy = True   # learn its addresses, so the connect that follows is recognised
+        try:
+            import socket as _s
+            for *_, sa in _s.getaddrinfo(host, args[1] if len(args) > 1 else None):
+                _WALL["ips"].add(str(sa[0]))
+        except OSError:
+            pass
+        finally:
+            _NET.busy = False
+    elif event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+        addr = args[1] if len(args) > 1 else None
+        if isinstance(addr, (tuple, list)) and addr:
+            ip = str(addr[0])
+            if not (_local_ip(ip) or ip in _WALL["ips"] or _host_ok(ip)):
+                _wall_say(f"connecting to {ip}")
+        elif addr is not None and not isinstance(addr, (tuple, list)):
+            _wall_say(f"connecting to {addr!r}")   # a local (unix) socket: facefind never needs one
+
+
 def _wall(event, args):
     if not _WALL["on"]:
         return
+    if event.startswith("socket."):
+        return _wall_net(event, args)
     if event == "open":
         path, mode, flags = args
         p = _wall_path(path)
@@ -640,6 +705,7 @@ def install_wall(cfg):
     """Turn the wall on for this process (and the jobs it starts: they turn on their own). Can't be turned off."""
     if not cfg.wall or _WALL["on"]:
         return
+    _WALL["hosts"], _WALL["ips"] = net_hosts(cfg), set()
     _WALL["progs"] = {"ffmpeg", "ffprobe", "nice", os.path.basename(str(cfg.tr.get("whisper", "whisper-cli"))),
                       "whisper-cli", os.path.basename(sys.executable)}
     import mimetypes   # warm up what http.server and friends read on first use, before the wall goes up
@@ -4157,6 +4223,8 @@ def cmd_ui(cfg, a):
         if m != cfg_mtime[0]:
             cfg, cfg_mtime[0] = Cfg(cfg.path), m
             vcache["names"] = None
+            if _WALL.get("on"):   # a Plex/ntfy address set on the page may be connected to at once
+                _WALL["hosts"] = net_hosts(cfg)
 
     def job_info(n):
         """running?, last log write, when it started and its latest line (for 'applying… 3 min · step')"""

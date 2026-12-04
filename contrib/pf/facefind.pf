@@ -1,0 +1,35 @@
+# facefind can only talk to the places you allow (FreeBSD pf). Not tested on a real box yet: read it first.
+#
+# This is the wall that doesn't depend on facefind's own code: the kernel drops anything the 'facefind'
+# user (facefind itself, and the ffmpeg/whisper it starts) sends anywhere else. The web page still works:
+# pf's 'user' rules only match connections facefind STARTS, not the answers to your browser.
+#
+# 1. facefind runs as its own user (see contrib/rc.d/facefind):   pw useradd facefind -d /nonexistent -s /usr/sbin/nologin
+# 2. Fill in the table below: this machine, your DNS server, Plex, ntfy/SMTP if you use them.
+#    Find your DNS server:   grep nameserver /etc/resolv.conf
+# 3. Add these lines to /etc/pf.conf (after any 'set'/'scrub' lines, before your other rules, or at the end
+#    if you have none), then:
+#       sysrc pf_enable=YES pflog_enable=YES ; service pf start ; service pflog start   # first time
+#       pfctl -nf /etc/pf.conf && pfctl -f /etc/pf.conf                                     # check, then load
+# 4. Check it: as root,  su -m facefind -c 'fetch -o /dev/null https://example.com'   must FAIL;
+#    and watch what it tries:  tcpdump -n -e -ttt -i pflog0
+#
+# If facefind runs in the jail (contrib/jail), 'user facefind' doesn't see inside it; use the jail's
+# address instead:  block out log quick from <facefind_jail_ip> to ! <facefind_ok>
+
+table <facefind_ok> persist { \
+    127.0.0.1, ::1, \
+    192.168.1.1, \
+    192.168.1.10 \
+}
+#   192.168.1.1  = your DNS server (from /etc/resolv.conf)   <- change
+#   192.168.1.10 = Plex, if it's on another machine (on Tigger itself: already covered by 127.0.0.1)   <- change
+#   add your ntfy server / SMTP server addresses if you set those up
+
+block out log quick proto { tcp udp } user facefind to ! <facefind_ok>
+
+# Downloading models (python3 facefind.py models) needs GitHub / Hugging Face for a minute. Do it from
+# another user, or for that minute:  pfctl -t facefind_ok -T add <their addresses>   then  -T delete.
+#
+# What this can't stop: facefind asking your DNS server about made-up names (a slow, small leak through
+# DNS). If you care, point facefind's resolv.conf (in the jail) at a resolver that only answers your hosts.

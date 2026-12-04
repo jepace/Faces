@@ -465,6 +465,16 @@ is refused and logged on the console ("facefind's wall blocked: …"). Two more 
 (no relative paths, no `..`), and no symbolic links inside facefind's folders or the videos (the top folders
 themselves may be links). If some videos are symlinks, `doctor` lists them: point `videos` at the real folder.
 
+It may **connect** only to this machine, the Plex / ntfy / SMTP addresses in your config, the model downloads
+(GitHub, Hugging Face) and anything you list in `[security] allow_hosts = ["host.example"]`. Any other connection,
+by name or by bare IP address, TCP or UDP, is refused ("facefind's wall blocked: connecting to …"). Your browser
+reaching the page is not affected.
+
+The wall is Python code inside facefind, so it guards against mistakes, not against facefind itself. For a
+network wall the kernel enforces (ffmpeg and whisper included), use **`contrib/pf/facefind.pf`**: pf drops
+anything the `facefind` user sends anywhere but the addresses you list. Check it with
+`su -m facefind -c 'fetch -o /dev/null https://example.com'` (must fail) and watch `tcpdump -n -i pflog0`.
+
 For a wall the operating system enforces (ffmpeg included, and even as root), run facefind in a FreeBSD jail where
 the videos are mounted read-only and nothing else of Tigger is visible: `contrib/jail/` (setup.sh, jail.conf,
 fstab.facefind). The jail kit hasn't been tried on a real FreeBSD box yet; read each step.

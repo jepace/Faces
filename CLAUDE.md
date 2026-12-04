@@ -185,6 +185,9 @@ as a way to find footage of Rory's late father.
   writes only under WRITABLE (out, models, refs, scratch) + WRITE_FILES (config, auth, their .part) + /dev/null;
   programs only ffmpeg/ffprobe/nice/whisper/python; os.system/exec/fork refused. shutil.rmtree checks its root once,
   then allows the dir_fd-relative unlinks inside it. Scratch is a private <tmp>/facefind-<uid> (never all of /tmp).
+  Network too (`_wall_net`): socket.getaddrinfo/connect/sendto/sendmsg only to loopback, `net_hosts(cfg)` (Plex url, ntfy,
+  smtp_host, proxy env, [security] allow_hosts; ui reload refreshes it) and MODEL_HOSTS; IPs are learned from the
+  allowed names' lookups; unix sockets refused. contrib/pf/facefind.pf = kernel-enforced version (pf 'user facefind').
   ffmpeg subprocesses are outside it: the OS-level wall is the jail (contrib/jail: videos nullfs ro). TestWall.
   Two hard rules in `_wall_path`: full paths only (relative or any '..' refused; config path made absolute in main),
   and no symbolic links INSIDE facefind's areas (USER_ROOTS: videos roots, out, refs, models, config dir, scratch;

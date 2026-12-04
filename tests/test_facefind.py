@@ -789,6 +789,19 @@ def fd_trick():
     os.remove("x.mp4", dir_fd=fd)
 t("delete a video via a folder handle", fd_trick)
 t("scratch files", lambda: tempfile.TemporaryDirectory(dir=cfg.tmp).cleanup())
+import socket
+def conn(host, port=443):
+    with socket.create_connection((host, port), timeout=2):
+        pass
+t("connect to some website", lambda: conn("example.com"))
+t("connect to an IP address", lambda: conn("93.184.215.14"))
+def udp():
+    socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"faces", ("8.8.8.8", 53))
+t("send a UDP packet out", udp)
+t("connect to this machine", lambda: conn("127.0.0.1", 9))
+ff._WALL["hosts"].add("plex.invalid")
+t("connect to a host in the config", lambda: conn("plex.invalid", 32400))
+t("connect to the model downloads", lambda: socket.getaddrinfo("media.githubusercontent.com", 443) and None)
 # full paths only, and no symbolic links inside facefind's areas
 os.chdir(os.path.join(lib, "out"))
 t("relative path", lambda: open("r.csv", "w"))
@@ -815,7 +828,8 @@ class TestWall(unittest.TestCase):
                                  capture_output=True, text=True, timeout=60)
             res = json.loads(out.stdout.strip().splitlines()[-1])
             allowed = {"read a video", "write results", "write the config", "run ffprobe",
-                       "remove a folder in results", "scratch files"}
+                       "remove a folder in results", "scratch files",
+                       "connect to this machine", "connect to a host in the config", "connect to the model downloads"}
             for k, v in res.items():
                 self.assertEqual(v, "allowed" if k in allowed else "blocked", k)
             self.assertTrue((lib.dir / "vids" / "x.mp4").exists())
