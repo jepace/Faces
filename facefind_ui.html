@@ -488,7 +488,8 @@ function personCard(r,segs,p){const best=segs.slice().sort((a,b)=>b.peak_score-a
   <div style="margin:6px 0" title="${esc(r.file)}"><b>${VL(r.file,nm)}</b><br>${d?`<b>${esc(niceD(d))}</b> · `:(dateOf(r)?`<span class="mut" title="only the file's own time: may be when it was copied">${esc(dateOf(r).slice(0,4))}? · </span>`:'<span class="mut">no date · </span>')}<span class="mut">${esc(parts.join('/'))||'&nbsp;'}</span></div>
   <div class="chips">${segs.map((g,i)=>`<span title="play from here" ${i>=8?'hidden':''} onclick="play('${f}',${Math.max(0,secs(g.start)-1)},'${esc(q1(p.name))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}${segs.length>8?`<span onclick="this.parentElement.querySelectorAll('[hidden]').forEach(x=>x.hidden=false);this.remove()">+${segs.length-8} more</span>`:''}</div>
   <div class="bar2 pcb" style="margin-top:8px;min-height:40px"><button class="go" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','yes')">✓ Yes, ${esc(p.name)}</button>
-   <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','no')">✗ Not ${esc(p.name)}</button></div></div>`}
+   <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${pcKeep(r,segs)},'${p.key}','no')">✗ Not ${esc(p.name)}</button>
+   <button class="go" style="background:var(--mut)" title="it's someone you know: name them (counts as ✗ for ${esc(p.name)} and ✓ for them)" onclick="pvOther(this,${pcKeep(r,segs)},'${p.key}')">Someone else…</button></div></div>`}
 // each card keeps the appearances it was drawn with, so its buttons work even after a re-match
 // has changed the results underneath it
 const PC=[];const pcKeep=(r,segs)=>{const k=PC.findIndex(x=>x.r===r);if(k>=0)return k;PC.push({r,segs});return PC.length-1};
@@ -497,9 +498,26 @@ async function undoAnswers(items){return post('/api/uncorrect_many',{rows:items.
 async function pvUndo(btn,idx,key){const c=btn.closest('.card'),it=PC[idx].sent;if(!it||!(await undoAnswers(it)).ok)return;
  PC[idx].sent=null;const p=S.people.find(x=>x.key===key);c.style.opacity=1;
  c.querySelector('.pcb').innerHTML=`<button class="go" onclick="pvAnswer(this,${idx},'${key}','yes')">✓ Yes, ${esc(p.name)}</button>
-  <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${idx},'${key}','no')">✗ Not ${esc(p.name)}</button>`;cache.corrections=undefined;rematchSoon()}
+  <button class="go" style="background:var(--warn)" onclick="pvAnswer(this,${idx},'${key}','no')">✗ Not ${esc(p.name)}</button>
+  <button class="go" style="background:var(--mut)" title="it's someone you know: name them (counts as ✗ for ${esc(p.name)} and ✓ for them)" onclick="pvOther(this,${idx},'${key}')">Someone else…</button>`;cache.corrections=undefined;rematchSoon()}
 async function pvChange(btn,idx,key,v){const c=btn.closest('.card');await pvUndo(btn,idx,key);
  const b=c.querySelectorAll('.pcb button')[v==='yes'?0:1];if(b)await pvAnswer(b,idx,key,v)}
+// 'Someone else…': mostly the answer is ✗, but sometimes the face is someone you know. One answer does both:
+// ✗ for the guessed person on every appearance in the card, ✓ for the one you name on the face pictured.
+async function pvOther(btn,idx,key){const {r,segs}=PC[idx],p=S.people.find(x=>x.key===key),bar=btn.closest('.pcb');
+ const who=await resolveName(prompt(`Who is it? (it isn't ${p.name})`,''));if(!who)return;
+ let k2=who.key;if(who.isNew){const j=await post('/api/person',{name:who.name,new:true});if(!j.ok){alert(j.error||'could not add them');return}k2=j.key;await refresh()}
+ if(k2===key){pvAnswer(btn,idx,key,'yes');return}
+ const best=segs.slice().sort((a,b)=>b.peak_score-a.peak_score)[0];
+ let items=segs.map(g=>({file:r.file,t:+g.peak_at||secs(g.start),person:key,verdict:'no',box:g.box||''}));
+ if(!items.length)items=[{file:r.file,t:secs(r.best_at),person:key,verdict:'no',box:''}];
+ items.push(best?{file:r.file,t:+best.peak_at||secs(best.start),person:k2,verdict:'yes',box:best.box||''}:{file:r.file,t:secs(r.best_at),person:k2,verdict:'yes',box:''});
+ const was=bar.innerHTML;bar.innerHTML='<span class="mut">saving…</span>';
+ const res=await post('/api/correct_many',{items}).catch(e=>({ok:false,msg:String(e)}));
+ if(!res.ok){bar.innerHTML=was+`<span class="warn small">Couldn't save that (${esc(res.msg||'no answer from Tigger')}). Try again.</span>`;return}
+ PC[idx].sent=items;const c=bar.closest('.card');c.style.opacity=.55;
+ bar.innerHTML=`<b>✗ Not ${esc(p.name)} · ✓ ${PLK(who.name)}</b> <button class="small" onclick="pvUndo(this,${idx},'${key}')">Undo</button>`;
+ cache.corrections=undefined;rematchSoon()}
 async function pvAnswer(btn,idx,key,v){const {r,segs}=PC[idx],p=S.people.find(x=>x.key===key),bar=btn.closest('.pcb');
  let items=segs.map(g=>({file:r.file,t:+g.peak_at||secs(g.start),person:key,verdict:v,box:g.box||''}));
  if(!items.length)items=[{file:r.file,t:secs(r.best_at),person:key,verdict:v,box:''}];   // at least its best moment

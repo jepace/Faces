@@ -1499,3 +1499,19 @@ class TestSearchBoolean(unittest.TestCase):
         self.assertIn("&po=", page)
         src = open(self.ff.__file__).read()
         self.assertIn('anyof=anyof, without=without)', src)
+
+
+class TestCheckSomeoneElse(unittest.TestCase):
+    """'Is this X?' cards: a third answer, 'Someone else…' = ✗ X on the card + ✓ the named person on the face shown."""
+    def test_card_has_it(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "facefind_ui.html"), encoding="utf-8") as fh:
+            page = fh.read()
+        card = page[page.index("function personCard"):page.index("const PC=[]")]
+        self.assertIn("pvOther(this,${pcKeep(r,segs)},'${p.key}')", card)
+        undo = page[page.index("async function pvUndo"):page.index("async function pvChange")]
+        self.assertIn("pvOther(this,${idx},'${key}')", undo)   # Undo brings all three back
+        fn = page[page.index("async function pvOther"):page.index("async function pvAnswer")]
+        self.assertIn("resolveName(", fn)                       # never quietly makes a new person
+        self.assertIn("verdict:'no'", fn)
+        self.assertIn("person:k2,verdict:'yes'", fn)
+        self.assertIn("PC[idx].sent=items", fn)                 # so Undo takes back both
