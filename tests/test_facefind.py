@@ -1705,3 +1705,15 @@ class TestSomeoneElseInline(unittest.TestCase):
         self.assertIn('list="pvnames"', fn)
         self.assertIn('<datalist id="pvnames">', fn)
         self.assertIn("pvOtherCancel", fn)
+
+
+class TestCheckCountsAddUp(unittest.TestCase):
+    """'148 videos guessed' on the tab, 3 cards shown (user). The tab counted every guess ever made, the list hid
+    answered ones, and a search typed earlier was remembered (for every person) and silently hid the rest."""
+    def test_page(self):
+        html = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        self.assertNotIn("videos guessed", html.replace("video${mine.length==1?'':'s'} guessed", "x"))
+        self.assertIn("to check`)(mine.filter(r=>!myc.some(", html)
+        self.assertNotIn("ppq:'p.q'", html)                       # search text isn't remembered
+        self.assertIn("of ${mine.length} shown", html)
+        self.assertIn("hidden by ${[q&&", html)                   # says what's hiding them, with 'show all'

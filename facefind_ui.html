@@ -333,7 +333,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
  <button class="go" style="background:var(--mut)" onclick="removeP('${p.key}')">Remove</button></div></div>
 
  <div class="bar2 ptabs" style="margin:4px 0 12px"><a href="#people/${p.key}" class="${sub==='check'?'':'on'}">${esc(p.name)}</a>
-  <a href="#people/${p.key}/check" class="${sub==='check'?'on':''}">Is this ${esc(p.name)}? <span class="mut">${mine.length} video${mine.length==1?'':'s'} guessed</span></a></div>
+  <a href="#people/${p.key}/check" class="${sub==='check'?'on':''}">Is this ${esc(p.name)}? <span class="mut">${(n=>`${n} video${n==1?'':'s'} to check`)(mine.filter(r=>!myc.some(c=>c.file===r.file&&(c.verdict==='yes'||c.verdict==='no'))).length)}</span></a></div>
  <div id="pv-me" ${sub==='check'?'hidden':''}> <div class="card" id="about"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">About ${esc(p.name)}</b><span class="mut" id="absaved"></span></div>
   <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));margin:8px 0">
    <label class="mut">Also called<input data-a="aka" value="${esc(p.about.aka||'')}" placeholder="Grandpa Joe, J.R."></label>
@@ -373,14 +373,16 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
  const draw=page=>{const q=$o('#ppq').value.toLowerCase(),per=24,
    ans=new Set(myc.filter(c=>c.verdict==='yes'||c.verdict==='no').map(c=>c.file)),showA=$('#ppa')&&$('#ppa').checked,
    f=sortRows(mine.filter(r=>textOk(r,q)&&(!yr||realDate(r).startsWith(yr))&&(showA||!ans.has(r.file))),$o('#pps').value,'pps');
-  const nA=mine.filter(r=>ans.has(r.file)).length;
-  $o('#ppn').textContent=`${f.length} videos${showA?'':' still to check'}`+(nA&&!showA?` · ${nA} you've answered are hidden`:'')+(mine.length?'':' — run Match faces first');
+  const nA=mine.filter(r=>ans.has(r.file)).length,left=showA?mine.length:mine.length-nA,byF=left-f.length;
+  $o('#ppn').innerHTML=!mine.length?'run Match faces first':`<b>${f.length}</b> of ${mine.length} shown`+
+   (nA&&!showA?` · ${nA} you've answered are hidden (tick “show ones you've answered”)`:'')+
+   (byF?` · ${byF} hidden by ${[q&&'the search “'+esc(q)+'”',yr&&'the year '+yr].filter(Boolean).join(' and ')} <a href="javascript:void 0" onclick="$o('#ppq').value='';this.dispatchEvent(new CustomEvent('clr',{bubbles:true}));$o('#ppq').dispatchEvent(new Event('input'))">show all</a>`:'');
   PANS=ans;
   $o('#ppy').innerHTML=yr?`<span class="chips"><span class="on" onclick="this.dispatchEvent(new CustomEvent('clr',{bubbles:true}))">${yr} ✕</span></span>`:'';
   $o('#ppg').innerHTML=f.slice((page-1)*per,page*per).map(r=>personCard(r,segsBy[r.file]||[],p)).join('');faceProgress('#ppg');
   for(const el of [$('#ppt'),$('#ppb')])pager(el,f.length,per,page,draw)};
- await libData();wire({pps:'p.sort',ppq:'p.q'},draw);draw(1);
- $('#ppy').addEventListener('clr',()=>{yr='';draw(1)});
+ await libData();wire({pps:'p.sort'},draw);$o('#ppq').oninput=()=>draw(1);draw(1);
+ for(const id of ['#ppy','#ppn'])$(id).addEventListener('clr',()=>{yr='';draw(1)});
  document.querySelectorAll('.tl div').forEach(d=>d.onclick=()=>{yr=d.dataset.y;draw(1);$('#ppn').scrollIntoView({block:'center'})});
  // upload
  const up=async files=>{let n=0;$o('#upm').textContent='Adding…';for(const f of files){if((await post(`/api/upload/${p.key}?name=${encodeURIComponent(f.name)}`,f)).ok)n++}
