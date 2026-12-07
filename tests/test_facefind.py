@@ -1582,3 +1582,37 @@ class TestOthersOnlyWhenNeeded(unittest.TestCase):
             self.assertTrue(ff.others_needed(cfg))                 # a new ✗: yes
         finally:
             lib.close()
+
+
+class TestScoreCache(unittest.TestCase):
+    """Load review: a re-match recomputes scores only for people whose references or ✗ answers changed."""
+
+    def test_only_changed_people_are_recomputed(self):
+        lib = Library()
+        try:
+            TestFaceDB.make(None, lib, "a", 30, 1)
+            TestFaceDB.make(None, lib, "b", 20, 2)
+            ff.FaceDB.sync(lib.cfg, quiet=True)
+            db = ff.FaceDB(lib.cfg)
+            rng = np.random.default_rng(3)
+            unit = lambda a: (a / np.linalg.norm(a, axis=1, keepdims=True)).astype(np.float32)
+            keys = ["p1", "p2"]
+            refs = {"p1": unit(rng.normal(size=(4, 128))), "p2": unit(rng.normal(size=(2, 128)))}
+            NEG = [unit(rng.normal(size=(1, 128))), None]
+            said = []
+            SC, JK = ff.score_cache(lib.cfg, db, keys, refs, NEG, None, say=said.append)
+            E = db.a["emb"][:].astype(np.float32)
+            E /= np.linalg.norm(E, axis=1, keepdims=True)
+            self.assertTrue(np.allclose(SC["p1"][:, 0], ff.person_score(E @ refs["p1"].T), atol=2e-3))
+            self.assertTrue(np.allclose(SC["p1"][:, 1], (E @ NEG[0].T).max(1), atol=2e-3))
+            said.clear()
+            ff.score_cache(lib.cfg, db, keys, refs, NEG, None, say=said.append)
+            self.assertFalse([m for m in said if "Working out" in m])   # nothing changed: nothing recomputed
+            refs["p2"] = unit(rng.normal(size=(3, 128)))
+            SC, _ = ff.score_cache(lib.cfg, db, keys, refs, NEG, None, say=said.append)
+            work = [m for m in said if "Working out" in m]
+            self.assertEqual(len(work), 1)
+            self.assertIn("for 1", work[0])
+            self.assertTrue(np.allclose(SC["p2"][:, 0], ff.person_score(E @ refs["p2"].T), atol=2e-3))
+        finally:
+            lib.close()

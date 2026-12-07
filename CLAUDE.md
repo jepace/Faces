@@ -290,6 +290,7 @@ as a way to find footage of Rory's late father.
   any write, and `consistent()` (first/last face of ≤300 videos vs their .npz, and file sizes) runs once (meta
   checked=2); out of step → full rebuild. Settings 'Your answers, by day' (/api/answers_by_day, /api/undo_day,
   backup first) takes back answers given on wrong pictures. TestFaceDB.
+- `score_cache` (out/facedb/scores/<key hex>.bin, float16 (n,2): person_score, max sim to their ✗; '\x00junk' = not-a-face): match reads scores from it; meta.json keeps gen/n and a sha1 per person of refs/✗, so a re-match recomputes only changed people (gen/n change = all). TestScoreCache.
 - match clusters every appearance's peak face per person (`review_clusters`) into segments.csv `rgroup`, so
   `review_groups` is a cheap filter (30k appearances in ~0.1 s). After match, `thumbs` runs in the background and
   pre-cuts every Review picture (`crop_path`, same key as /api/crop), biggest groups first.

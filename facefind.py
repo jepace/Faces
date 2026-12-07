@@ -1879,6 +1879,65 @@ def forget_not(cfg, key, fps):
             f.unlink()
 
 
+def score_cache(cfg, db, keys, refs, NEG, JUNK, say=print):
+    """Every face's score for every person (and its closeness to their ✗ faces, and to 'not a face'), kept on
+    disk next to the face database (out/facedb/scores/). A re-match recomputes only the people whose
+    references or ✗ answers changed since last time: after an hour of answering about Tom, that's Tom, not
+    7000 references x millions of faces. Returns {key: (score, notmax)} arrays over all faces, and junk."""
+    import hashlib
+    d = db.dir / "scores"
+    d.mkdir(parents=True, exist_ok=True)
+    n, gen = db.meta["n"], db.meta["gen"]
+    mf = d / "meta.json"
+    try:
+        meta = json.loads(mf.read_text())
+    except (OSError, ValueError):
+        meta = {}
+    if meta.get("gen") != gen or meta.get("n") != n:   # new scans or a compaction: start over
+        meta = {"gen": gen, "n": n, "sig": {}}
+    sig = lambda a: "-" if a is None or not len(a) else hashlib.sha1(np.ascontiguousarray(a, np.float32).tobytes()).hexdigest()[:16]
+    want = {k: [sig(refs[k]), sig(NEG[i])] for i, k in enumerate(keys)}
+    want["\x00junk"] = ["-", sig(JUNK)]
+    todo = [k for k, s_ in want.items() if meta["sig"].get(k) != s_ or not (d / f"{k.encode().hex()}.bin").exists()]
+    if todo and n:
+        t0 = time.time()
+        named = [cfg.people[k]["name"] for k in todo if k in cfg.people]
+        say(f"  Working out scores for {len(todo) if len(todo) < len(want) else 'everyone'}"
+            + (f" ({', '.join(named[:5])}{'…' if len(named) > 5 else ''})" if len(todo) < len(want) else "")
+            + f" over {n} faces...")
+        emb = db.a["emb"]
+        for k in todo:
+            f = d / f"{k.encode().hex()}.bin"
+            part = f.with_suffix(".part")
+            out = np.memmap(part, dtype=np.float16, mode="w+", shape=(n, 2))
+            R = refs.get(k) if k in refs else None
+            N = JUNK if k == "\x00junk" else NEG[keys.index(k)]
+            for b in range(0, n, 20000):
+                E = emb[b:b + 20000].astype(np.float32)
+                E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
+                out[b:b + len(E), 0] = person_score(E @ R.T) if R is not None and len(R) else -1
+                out[b:b + len(E), 1] = (E @ N.T).max(1) if N is not None and len(N) else -2
+            out.flush()
+            del out
+            os.replace(part, f)
+            meta["sig"][k] = want[k]
+        tmp = mf.with_suffix(".part")
+        tmp.write_text(json.dumps(meta))
+        os.replace(tmp, mf)
+        say(f"  ...done in {fmt_t(time.time() - t0)}")
+    elif not todo:
+        say("  Scores: nobody's references or ✗ answers changed, nothing to work out again.")
+    for f in d.glob("*.bin"):   # people who are gone
+        try:
+            if bytes.fromhex(f.stem).decode() not in want:
+                f.unlink()
+        except ValueError:
+            f.unlink()
+    get = lambda k: np.memmap(d / f"{k.encode().hex()}.bin", dtype=np.float16, mode="r", shape=(n, 2)) \
+        if n else np.zeros((0, 2), np.float16)
+    return {k: get(k) for k in keys}, get("\x00junk")
+
+
 def person_score(S):
     """How much a face looks like one person, from its similarities to their reference faces (columns):
     the mean of its 3 closest, not just the closest one. With hundreds of refs, some stranger is always
@@ -2235,10 +2294,12 @@ def cmd_match(cfg, a):
     born = np.array([cfg.people[k]["born"] or 0 for k in keys])
     print(f"\nMatching {len(scanned)} scanned videos" + (f" ({len(nobody)} marked 'nobody we know')" if nobody else "")
           + (f" ({len(second)} duplicates skipped)" if second else "") + "...")
+    SC, JK = score_cache(cfg, db, keys, refs, NEG, JUNK)
     for i, r in enumerate(scanned, 1):
         if r in skip:
             continue
         d = db.get(r)
+        v0 = db.meta["videos"][r]["start"]
         dt, dsrc = dates.get(r, ("", ""))
         vyear = int(dt[:4]) if dt[:4].isdigit() and dsrc != "file time" else None
         dur, interval = float(d["duration"]), float(d["interval"])
@@ -2248,19 +2309,20 @@ def cmd_match(cfg, a):
             t, box = d["t"][ok], d["box"][ok]
             E = d["emb"][ok].astype(np.float32)
             E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-9
-            sim = E @ R.T                                       # faces x all refs
+            gi = v0 + np.flatnonzero(ok)                        # these faces' rows in the score cache
             per = np.full((len(E), len(keys)), -1.0, np.float32)
-            for j in range(len(keys)):
+            for j, k in enumerate(keys):
                 if vyear and born[j] and vyear < born[j]:
                     continue                                     # filmed before they were born
-                per[:, j] = person_score(sim[:, owner == j])
-            for j in range(len(keys)):   # closer to a face you marked ✗ than to their refs: not them,
-                if NEG[j] is not None:     # so it falls to whoever it looks like next (or to nobody)
-                    per[(E @ NEG[j].T).max(1) >= per[:, j], j] = -1
+                sc = SC[k][gi].astype(np.float32)
+                per[:, j] = sc[:, 0]
+                # closer to a face you marked ✗ than to their refs: not them,
+                # so it falls to whoever it looks like next (or to nobody)
+                per[sc[:, 1] >= sc[:, 0], j] = -1
             best = per.argmax(1)                                # each face -> one person
             bscore = per[np.arange(len(E)), best]
             if JUNK is not None:   # looks like something you marked "not a face"
-                bscore[(E @ JUNK.T).max(1) >= 0.5] = -1
+                bscore[JK[gi, 1].astype(np.float32) >= 0.5] = -1
             matched = bscore >= thr[best]
             for j, key in enumerate(keys):   # best score per video, even below threshold (slider)
                 m = (best == j) & (bscore >= 0.15)
