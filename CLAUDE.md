@@ -167,7 +167,7 @@ as a way to find footage of Rory's late father.
   runs --then-others instead of exiting. `[people.x] picture` (★ on any face on the person page, /api/picture) is their
   picture; else first ref face; else best match thumbnail. The person page has two views: #people/<key> (About, 'Videos with X' list via `pVideos`: newest first, 40 then
   Show all, ✓ = confirmed there, links to the video page, ▶ plays their best moment; + their faces) and #people/<key>/check ('Is this X?': by-year,
-  How strict, guessed videos with ✓/✗; videos with any ✓/✗ for them are hidden unless 'show ones you've answered', TestCheckHidesAnswered). Cards have a 3rd answer 'Someone else…' (`pvOther`: resolveName, ✗ guessed person on all the card's appearances + ✓ the named one on the pictured face; Undo takes back both; TestCheckSomeoneElse). Faces facefind isn't using (set-aside photos, unused_refs ✓) go first in a red 'Not used' box (.nubox, 'not used' badge;
+  How strict, guessed videos with ✓/✗; videos with any ✓/✗ for them are hidden unless 'show ones you've answered', TestCheckHidesAnswered). Cards have a 3rd answer 'Someone else…' (`pvOther` asks inline with name completion, never a pop-up; `pvOtherSave`: resolveName, ✗ guessed person on all the card's appearances + ✓ the named one on the pictured face; Undo takes back both; TestCheckSomeoneElse). Faces facefind isn't using (set-aside photos, unused_refs ✓) go first in a red 'Not used' box (.nubox, 'not used' badge;
   the old faint outline was invisible in dark mode). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
 - Typed names never quietly make a new person: the page's `resolveName` takes an exact name or 'also called' name,
   else asks 'did you mean X?' (`likelyPeople`: name/word prefixes, aka, key), else 'Make a NEW person called …?'. Used by
@@ -312,6 +312,7 @@ as a way to find footage of Rory's late father.
   and video playback errors (with ffprobe info) to /api/clientlog. Keep new code paths logging that way.
 
 ## Conventions
+- UI consistency: ask for a name inline in the card (input + datalist of people + Save/Cancel), never window.prompt. TestSomeoneElseInline.
 - Tests: `python3 -m unittest discover -s tests` (stdlib only). Every bug the user hits gets a regression test in
   tests/test_facefind.py before it's called fixed. TestWebPage runs the real `ui` on a temp library; TestScanTimes
   needs ffmpeg + models + FACEFIND_TEST_FACE=<photo with one face> (skips otherwise). Run them before every push.

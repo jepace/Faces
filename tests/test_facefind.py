@@ -1680,3 +1680,15 @@ class TestLibrarySelectAll(unittest.TestCase):
         self.assertIn("only=only??libOnly()", html)
         self.assertIn("function drawAct(){const n=libPicked().size", html)
         self.assertIn("full[d]===cnt[d]", html)
+
+
+class TestSomeoneElseInline(unittest.TestCase):
+    """'Someone else…' used a browser pop-up with no name completion; everything else asks inline (user: UI
+    consistency). It now asks in the card, with the people list, like Review's 'Who are they?'."""
+    def test_inline(self):
+        html = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        fn = html[html.index("function pvOther("):html.index("async function pvAnswer(")]
+        self.assertNotIn("prompt(", fn)
+        self.assertIn('list="pvnames"', fn)
+        self.assertIn('<datalist id="pvnames">', fn)
+        self.assertIn("pvOtherCancel", fn)

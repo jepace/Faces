@@ -505,15 +505,22 @@ async function pvChange(btn,idx,key,v){const c=btn.closest('.card');await pvUndo
  const b=c.querySelectorAll('.pcb button')[v==='yes'?0:1];if(b)await pvAnswer(b,idx,key,v)}
 // 'Someone else…': mostly the answer is ✗, but sometimes the face is someone you know. One answer does both:
 // ✗ for the guessed person on every appearance in the card, ✓ for the one you name on the face pictured.
-async function pvOther(btn,idx,key){const {r,segs}=PC[idx],p=S.people.find(x=>x.key===key),bar=btn.closest('.pcb');
- const who=await resolveName(prompt(`Who is it? (it isn't ${p.name})`,''));if(!who)return;
+// asks inline, with name completion, like Review's 'Who are they?' (no pop-up)
+function pvOther(btn,idx,key){const p=S.people.find(x=>x.key===key),bar=btn.closest('.pcb');PC[idx].was=bar.innerHTML;
+ bar.innerHTML=`<span>Not ${esc(p.name)}. Who is it, then?</span><input list="pvnames" placeholder="name" style="flex:1;min-width:130px" onkeydown="if(event.key==='Enter')pvOtherSave(this,${idx},'${key}');if(event.key==='Escape')pvOtherCancel(this,${idx})">
+  <button class="go" onclick="pvOtherSave(this.previousElementSibling,${idx},'${key}')">Save</button><button class="go" style="background:var(--mut)" onclick="pvOtherCancel(this,${idx})">Cancel</button>
+  <datalist id="pvnames">${S.people.filter(x=>x.key!==key).map(x=>`<option value="${esc(x.name)}">`).join('')}</datalist>`;
+ bar.querySelector('input').focus()}
+function pvOtherCancel(el,idx){const bar=el.closest('.pcb');bar.innerHTML=PC[idx].was}
+async function pvOtherSave(inp,idx,key){const {r,segs}=PC[idx],p=S.people.find(x=>x.key===key),bar=inp.closest('.pcb'),btn=inp;
+ const who=await resolveName(inp.value);if(!who)return;
  let k2=who.key;if(who.isNew){const j=await post('/api/person',{name:who.name,new:true});if(!j.ok){alert(j.error||'could not add them');return}k2=j.key;await refresh()}
  if(k2===key){pvAnswer(btn,idx,key,'yes');return}
  const best=segs.slice().sort((a,b)=>b.peak_score-a.peak_score)[0];
  let items=segs.map(g=>({file:r.file,t:+g.peak_at||secs(g.start),person:key,verdict:'no',box:g.box||''}));
  if(!items.length)items=[{file:r.file,t:secs(r.best_at),person:key,verdict:'no',box:''}];
  items.push(best?{file:r.file,t:+best.peak_at||secs(best.start),person:k2,verdict:'yes',box:best.box||''}:{file:r.file,t:secs(r.best_at),person:k2,verdict:'yes',box:''});
- const was=bar.innerHTML;bar.innerHTML='<span class="mut">saving…</span>';
+ const was=PC[idx].was||bar.innerHTML;bar.innerHTML='<span class="mut">saving…</span>';
  const res=await post('/api/correct_many',{items}).catch(e=>({ok:false,msg:String(e)}));
  if(!res.ok){bar.innerHTML=was+`<span class="warn small">Couldn't save that (${esc(res.msg||'no answer from Tigger')}). Try again.</span>`;return}
  PC[idx].sent=items;const c=bar.closest('.card');c.style.opacity=.55;
