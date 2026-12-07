@@ -113,7 +113,7 @@ class Cfg:
             pass
         s = c.get("scan", {})
         self.interval = float(s.get("interval", 2.0))
-        self.workers = int(s.get("workers", max(1, (os.cpu_count() or 2) // 2)))
+        self.workers = int(s.get("workers", min(2, os.cpu_count() or 1)))   # 2: Tigger runs Plex and more too
         self.timeout = float(s.get("timeout_hours", 6)) * 3600   # per video; a hung ffmpeg dies
         self.retries = int(s.get("retries", 2))                  # re-tries per video, per run
         self.max_width = int(s.get("max_width", 1280))
@@ -2216,8 +2216,7 @@ def cmd_match(cfg, a):
         write_csv(o / "matrix.csv", ["file", "duration"], [])
         cmd_index(cfg, a)
         if getattr(a, "then_others", False):
-            a.top, a.min_videos, a.scanned = getattr(a, "top", 40), None, True
-            cmd_others(cfg, a)
+            then_others(cfg, a)
         return
     keys = list(refs)
     NEG = [no.get(k) for k in keys]
@@ -2327,11 +2326,7 @@ def cmd_match(cfg, a):
     prune_others(cfg, R, owner, thr)
     cmd_index(cfg, a)   # keep Search in step with who was found (it takes a second)
     if getattr(a, "then_others", False):   # after your answers: faces now nobody's go to "Faces to name"
-        a.top, a.min_videos, a.scanned = getattr(a, "top", 40), None, True
-        try:
-            cmd_others(cfg, a)
-        except SystemExit:
-            pass
+        then_others(cfg, a)
     if seg_rows and not getattr(a, "no_thumbs", False):   # Review's pictures, ready before you look
         start_background(cfg, "thumbs", ["thumbs", str(cfg.path)])
     if (cfg.out / "reels").exists() and (any((cfg.out / "reels").glob("*.mp4"))
@@ -2409,8 +2404,43 @@ def faces_in_frame(cfg, src, t):
     return ids
 
 
+def others_needed(cfg):
+    """After a re-match, does 'Faces to name' need working out again? Only if something could have freed a
+    face: a ✗ / 'not a face', a picture taken out of someone's references, newly scanned videos, or never yet.
+    A ✓ can't (a face it now matches leaves 'Faces to name' through prune_others in match)."""
+    stamp = cfg.out / "others.stamp"
+    if not stamp.exists() or not (cfg.out / "others.csv").exists():
+        return True
+    since = stamp.stat().st_mtime
+    meta = cfg.out / "facedb" / "meta.json"
+    if meta.exists() and meta.stat().st_mtime > since:
+        return True
+    cf = cfg.out / "corrections.csv"
+    if cf.exists() and cf.stat().st_mtime > since:
+        for c in read_corrections(cfg):
+            if c.get("verdict") in ("no", "noface") and added_time(c.get("added")) + 60 > since:
+                return True
+    for p in cfg.people.values():
+        d = p["refs"] / "removed"
+        if d.is_dir() and d.stat().st_mtime > since:
+            return True
+    return False
+
+
+def then_others(cfg, a):
+    if not others_needed(cfg):
+        print("'Faces to name' is still up to date (only ✓ answers since): not worked out again.")
+        return
+    a.top, a.min_videos, a.scanned = getattr(a, "top", 40), None, True
+    try:
+        cmd_others(cfg, a)
+    except SystemExit:
+        pass
+
+
 def cmd_others(cfg, a):
     """Group the faces that don't match anyone, and show the ones that turn up most."""
+    (cfg.out / "others.stamp").write_text(time.strftime("%Y-%m-%d %H:%M:%S"))   # answers after this: run again
     if cfg.only and not getattr(a, "scanned", False):   # scan first if that hasn't happened
         a.limit, a.retry_errors, a.quiet_notify = 0, False, True
         cmd_scan(cfg, a)

@@ -1541,3 +1541,26 @@ class TestLessServerLoad(unittest.TestCase):
         self.assertNotIn("},5000);\nwindow.onhashchange", html)
         self.assertIn("setTimeout(refresh,800)},20000)", html)
         self.assertIn("?since='+S.tag", html)
+
+
+class TestOthersOnlyWhenNeeded(unittest.TestCase):
+    """Load review: 'Faces to name' was worked out again after every re-match. Only a ✗ / not-a-face, a removed
+    picture or newly scanned videos can free a face; a ✓ can't."""
+    def test_rules(self):
+        lib = Library()
+        try:
+            cfg, o = lib.cfg, lib.cfg.out
+            self.assertTrue(ff.others_needed(cfg))                 # never run
+            (o / "others.csv").write_text("id\n")
+            (o / "others.stamp").write_text("x")
+            old = time.time() - 600
+            os.utime(o / "others.stamp", (old, old))
+            now = time.strftime("%Y-%m-%d %H:%M")
+            (o / "corrections.csv").write_text(f"file,seconds,time,person,verdict,added,box\n"
+                                               f"a.mp4,5,0:00:05,dad,yes,{now},\nb.mp4,1,0:00:01,dad,no,,\n")
+            self.assertFalse(ff.others_needed(cfg))                # a new ✓ (and an undated old ✗): no
+            with open(o / "corrections.csv", "a") as fh:
+                fh.write(f"c.mp4,7,0:00:07,dad,no,{now},\n")
+            self.assertTrue(ff.others_needed(cfg))                 # a new ✗: yes
+        finally:
+            lib.close()

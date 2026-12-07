@@ -7,7 +7,7 @@ models = "models"                         # the two .onnx face models
 
 [scan]
 interval = 2          # seconds between sampled frames (1 = catch quick cameos, 4 = 2x faster)
-# workers = 8         # parallel videos; default = half your cores
+# workers = 2         # videos at once; default 2 (leaves the machine for Plex etc.). More = faster scans
 # timeout_hours = 6   # give up on a single video after this long (a damaged file can hang ffmpeg)
 # retries = 2         # tries per failed video before it's marked .err
 

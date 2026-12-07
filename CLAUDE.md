@@ -74,6 +74,7 @@ as a way to find footage of Rory's late father.
 - `run [--watch H]`: supervisor that runs each step with work left; a step's exception is logged and it moves on.
 - `plex`: sets Plex collections (stdlib urllib). Items are matched to our relpaths on the file-path tail, and
   the full tag list is sent (existing collections + ours).
+- Scan workers default 2 (`[scan] workers`), not half the cores: Tigger also runs Plex.
 - Fault tolerance: `claim()`/`release()` `.lock` files (host-stamped, heartbeat, 12h stale) let
   machines share work; per-video timeouts; retries; scan rebuilds the pool on `BrokenProcessPool`;
   log tee to `out/facefind.log`.
@@ -104,7 +105,7 @@ as a way to find footage of Rory's late father.
   the .npz, and leader-clusters (0.5) them per guessed person; /api/correct_many answers a group at once.
 - A ✗'d face isn't dropped: match vetoes that person for it (per[:, j] = -1) so it falls to the next-best person or
   to nobody; `others` uses the same rules (`known()`), and always offers a group containing a ✗'d face. The UI's
-  automatic re-match runs `match --then-others`, so 'Faces to name' is current after every answer.
+  automatic re-match runs `match --then-others`; `then_others` skips it unless `others_needed` (a dated ✗/noface, a refs/*/removed change or FaceDB meta newer than out/others.stamp, written at the start of cmd_others; a ✓ can't free a face). TestOthersOnlyWhenNeeded.
 - ✗ beats ✓ (`drop_rejected`): in match and others, a person's refs (photos and ✓ faces) with sim ≥ 0.9 to any of their ✗ faces are dropped.
   /api/teach/<key> lists a person's corrections with crop parameters (from the correction box, the segment it was
   given on, or the biggest face then); /api/uncorrect_many removes some (✗ faces: a folded picture grid, filled on open (NOTFACES), ↶ = take back; the person page shows ✓ faces as one grid, by video then time, duplicates once; click = play there).
