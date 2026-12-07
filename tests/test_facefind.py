@@ -1369,6 +1369,17 @@ class TestSortReverse(unittest.TestCase):
             self.assertIn(x, html)
         self.assertIn('qs.get("rev") == "1"', open(os.path.join(d, "facefind.py")).read())
 
+    def test_review_groups_have_a_sort(self):
+        """Review's default (grouped) view had no sort menu at all (user asked several times)."""
+        d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        html = open(os.path.join(d, "facefind_ui.html")).read()
+        g = html[html.index("async function loadReviewGroups("):html.index("// a face picture cut")]
+        self.assertIn('id="rgs"', g)
+        self.assertIn("revBtn('rgs','r.gsort.rev')", g)
+        self.assertIn("RV.groups=gs=rgSort(gs)", g)
+        for k in ("big", "unsure", "person", "recent"):
+            self.assertIn(f"['{k}',", html[html.index("const RGSORT"):])
+
 
 class TestPlayerAnswerLine(unittest.TestCase):
     """The player's '✓ saved…' line wrapped one word per line in a 14px grid column (user screenshot)."""
