@@ -1391,7 +1391,7 @@ class TestSortReverse(unittest.TestCase):
     def test_rev(self):
         d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         html = open(os.path.join(d, "facefind_ui.html")).read()
-        for x in ("'vs')", "'pps')", "sortRows(objs,view,'lv')", "revBtn('ro','r.rev')", 'id="ssr"', "&rev=${pref('s.rev'"):
+        for x in ("'vs')", "'pps')", "sortRows(objs,view,'lv')", "sortMenu('ro','r.order','order',['order','certainty','person'],'r.rev')", 'id="ssr"', "&rev=${pref('s.rev'"):
             self.assertIn(x, html)
         self.assertIn('qs.get("rev") == "1"', open(os.path.join(d, "facefind.py")).read())
 
@@ -1400,11 +1400,24 @@ class TestSortReverse(unittest.TestCase):
         d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         html = open(os.path.join(d, "facefind_ui.html")).read()
         g = html[html.index("async function loadReviewGroups("):html.index("// a face picture cut")]
-        self.assertIn('id="rgs"', g)
-        self.assertIn("revBtn('rgs','r.gsort.rev')", g)
+        self.assertIn("sortMenu('rgs','r.gsort','size',RGSORT,'r.gsort.rev')", g)
         self.assertIn("RV.groups=gs=rgSort(gs)", g)
-        for k in ("big", "unsure", "person", "recent"):
-            self.assertIn(f"['{k}',", html[html.index("const RGSORT"):])
+        self.assertIn("const RGSORT=['size','certainty','person','recent','file']", html)
+
+    def test_one_vocabulary_everywhere(self):
+        """Sort menus said 'Least sure first', 'Newest first'… next to a ⇅ that flips them (user: 'dumb').
+        Every sort menu is now 'Sort: <what>' + ⇅, built by sortMenu; lists of faces/people all have one."""
+        html = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        for bad in ("Least sure", "Newest first", "Oldest first", "Recently processed first", "Most screen time",
+                    "In video order", "A–Z by"):
+            self.assertNotIn(bad, html.replace("// one sort vocabulary", ""))
+        for menu in ("sortMenu('lv',", "sortMenu('ro',", "sortMenu('rgs',", "sortMenu('pps2',", "sortMenu('osort',",
+                     "sortSel('pps',", "sortSel('vs',"):
+            self.assertIn(menu, html)
+        self.assertIn('<option value="date">Sort: date filmed</option>', html)   # Search
+        self.assertIn("revBtn(id,rk)", html[html.index("const sortMenu="):][:600])
+        # an old saved 'oldest first' becomes date filmed, flipped
+        self.assertIn("if(v==='oldest')setPref(rk||key+'.rev','1')", html)
 
 
 class TestPlayerAnswerLine(unittest.TestCase):
