@@ -130,6 +130,7 @@ as a way to find footage of Rory's late father.
   `plausible_date`: never after today, never a clock reset (1904/1970/1980-01-01) except from you; an implausible
   date falls to the next source, saved name/metadata dates are re-checked; /api/date refuses future dates;
   `video_date` and the page's guessDate ignore future years too. TestDates.
+- Library 'Select all' (#lall) ticks every video the filters show; `libPicked` expands ticked folders, `libOnly` sends a folder whose videos are all ticked as the folder (short --only list; >1500 asks). TestLibrarySelectAll.
 - UI tabs: Home (Activity table: one row per job of the last 24 h with "finished N ago", one fixed-height log viewer; Stop via killpg; pid files in out/ui_logs survive a UI restart), People, Library
   (/api/library tree, actions run jobs with --only), Videos, Search, Reels, Settings (`config_set` on a
   whitelist of keys). `ui` with no config creates one from the example, minus the people.

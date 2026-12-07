@@ -1667,3 +1667,16 @@ class TestVideoPageNotHere(unittest.TestCase):
         self.assertIn("/api/correct_many", fn)
         self.assertIn("box:g.box", fn)        # the exact face it guessed, not just a moment
         self.assertIn("undoAnswers(u.items)", html)
+
+
+class TestLibrarySelectAll(unittest.TestCase):
+    """Library had no 'Select all' (user ask). It ticks what the filters show; a folder whose videos are all
+    ticked is sent as that folder, so thousands of ticks don't become thousands of --only arguments."""
+    def test_page(self):
+        html = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        lib = html[html.index("async function loadLibrary("):html.index("async function dupCall(")]
+        self.assertIn('id="lall"', lib)
+        self.assertIn("files.forEach(f=>LIB.sel.add(f))", lib)
+        self.assertIn("only=only??libOnly()", html)
+        self.assertIn("function drawAct(){const n=libPicked().size", html)
+        self.assertIn("full[d]===cnt[d]", html)
