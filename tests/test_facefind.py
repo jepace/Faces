@@ -1717,3 +1717,19 @@ class TestCheckCountsAddUp(unittest.TestCase):
         self.assertNotIn("ppq:'p.q'", html)                       # search text isn't remembered
         self.assertIn("of ${mine.length} shown", html)
         self.assertIn("hidden by ${[q&&", html)                   # says what's hiding them, with 'show all'
+
+
+class TestStars(unittest.TestCase):
+    """Starring a video was only on its own page; now one ☆ button (starBtn/toggleStar) on video cards, Library
+    rows, the player and the video page, and '★ Starred' filters on Videos and Library (user ask)."""
+    def test_page(self):
+        html = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        card = html[html.index("function vidCard("):][:900]
+        self.assertIn("${starBtn(r.file)}", card)
+        self.assertIn("${starBtn(r)}<a class=\"small mut\"", html)               # Library row
+        self.assertIn("$o('#pm_star').innerHTML=starBtn(file)", html)            # player
+        self.assertIn("starBtn(file))}</span>", html)                            # video page
+        self.assertIn('<option value="star">★ Starred</option>', html)
+        self.assertIn("star:FAV.has(r)", html)
+        self.assertIn("favorite:on?'1':''", html[html.index("async function toggleStar("):][:300])
+        self.assertNotIn('id="vfav"', html)                                      # one button, not two kinds

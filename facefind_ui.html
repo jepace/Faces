@@ -27,6 +27,7 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--line)}
 .tf.gone{opacity:.25;pointer-events:none}.tf.gone::after{content:"✕";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:40px;color:#e0442b}
 .thumb{aspect-ratio:4/3;object-fit:cover;background:var(--line)}
 .tf .pic{position:absolute;left:2px;top:2px;cursor:pointer;color:#fff8;text-shadow:0 0 3px #000;font-size:15px;line-height:1}.tf .pic:hover,.tf .pic.on{color:#fc3}
+.star{cursor:pointer;color:var(--mut);font-weight:normal;user-select:none}.star:hover,.star.on{color:#e0a800}
 .thumb{width:100%;border-radius:8px;cursor:pointer;display:block}
 a{color:var(--acc)}.pcard{display:flex;gap:14px;align-items:center;cursor:pointer}.pcard:hover{border-color:var(--acc)}
 .av{width:64px;height:64px;border-radius:50%;object-fit:cover;background:var(--line);flex:none}.big .av{width:96px;height:96px}
@@ -90,7 +91,7 @@ a.vl{color:inherit;text-decoration:underline dotted}a.vl:hover{color:var(--acc)}
 <div id="player" onclick="if(event.target===this)closeP()"><div><video id="pv" controls crossorigin="anonymous"><track id="pk" kind="subtitles" srclang="en" label="What was said" default></video>
 <p id="pt"></p>
 <div id="pmeta" class="bar2" style="flex-wrap:wrap;gap:6px;margin:2px 0 6px">
- <input id="pm_title" placeholder="title" style="flex:2;min-width:160px"><input id="pm_date" placeholder="date: 1998 or 1998-07-04" style="width:170px">
+  <span id="pm_star" style="font-size:22px"></span><input id="pm_title" placeholder="title" style="flex:2;min-width:160px"><input id="pm_date" placeholder="date: 1998 or 1998-07-04" style="width:170px">
  <input id="pm_place" placeholder="place" style="flex:1;min-width:120px"><input id="pm_notes" placeholder="notes" style="flex:3;min-width:200px">
  <span id="pm_saved" class="mut small" style="width:auto"></span>
  <a id="pdet" href="#" onclick="closeP()" style="color:#9cd;font-size:13px">full page ›</a></div>
@@ -849,12 +850,12 @@ document.addEventListener('keydown',e=>{if(location.hash!=='#review'||$('#player
 // ---------------------------------------------------------------- Library: browse the videos folder, act on any part
 let LIB={st:{},dates:{},open:new Set(['']),sel:new Set(),q:'',show:'all'};
 async function loadLibrary(){
- const [st,dates]=await Promise.all([(await fetch('/api/library')).json(),csv('dates')]);
+ const [st,dates]=await Promise.all([(await fetch('/api/library')).json(),csv('dates'),favLoad()]);
  LIB.st=st;LIB.dates=Object.fromEntries(dates.map(d=>[d.file,d]));
  $o('#library').innerHTML=`<div class="card"><p style="margin-top:0">Everything under <b>${esc(S.videos_dir)}</b>. Tick videos or folders, then pick what to do.
   Nothing here changes your videos; it only reads them.</p>
   <div class="bar2"><input id="lq" placeholder="filter by name" value="${esc(LIB.q)}"><select id="ls">
-  <option value="all">All videos</option><option value="todo">Not processed yet</option><option value="fail">Couldn't be read</option><option value="done">Processed</option><option value="notr">Not transcribed</option><option value="dup">Duplicates</option></select>
+  <option value="all">All videos</option><option value="todo">Not processed yet</option><option value="fail">Couldn't be read</option><option value="done">Processed</option><option value="notr">Not transcribed</option><option value="dup">Duplicates</option><option value="star">★ Starred</option></select>
   ${S.roots.length>1?`<select id="lf"><option value="*">All folders</option>${S.roots.map(r=>`<option value="${esc(r.label)}">${esc(r.name)}</option>`).join('')}</select>`:''}
   ${sortMenu('lv','l.view','tree',['tree','recent','date','name'],'l.rev')}
   ${whenSel('lw','l.when')}
@@ -870,7 +871,7 @@ async function loadLibrary(){
 // which videos folder a video is in ('' = the main one)
 const rootOf=f=>((S.roots||[]).find(r=>r.label&&f.startsWith(r.label+'/'))||{label:''}).label;
 const folderOk=(f,want)=>!want||want==='*'||rootOf(f)===want;
-const libOk=(r,x)=>textOk({file:r},LIB.q)&&whenOk(r,pref('l.when','any'))&&folderOk(r,pref('l.folder','*'))&&({all:1,todo:x.s===0,fail:x.s===-1||x.t===-1,done:x.s===1,notr:x.t!==1,dup:!!x.d}[LIB.show]);
+const libOk=(r,x)=>textOk({file:r},LIB.q)&&whenOk(r,pref('l.when','any'))&&folderOk(r,pref('l.folder','*'))&&({all:1,todo:x.s===0,fail:x.s===-1||x.t===-1,done:x.s===1,notr:x.t!==1,dup:!!x.d,star:FAV.has(r)}[LIB.show]);
 const PILL={1:['✓','ok'],0:['–','no'],'-1':['✗','bad'],2:['…','busy']};
 function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r])).sort();
  // build a folder tree
@@ -899,7 +900,7 @@ function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r]))
 function libRow(r,depth,full){const x=LIB.st[r],d=LIB.dates[r],nm=full?r:r.split('/').pop();
  return `<div class="lrow" style="padding-left:${depth*18}px"><input type="checkbox" data-p="${esc(r)}" ${LIB.sel.has(r)?'checked':''}>
     <span class="click" title="play" onclick="play('${esc(q1(r))}',0,'${esc(q1(r))}')">▶ ${esc(nm)}</span>
-    <a class="small mut" style="width:auto" href="#videos/${encodeURIComponent(r)}">details</a>
+    ${starBtn(r)}<a class="small mut" style="width:auto" href="#videos/${encodeURIComponent(r)}">details</a>
     <span class="pill ${PILL[x.s][1]}" title="faces: ${x.s===1?'scanned':x.s===-1?'couldn\'t be read':x.s===2?'being scanned':'not scanned yet'}">faces ${PILL[x.s][0]}</span>
     <span class="pill ${PILL[x.t][1]}" title="transcript">words ${PILL[x.t][0]}</span>
     <span class="click mut" title="click to fix the date" onclick="editDate('${esc(q1(r))}')">${d&&d.source!=='file time'?esc(d.date):'date?'}${d&&d.source==='you'?' ✎':''}</span>
@@ -1024,7 +1025,7 @@ async function playerMeta(file){const box=$('#pmeta');if(!box)return;
  for(const k of ['title','date','place','notes']){const el=$('#pm_'+k);el.value='';el.onchange=null}
  let v;try{v=await (await fetch('/api/video?file='+encodeURIComponent(file))).json()}catch(e){return}
  if(PL.file!==file)return;const m=v.meta||{},d=v.date&&v.date.source!=='file time'?v.date.date:'';
- $o('#pm_title').value=m.title||'';$o('#pm_date').value=d;$o('#pm_place').value=m.place||'';$o('#pm_notes').value=m.notes||'';
+ m.favorite==='1'?FAV.add(file):FAV.delete(file);$o('#pm_star').innerHTML=starBtn(file);$o('#pm_title').value=m.title||'';$o('#pm_date').value=d;$o('#pm_place').value=m.place||'';$o('#pm_notes').value=m.notes||'';
  const ok=()=>{$o('#pm_saved').textContent='saved ✓';cache.catalog=undefined;setTimeout(()=>$o('#pm_saved').textContent='',2000)};
  for(const k of ['title','place','notes'])$('#pm_'+k).onchange=async e=>{if((await post('/api/video',{file,[k]:e.target.value})).ok)ok()};
  $('#pm_date').onchange=async e=>{const x=e.target.value.trim();if(!x)return;const r=await post('/api/date',{file,date:x});if(r.ok){cache.dates=undefined;ok()}else $o('#pm_saved').textContent=r.error||'not saved'}}
@@ -1207,14 +1208,15 @@ async function loadVideos(){const [sum,lib,dates,cat]=await Promise.all([csv('su
   const c=CAT[f]||{};
   return {file:f,people:ps,seconds_on_screen:ps.reduce((a,r)=>a+ +r.seconds_on_screen,0),date:d.date||'',date_from:d.source||'',thumbnail:ps[0]&&ps[0].thumbnail,best_at:ps[0]&&ps[0].best_at,
    title:c.title||'',place:c.place||'',tags:c.tags||'',notes:c.notes||'',fav:c.favorite==='1'}});
- $o('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option><option value="★" ${pref('v.who','')==='★'?'selected':''}>★ Favorites</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
+ FAV.clear();cat.forEach(c=>{if(c.favorite==='1')FAV.add(c.file)});FAVOK=true;
+ $o('#videos').innerHTML=`<div class="card bar2"><select id="vp"><option value="">Anyone</option><option value="!">Nobody named yet</option><option value="★" ${pref('v.who','')==='★'?'selected':''}>★ Starred</option>${S.people.map(p=>`<option ${pref('v.who','')===p.name?'selected':''}>${esc(p.name)}</option>`).join('')}</select>
   ${S.roots.length>1?`<select id="vf"><option value="*">All folders</option>${S.roots.map(r=>`<option value="${esc(r.label)}" ${pref('v.folder','*')===r.label?'selected':''}>${esc(r.name)}</option>`).join('')}</select>`:''}
   ${yearSel('vy','v.year',all)}${whenSel('vw','v.when')}${sortSel('vs','v.sort','recent',['certainty'])}<input id="vq" placeholder="search names and folders">
   <select id="vv" title="how to show them"><option value="grid">All videos</option><option value="dirs" ${pref('v.view','grid')==='dirs'?'selected':''}>📁 By folder</option></select>
   <span id="vn" class="mut"></span></div><div id="vcrumb"></div><div id="vdirs" class="grid"></div><div id="vt"></div><div class="grid" id="vg"></div><div id="vb"></div>`;
  $o('#vp').value=pref('v.who','');
  const draw=page=>{const p=$o('#vp').value,per=24;
-  let f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:p==='★'?r.fav:r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$o('#vf').value:'*')&&yearOk(r,$o('#vy').value)&&whenOk(r.file,$o('#vw').value)&&textOk(r,$o('#vq').value)),$o('#vs').value,'vs');
+  let f=sortRows(all.filter(r=>(!p||(p==='!'?!r.people.length:p==='★'?FAV.has(r.file):r.people.some(x=>x.person===p)))&&folderOk(r.file,$('#vf')?$o('#vf').value:'*')&&yearOk(r,$o('#vy').value)&&whenOk(r.file,$o('#vw').value)&&textOk(r,$o('#vq').value)),$o('#vs').value,'vs');
   $o('#vn').textContent=`${f.length} of ${all.length} processed videos`;
   // 📁 By folder: where you are (breadcrumb), the folders inside it, then the videos right in it
   let shown=f;$o('#vcrumb').innerHTML='';$o('#vdirs').innerHTML='';
@@ -1303,7 +1305,7 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
  const m=v.meta||{},f=esc(q1(file)),people=sum.filter(r=>r.file===file),segs=seg.filter(g=>g.file===file);
  const dt=v.date&&v.date.source!=='file time'?v.date.date:'';
  box.innerHTML=`<p><a href="#videos">‹ All videos</a></p>
- <div class="card"><div class="bar2"><button class="go" id="vfav" title="favourite" style="font-size:18px;padding:4px 12px">${m.favorite==='1'?'★':'☆'}</button>
+ <div class="card"><div class="bar2"><span style="font-size:24px">${(m.favorite==='1'?FAV.add(file):FAV.delete(file),starBtn(file))}</span>
   <input id="vtitle" value="${esc(m.title||'')}" placeholder="${esc(file.split('/').pop())} (give it a title)" style="flex:1;font-size:18px;font-weight:600">
   <button class="go" style="background:var(--mut)" title="the big player with ✓/✗ and naming" onclick="$('#vpv').pause();play('${f}',$('#vpv').currentTime||0,'${f}')">Tag faces…</button></div>
   <p class="mut" style="margin:6px 0 0">${esc(file)} · ${(v.size/1e6).toFixed(0)} MB${v.duration?' · '+hms(v.duration):''}${v.faces?` · ${v.faces} faces seen`:' · not processed yet'}
@@ -1348,17 +1350,23 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
  const save=async(o)=>{const r=await post('/api/video',{file,...o});$o('#vsaved').textContent=r.ok?'saved ✓':'';cache.catalog=undefined;setTimeout(()=>{const e=$('#vsaved');if(e)e.textContent=''},2500)};
  $o('#vtitle').onchange=e=>save({title:e.target.value});$o('#vplace').onchange=e=>save({place:e.target.value});
  $o('#vtags').onchange=e=>save({tags:e.target.value});$o('#vnotes').onchange=e=>save({notes:e.target.value});
- $o('#vfav').onclick=e=>{const on=e.target.textContent!=='★';e.target.textContent=on?'★':'☆';save({favorite:on?'1':''})};
  $o('#vdate').onchange=async e=>{const d=e.target.value.trim();if(!d)return;const r=await post('/api/date',{file,date:d});if(r.ok){$o('#vsaved').textContent='saved ✓';cache.dates=undefined}};
  if($('#vtq'))$o('#vtq').oninput=e=>{const q=e.target.value.toLowerCase();document.querySelectorAll('#vtr .lrow').forEach(x=>x.hidden=q&&!x.dataset.s.includes(q))}}
 // copy works on plain http too (the clipboard API needs https, which a home server doesn't have)
 function copyText(input,btn){input.select();let ok=false;try{ok=document.execCommand('copy')}catch(e){}
  if(!ok&&navigator.clipboard)navigator.clipboard.writeText(input.value).then(()=>{},()=>{});
  btn.textContent='Copied ✓';setTimeout(()=>btn.textContent='Copy',1500)}
+// ★ a video: the same button on video cards, Library rows, the player and the video page (catalog.csv favorite)
+const FAV=new Set();let FAVOK=false;
+async function favLoad(){if(FAVOK)return;try{(await csv('catalog')).forEach(c=>{if(c.favorite==='1')FAV.add(c.file)});FAVOK=true}catch(e){}}
+const starBtn=f=>`<b class="star ${FAV.has(f)?'on':''}" data-f="${esc(f)}" title="${FAV.has(f)?'starred: click to unstar':'star it, to find it later (Videos → ★ Starred)'}" onclick="event.stopPropagation();toggleStar(this.dataset.f)">${FAV.has(f)?'★':'☆'}</b>`;
+async function toggleStar(f){const on=!FAV.has(f);if(!(await post('/api/video',{file:f,favorite:on?'1':''})).ok)return;
+ on?FAV.add(f):FAV.delete(f);cache.catalog=undefined;
+ document.querySelectorAll('.star').forEach(el=>{if(el.dataset.f===f){el.classList.toggle('on',on);el.textContent=on?'★':'☆';el.title=on?'starred: click to unstar':'star it, to find it later (Videos → ★ Starred)'}})}
 function vidCard(r){const th=thumbOf(r),d=realDate(r),f=esc(q1(r.file)),parts=r.file.split('/'),name=parts.pop();
  return `<div class="card">${th?`<img loading="lazy" class="thumb" src="${th}" onclick="play('${f}',${secs(r.best_at)},'${f}')">`:
   `<div class="thumb noimg" style="aspect-ratio:4/3;cursor:pointer" onclick="play('${f}',0,'${f}')">▶ play</div>`}
-  <a href="#videos/${encodeURIComponent(r.file)}" style="color:inherit;text-decoration:none" title="details: ${esc(r.file)}"><b>${r.fav?'★ ':''}${esc(r.title||name)}</b></a><br>
+  <a href="#videos/${encodeURIComponent(r.file)}" style="color:inherit;text-decoration:none" title="details: ${esc(r.file)}"><b>${esc(r.title||name)}</b></a> ${starBtn(r.file)}<br>
   <span class="mut">${r.title?esc(r.file):esc(parts.join('/'))||'&nbsp;'}</span><br>
   <span class="mut">${d||'no date'}${r.place?' · '+esc(r.place):''} · processed ${ago(procT(r.file))}</span>
   ${r.tags?`<div class="mut small">${r.tags.split(',').map(t=>'#'+esc(t.trim())).join(' ')}</div>`:''}

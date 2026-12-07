@@ -252,6 +252,7 @@ as a way to find footage of Rory's late father.
 - Video page 'Who's in it': each person has '✗ Not in this video' (`vpNot`: ✗ on every appearance's boxed face + up to 5 moments across it, /api/correct_many; Undo via `vpNotUndo`). TestVideoPageNotHere.
 - The video page has its own player (#vpv, `vpLoad`: /api/playable, converts once like the pop-up); its people chips and
   transcript lines `vseek` it. 'Tag faces…' opens the pop-up player (✓/✗, naming) at the current time. TestVideoPagePlayer.
+- Stars: one ☆ (`starBtn(f)`/`toggleStar`, FAV set from catalog favorite, all copies on the page update) on video cards, Library rows, the player (#pm_star) and the video page; '★ Starred' in the Videos who-menu and the Library filter. TestStars.
 - catalog.csv (file, fp, title, place, tags, notes, favorite, updated): what the user knows about a video; the drive
   is read-only. `read_catalog(cfg, names)` re-attaches entries whose file moved, by fingerprint. The video page
   (#videos/<encoded file>, `loadVideoPage`) edits it via /api/video; dates still go to dates.csv (source 'you').
