@@ -302,7 +302,7 @@ const LATER={rows:[]};
 
 // ---------------------------------------------------------------- People: one person
 async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)return show('people');await libData();PC.length=0;
- const [sum,seg,sc,cor]=await Promise.all([csv('summary'),csv('segments'),csv('scores'),csv('corrections')]);
+ const [sum,seg,sc,cor]=await Promise.all([csv('summary'),segsOf({person:p.name}),csv('scores'),csv('corrections')]);
  const mine=sum.filter(r=>r.person===p.name),t=mine.reduce((a,r)=>a+ +r.seconds_on_screen,0);
  const used=p.photos.filter(x=>x.used).length,aside=p.photos.filter(x=>!x.used&&x.crop).length;
  const myc=cor.filter(c=>c.person===p.key||c.person===p.name);
@@ -577,7 +577,7 @@ const REELCARD=r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,'')
    <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(q1(r.replace(/\.mp4$/,'')))}']],on:this.checked})"> on the family page</label>
    <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
    <div class="rnow bar2" style="min-height:2.4em;margin-top:6px"></div><details open><summary class="mut">All clips, by video</summary><div class="rclips"></div></details></div>`;
-async function wireReels(){const seg=await csv('segments').catch(()=>[]);
+async function wireReels(){
  const fam=await (await fetch('/api/family')).json();
  for(const cb of document.querySelectorAll('#reels .rfam'))cb.checked=fam.items.some(x=>x.kind==='reel'&&x.id===cb.closest('.reel').dataset.key);
  for(const card of document.querySelectorAll('#reels .reel')){const key=card.dataset.key;
@@ -587,7 +587,7 @@ async function wireReels(){const seg=await csv('segments').catch(()=>[]);
  if(p.search)card.classList.add('sreel');
  {const g=card.querySelector('.rguess');if(g)g.checked=!!r.guesses}
  card.querySelector('.rstale').textContent=r.stale?'· out of date: it will be rebuilt after the next update':'';
- const mine=seg.filter(g=>p.search?(p.search.people||[]).includes(g.person):g.person===p.name);
+ const mine=await segsOf({person:p.search?(p.search.people||[]).concat(p.search.anyof||[]):p.name}).catch(()=>[]);
  const clips=r.clips.map(c=>{const x={...c,at:+c.reel_s||secs(c.reel_at),len:+c.length_s,from:secs(c.from)};
   // the face facefind thinks is them in this clip
   x.segs=mine.filter(g=>g.file===x.file&&secs(g.end)+(S.interval||2)>=x.from&&secs(g.start)<=x.from+x.len);
@@ -630,6 +630,9 @@ async function setAside(key,photo,el){
 function gone(e){e.classList.add('gone');e.querySelectorAll('button,.pic').forEach(b=>b.remove());e.onclick=null;e.querySelectorAll('[onclick]').forEach(x=>x.onclick=null)}
 
 async function csv(n){return cache[n]??=await (await fetch('/api/csv/'+n)).json()}
+// one person's (or several people's) or one video's appearances, not all of segments.csv (tens of thousands of rows)
+async function segsOf(q){const k='seg:'+JSON.stringify(q);if(cache.segments)return cache.segments.filter(g=>q.file?g.file===q.file:[].concat(q.person).includes(g.person));
+ return cache[k]??=await (await fetch('/api/csv/segments?'+(q.file?'file='+encodeURIComponent(q.file):'person='+encodeURIComponent([].concat(q.person).join('|'))))).json()}
 
 // ---------------------------------------------------------------- Review: check what was matched automatically
 let RV={};
@@ -641,6 +644,7 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
    It takes a few seconds to a minute; this page fills in by itself when it's done.</p></div>`;
   const wait=async()=>{const st=await getStatus();if(location.hash!=='#review')return;
    if(st.jobs.match&&st.jobs.match.running)return setTimeout(wait,2000);
+   for(const k in cache)if(k.startsWith('seg:'))delete cache[k];
    cache.segments=cache.corrections=cache.lib=undefined;const seg2=await csv('segments');
    if(seg2.some(g=>!g.box)){$o('#review').innerHTML='<div class="card warn">The update finished but faces are still missing. Please make a problem report (Home → Start something).</div>';return}
    loadReview()};
@@ -648,8 +652,9 @@ async function loadReview(){const [seg,cor,lib]=await Promise.all([csv('segments
  RV.waiting=false;
  const I=S.interval||2,key=n=>(S.people.find(p=>p.name===n)||{}).key;
  // an appearance counts as checked once there's a ✓/✗ for that person inside it
+ const corBy={};for(const c of cor)(corBy[c.file]??=[]).push(c);
  const verdict=g=>{const k=key(g.person),a=secs(g.start)-1,b=secs(g.end)+I+1;
-  const c=cor.filter(c=>c.file===g.file&&(c.person===k||c.person===g.person)&&+c.seconds>=a&&+c.seconds<=b);return c.length?c[c.length-1].verdict:''};
+  const c=(corBy[g.file]||[]).filter(c=>(c.person===k||c.person===g.person)&&+c.seconds>=a&&+c.seconds<=b);return c.length?c[c.length-1].verdict:''};
  const per={};for(const g of seg)(per[g.file]??=[]).push({...g,v:verdict(g)});
  const vids=Object.keys(per).sort((a,b)=>procT(b)-procT(a)||a.localeCompare(b));
  if(!vids.length){$o('#review').innerHTML='<div class="card">Nothing to check yet. Process a video in <a href="#library">Library</a> and name a few faces on <a href="#people">People</a>; the matches it then makes show up here.</div>';return}
@@ -1000,7 +1005,7 @@ async function play(file,t,label){const v=$('#pv');const vp=$('#vpv');if(vp)vp.p
   if(v.src.includes('/video/'))return poll(true);    // looked playable but wasn't: convert after all
   showFail(file,code,label,me)};
  poll(false);
- const I=S.interval||2,seg=await csv('segments');
+ const I=S.interval||2,seg=await segsOf({file});
  PL.apps=seg.filter(g=>g.file===file).map(g=>({who:g.person,s:secs(g.start),e:secs(g.end)+I})).sort((a,b)=>a.s-b.s);
  appChips();
  v.ontimeupdate=fixbar;buildFix();PL.faces=[]}
@@ -1237,7 +1242,7 @@ async function vpLoad(file){VP={file,t:0};const v=$o('#vpv'),st0=$o('#vpst');
 function vseek(t){const v=$('#vpv');if(!v)return;t=Math.max(0,+t||0);VP.t=t;if(v.src){v.currentTime=t;v.play().catch(()=>{})}
  v.scrollIntoView({block:'nearest',behavior:'smooth'})}
 async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div class="card">Loading…</div>';
- const [v,sum,seg]=await Promise.all([(await fetch('/api/video?file='+encodeURIComponent(file))).json(),csv('summary'),csv('segments')]);
+ const [v,sum,seg]=await Promise.all([(await fetch('/api/video?file='+encodeURIComponent(file))).json(),csv('summary'),segsOf({file})]);
  const m=v.meta||{},f=esc(q1(file)),people=sum.filter(r=>r.file===file),segs=seg.filter(g=>g.file===file);
  const dt=v.date&&v.date.source!=='file time'?v.date.date:'';
  box.innerHTML=`<p><a href="#videos">‹ All videos</a></p>

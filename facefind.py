@@ -4197,7 +4197,7 @@ def cmd_ui(cfg, a):
     vcache = {"names": None, "t": 0.0, "busy": False}
     rg_cache = {}
     searcher = SearchIndex()
-    csv_cache = {}
+    csv_cache, csv_rows = {}, {}   # whole files packed once per change; and rows by file / by person
 
     def refresh_videos():
         try:
@@ -4673,6 +4673,19 @@ def cmd_ui(cfg, a):
                         with open(f, encoding="utf-8") as fh:
                             raw = json.dumps(list(csv.DictReader(fh)), separators=(",", ":")).encode()
                         csv_cache[name] = (key, raw, gzip.compress(raw, 5) if len(raw) > 16000 else None)
+                    if qs.get("file") or qs.get("person"):   # just one video's or some people's rows, not all
+                        if csv_rows.get(name, (None,))[0] != key:
+                            with open(f, encoding="utf-8") as fh:
+                                rows = list(csv.DictReader(fh))
+                            by_f, by_p = {}, {}
+                            for x in rows:
+                                by_f.setdefault(x.get("file"), []).append(x)
+                                by_p.setdefault(x.get("person"), []).append(x)
+                            csv_rows[name] = (key, by_f, by_p)
+                        _, by_f, by_p = csv_rows[name]
+                        if qs.get("file"):
+                            return self.send(by_f.get(qs["file"], []))
+                        return self.send([x for p in qs["person"].split("|") for x in by_p.get(p, [])])
                     _, raw, gz = csv_cache[name]
                     return self.send(raw, gz=gz)
                 if path.startswith("/api/log/"):

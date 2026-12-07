@@ -569,6 +569,22 @@ class TestWebPage(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
+    def test_segments_for_one_person_or_video(self):
+        """Load review: pages downloaded all of segments.csv to show one person or one video."""
+        (self.lib.cfg.out / "segments.csv").write_text(
+            "file,person,start\na.mp4,Dad,0:00:01\na.mp4,Mum,0:00:02\nb.mp4,Dad,0:00:03\n", encoding="utf-8")
+        _, body = self.get("/api/csv/segments?person=Dad")
+        self.assertEqual([r["file"] for r in json.loads(body)], ["a.mp4", "b.mp4"])
+        _, body = self.get("/api/csv/segments?file=a.mp4")
+        self.assertEqual([r["person"] for r in json.loads(body)], ["Dad", "Mum"])
+        _, body = self.get("/api/csv/segments?person=Dad|Mum")
+        self.assertEqual(len(json.loads(body)), 3)
+        _, body = self.get("/api/csv/segments")
+        self.assertEqual(len(json.loads(body)), 3)
+        page = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        for use in ("segsOf({person:p.name})", "seg=await segsOf({file})", "csv('summary'),segsOf({file})"):
+            self.assertIn(use, page)
+
     def test_status_unchanged_is_tiny(self):
         """Load review: the page asked for the whole status (every person's pictures) every 5 s. It sends the
         tag it has; an unchanged status answers just {"same": true}."""

@@ -294,6 +294,7 @@ as a way to find footage of Rory's late father.
   `review_groups` is a cheap filter (30k appearances in ~0.1 s). After match, `thumbs` runs in the background and
   pre-cuts every Review picture (`crop_path`, same key as /api/crop), biggest groups first.
 - Search runs on Tigger (`SearchIndex`: index.csv in memory, reloaded on mtime) and returns 100 rows a page.
+- /api/csv/segments?person=A|B or ?file=X sends only those rows (indexed per mtime, `csv_rows`); the page's `segsOf` uses it on the person page, player, video page and reels (cached as cache['seg:…']). Only Review still loads all of it (its video picker counts everything); its verdict lookup is indexed by file. TestWebPage.test_segments_for_one_person_or_video.
 - The UI server caches CSVs as JSON+gzip per mtime, gzips any big answer, caches review groups and the
   video list. Anything new that would read many files per request must be precomputed or cached the same way.
 
