@@ -4362,7 +4362,10 @@ def cmd_ui(cfg, a):
         try:
             import hashlib
             v = status()
-            v["tag"] = hashlib.sha1(json.dumps(v, sort_keys=True, default=str).encode()).hexdigest()[:16]
+            # the tag covers everything but the fast-changing bits (jobs' progress, pending, clock), which
+            # go along with every answer anyway: while a job runs, each check is a few hundred bytes
+            slow = {k: x for k, x in v.items() if k not in ("jobs", "pending", "tz")}
+            v["tag"] = hashlib.sha1(json.dumps(slow, sort_keys=True, default=str).encode()).hexdigest()[:16]
             ST.update(val=v, at=time.time())
         except Exception:
             log_error(cfg, "status")
@@ -4646,7 +4649,8 @@ def cmd_ui(cfg, a):
                         console(f"the page's status check took {dt:.0f}s (Tigger load {load:.1f}; running: "
                                 f"{', '.join(busy) or 'nothing'})", info=True)
                     if qs.get("since") and qs.get("since") == st.get("tag"):   # nothing changed: say just that
-                        return self.send({"same": True, "tag": st["tag"]})
+                        return self.send({"same": True, "tag": st["tag"], "jobs": st["jobs"],
+                                          "pending": st["pending"], "tz": st["tz"]})
                     return self.send(st)
                 if path == "/api/library":
                     return self.send(library())

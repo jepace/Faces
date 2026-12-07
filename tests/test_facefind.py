@@ -578,7 +578,9 @@ class TestWebPage(unittest.TestCase):
         self.get(f"/api/status?since={tag}")   # starts a fresh one behind
         time.sleep(0.5)
         code, body = self.get(f"/api/status?since={tag}")
-        self.assertEqual(json.loads(body), {"same": True, "tag": tag})
+        small = json.loads(body)
+        self.assertTrue(small["same"])
+        self.assertEqual(set(small), {"same", "tag", "jobs", "pending", "tz"})   # progress only, no people
         code, body = self.get("/api/status?since=old")
         self.assertIn("people", json.loads(body))
 

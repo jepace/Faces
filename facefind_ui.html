@@ -146,7 +146,7 @@ function banner(html){let b=$('#banner');if(!b){b=document.createElement('div');
 async function getStatus(){const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),60000);
  const slow=setTimeout(()=>{if(!S.people)banner('Connecting to Tigger… (the first look through all your video folders can take a minute)')},1500);
  try{const r=await fetch('/api/status'+(S&&S.tag?'?since='+S.tag:''),{signal:ctl.signal});if(!r.ok)throw new Error('Tigger answered '+r.status+': '+(await r.text()).slice(0,200));
-  const st=await r.json();banner('');if(st.same&&S.people)return S;   // unchanged: nothing more was sent
+  const st=await r.json();banner('');if(st.same&&S.people)return {...S,jobs:st.jobs,pending:st.pending,tz:st.tz};   // unchanged: only progress was sent
   st.people.sort(byPerson);return st}
  catch(e){banner(`<b>Tigger isn't answering properly.</b> ${esc(e.name==='AbortError'?'It took over a minute to reply.':e.message)}
    <br><span class="mut">Is facefind still running on Tigger (python3.12 facefind.py ui)? Its window may show an error.</span>
