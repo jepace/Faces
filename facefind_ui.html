@@ -588,16 +588,17 @@ function drawReels(){const el=$('#reels');if(!el||!S.reels)return;
    <div class="bar2" style="margin-top:6px"><select id="rnew"><option value="">pick a person…</option>${no.map(p=>`<option value="${p.key}">${esc(p.name)}</option>`).join('')}</select>
     <button class="go" onclick="const k=$o('#rnew').value;if(k)run('reel',{person:k}).then(()=>setTimeout(refresh,800))">Make it</button>
     <span class="mut small">or Search → “Make a reel of these” for two or more people together</span></div>
-   <p class="mut small" style="margin:6px 0 0">Every clip of one person, oldest first, made only from moments you've confirmed (✓). It's rebuilt by itself when your answers change.</p>
-   ${(S.reels_waiting||[]).length?`<p class="mut">Waiting for confirmed clips: ${S.reels_waiting.map(esc).join(', ')}.</p>`:''}</div>`+
+   <p class="mut small" style="margin:6px 0 0">Every clip of one person, oldest first, made only from moments you've confirmed (✓). When your answers change it, it's marked <b>out of date</b>; re-make it when you're ready.</p>
+   ${(S.reels_waiting||[]).length?`<p class="mut">Waiting for confirmed clips: ${S.reels_waiting.map(w=>esc(w.title)+((S.reelstale||{})[w.key]?` <button class="small" onclick="this.disabled=true;this.textContent='making… (see Home)';run('reel',{person:'${esc(q1(w.key))}'})">ready: make it (${S.reelstale[w.key].now} clips)</button>`:'')).join(', ')}.</p>`:''}
+   ${Object.keys(S.reelstale||{}).filter(k=>have.has(k)).length>1?`<button class="go" style="background:var(--mut)" onclick="this.disabled=true;this.textContent='re-making… (see Home)';run('reels')">↻ Re-make all ${Object.keys(S.reelstale).filter(k=>have.has(k)).length} out-of-date reels</button>`:''}</div>`+
    (S.reels.length?`<div class="card"><table style="width:100%">${S.reels.slice().sort((a,b)=>title(a).localeCompare(title(b))).map(r=>{const k=r.replace(/\.mp4$/,''),p=S.people.find(x=>x.key===k),d=S.reelv&&S.reelv[r];
     return `<tr class="click" onclick="location.hash='reels/${encodeURIComponent(k)}'"><td style="width:56px">${p?avatar(p):'🔎'}</td>
-     <td><b>${esc(title(r))}</b></td><td class="mut">${d?'made '+ago(d):''}</td><td style="text-align:right">▶ Watch</td></tr>`}).join('')}</table></div>`:'<p class="mut">No reels yet.</p>')}
+     <td><b>${esc(title(r))}</b>${(S.reelstale||{})[k]?` <span class="pill no" title="your answers have changed it since it was made">out of date · ${S.reelstale[k].was} → ${S.reelstale[k].now} clips</span>`:''}</td><td class="mut">${d?'made '+ago(d):''}</td><td style="text-align:right">▶ Watch</td></tr>`}).join('')}</table></div>`:'<p class="mut">No reels yet.</p>')}
  if(el.dataset.h!==h){el.dataset.h=h;el.innerHTML=h;if(key)wireReels()}}
 const REELCARD=r=>`<div class="card reel" data-key="${esc(r.replace(/\.mp4$/,''))}"><b>${esc((S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r)}</b> <span class="rstale mut"></span>
    <button class="go" style="float:right;margin-left:8px;padding:3px 10px" onclick="forYouTube(this)">▶ For YouTube</button>
    <a class="go" style="float:right;margin-left:8px;padding:3px 10px;text-decoration:none" title="save the reel's .mp4 to this computer" href="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||Date.now()}" download="${esc(((S.reeltitle||{})[r.replace(/\.mp4$/,'')]||r.replace(/\.mp4$/,'')).replace(/[\\/:*?"<>|]/g,'-'))}.mp4">⬇ Download</a>
-   <button class="go" style="float:right;margin-left:8px;padding:3px 10px;background:var(--mut)" title="cut it again now, with your latest answers (it also happens by itself after each update)" onclick="this.disabled=true;this.textContent='⟳ re-making… (see Home)';run('reel',{person:'${esc(q1(r.replace(/\.mp4$/,'')))}'})">↻ Re-make now</button>
+   <button class="go" style="float:right;margin-left:8px;padding:3px 10px;background:var(--mut)" title="cut it again now, with your latest answers" onclick="this.disabled=true;this.textContent='⟳ re-making… (see Home)';run('reel',{person:'${esc(q1(r.replace(/\.mp4$/,'')))}'})">↻ Re-make now</button>
    <label class="mut" style="float:right;margin-left:10px" title="Off: only appearances you've confirmed (✓). On: facefind's guesses too, which can be wrong."><input type="checkbox" class="rguess" onchange="post('/api/reel_guesses',{key:'${esc(q1(r.replace(/\.mp4$/,'')))}',on:this.checked}).then(()=>{this.closest('.reel').querySelector('.rstale').textContent='· rebuilding (see Home)'})"> use guesses too</label>
    <label class="mut" style="float:right"><input type="checkbox" class="rfam" onchange="post('/api/family',{items:[['reel','${esc(q1(r.replace(/\.mp4$/,'')))}']],on:this.checked})"> on the family page</label>
    <video controls preload="metadata" style="width:100%" src="/out/reels/${encodeURIComponent(r)}?v=${S.reelv&&S.reelv[r]||''}"></video>
@@ -611,7 +612,7 @@ async function wireReels(){
  const p=S.people.find(x=>x.key===key)||(r.search?{name:r.name,key:null,search:r.search}:null);if(!p)continue;
  if(p.search)card.classList.add('sreel');
  {const g=card.querySelector('.rguess');if(g)g.checked=!!r.guesses}
- card.querySelector('.rstale').textContent=r.stale?'· out of date: it will be rebuilt after the next update':'';
+ card.querySelector('.rstale').textContent=r.stale?'· out of date: your answers have changed it since it was made. ↻ Re-make now when you\'re ready.':'';
  const mine=await segsOf({person:p.search?(p.search.people||[]).concat(p.search.anyof||[]):p.name}).catch(()=>[]);
  const clips=r.clips.map(c=>{const x={...c,at:+c.reel_s||secs(c.reel_at),len:+c.length_s,from:secs(c.from)};
   // the face facefind thinks is them in this clip
@@ -642,7 +643,7 @@ async function reelNot(btn,key,is,whole){const card=btn.closest('.reel'),p=S.peo
  for(const i of is){const sp=card.querySelectorAll('.rclips .tf')[i];if(sp){sp.style.opacity=.3;sp.querySelector('button').remove()}}
  if(whole){const box=btn.closest('.rfile');if(box)box.querySelector('.faces').insertAdjacentHTML('beforebegin',`<b class="warn">✗ marked: ${esc(p.name)} isn't in this video</b>`)}
  btn.outerHTML=`<b class="warn">✗ marked</b>`;
- card.querySelector('.rstale').textContent='· out of date: it will be rebuilt after the next update';cache.corrections=undefined;rematchSoon()}
+ card.querySelector('.rstale').textContent='· out of date: ↻ Re-make now when you\'re ready.';cache.corrections=undefined;rematchSoon()}
 async function renameP(key){const p=S.people.find(x=>x.key===key),n=prompt('New name for '+p.name+':',p.name);
  if(n&&n.trim()&&(await post(`/api/person/${key}/rename`,{name:n.trim()})).ok){S=await getStatus();cache={};loadPerson(key);run('match')}}
 async function removeP(key){const p=S.people.find(x=>x.key===key);

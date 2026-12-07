@@ -1733,3 +1733,43 @@ class TestStars(unittest.TestCase):
         self.assertIn("star:FAV.has(r)", html)
         self.assertIn("favorite:on?'1':''", html[html.index("async function toggleStar("):][:300])
         self.assertNotIn('id="vfav"', html)                                      # one button, not two kinds
+
+
+class TestReelsMarkedStale(unittest.TestCase):
+    """Re-cutting reels after every answer was too much, too often (user). match now only marks them out of date
+    (stale.json, clips now vs in the reel); the Reels tab says so and re-makes them when you press the button."""
+    def test_marked_not_rebuilt(self):
+        lib = Library()
+        try:
+            cfg = lib.cfg
+            ff.write_csv(cfg.out / "segments.csv", ["file", "person", "start", "end", "length_s", "peak_score", "frames",
+                         "peak_at", "box", "frame_wh", "rgroup"],
+                         [["a.mp4", "Dad", "0:00:10", "0:00:20", 10, 0.6, 5, 12, "1 1 9 9", "9 9", "0-0"]])
+            ff.add_correction(cfg, "a.mp4", 14, "dad", "yes")
+            rd = cfg.out / "reels"
+            rd.mkdir()
+            (rd / "dad.mp4").write_bytes(b"old")
+            ff.write_csv(rd / "dad.csv", ["#", "date", "file", "from", "length_s", "reel_at"], [])
+            (rd / "dad.sig").write_text("old")
+            time.sleep(0.02)
+            self.assertEqual(ff.reels_stale(cfg), {"dad": {"now": 1, "was": 0}})
+            self.assertEqual(ff.read_reels_stale(cfg), {"dad": {"now": 1, "was": 0}})
+            self.assertEqual((rd / "dad.mp4").read_bytes(), b"old")             # not re-cut
+            (rd / "dad.sig").write_text(ff.clips_sig(ff.reel_clips(cfg, "Dad")))  # re-made: no longer stale
+            self.assertEqual(ff.reels_stale(cfg), {})
+            os.utime(rd / "dad.mp4", (time.time() + 5,) * 2)                 # re-made after stale.json was written
+            (rd / "stale.json").write_text('{"dad": {"now": 1, "was": 0}}')
+            os.utime(rd / "stale.json", (time.time() - 5,) * 2)
+            self.assertEqual(ff.read_reels_stale(cfg), {})
+        finally:
+            lib.close()
+
+    def test_match_doesnt_start_reels(self):
+        src = (ROOT / "facefind.py").read_text(encoding="utf-8")
+        m = src[src.index("def cmd_match("):src.index("def reels_stale(") if src.index("def reels_stale(") > src.index("def cmd_match(") else None]
+        self.assertNotIn('start_background(cfg, "reels"', src)
+        self.assertIn("reels_stale(cfg)   # reels aren't re-cut", src)
+        html = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        self.assertNotIn("rebuilt after the next update", html)
+        self.assertIn("out of date · ${S.reelstale[k].was} → ${S.reelstale[k].now} clips", html)
+        self.assertIn("run('reels')", html)

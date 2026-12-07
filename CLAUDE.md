@@ -41,8 +41,11 @@ as a way to find footage of Rory's late father.
   one `take_queue`s before every video (queued go first), uses 1 core by default ([transcribe] threads, a Settings field; whisper + its ffmpeg under nice 19, TestTranscribeOneCore), and runs `index` at the end
   (descriptions get the new lines). start_background queues instead of claiming 'it will get to these'. TestTranscribeQueue.
 - `reel <person>`: cuts that person's segments into one date-ordered mp4, plus a clip-list CSV (reel_s = where each clip
-  starts in the reel) and a `.sig` of its clips. `reels` (started by match in the background) rebuilds any reel whose
-  clips changed. The Reels tab shows the clip playing (/api/reel/<key>) with 'Source video' and '✗ Not X' (marks that
+  starts in the reel) and a `.sig` of its clips. Reels are NOT re-cut after answers (too much, too often: user): match
+  calls `reels_stale` (clip lists only, no video) → out/reels/stale.json {key: {now, was}}; status `reelstale`
+  (`read_reels_stale` drops reels re-made since); Reels list shows 'out of date · was → now clips', one reel says so,
+  '↻ Re-make now' / '↻ Re-make all N out-of-date reels' (`reels`, run by hand) / waiting search reels 'ready: make it'.
+  TestReelsMarkedStale. The Reels tab shows the clip playing (/api/reel/<key>) with 'Source video' and '✗ Not X' (marks that
   person's segments inside the clip via /api/correct_many).
 - Reel cards (`make_slide`, same 1280x720/30/h264/aac48k as clips, drawtext via textfile=): `make_intro` 5 s (picture,
   name, relation, 'Home videos from Y to Y', clip count; never born–died: it read like a headstone) and `make_card`

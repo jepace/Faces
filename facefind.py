@@ -2416,9 +2416,7 @@ def cmd_match(cfg, a):
         then_others(cfg, a)
     if seg_rows and not getattr(a, "no_thumbs", False):   # Review's pictures, ready before you look
         start_background(cfg, "thumbs", ["thumbs", str(cfg.path)])
-    if (cfg.out / "reels").exists() and (any((cfg.out / "reels").glob("*.mp4"))
-                                         or any((cfg.out / "reels").glob("search-*.json"))):
-        start_background(cfg, "reels", ["reels", str(cfg.path)])   # rebuilds only reels whose clips changed
+    reels_stale(cfg)   # reels aren't re-cut on every answer (too much, too often): just marked out of date
 
 # ======================================================================= others (who else is in here?)
 
@@ -3831,6 +3829,54 @@ def cut_reel(cfg, a, key, merged, intro_fn):
     (rdir / f"{key}.sig").write_text(clips_sig(merged))
     print(f"\nDone: {out}  (clip list with timestamps: {key}.csv)")
 
+def reels_stale(cfg):
+    """Which reels your answers have changed since they were cut: out/reels/stale.json {key: {now, was}}
+    (clips it would have now, clips in the reel). Cheap: it works out the clip lists, it doesn't cut video.
+    The Reels tab shows them as out of date with a button; nothing is re-cut by itself."""
+    rdir = cfg.out / "reels"
+    if not rdir.exists():
+        return {}
+    keys = {m.stem for m in rdir.glob("*.mp4") if not m.name.endswith(".part.mp4")}
+    keys |= {j.stem for j in rdir.glob("search-*.json")}   # search reels still waiting for a confirmed clip
+    out = {}
+    for key in sorted(keys):
+        spec = reel_spec(cfg, key) if key.startswith("search-") else None
+        if spec is None and key not in cfg.people:
+            continue
+        try:
+            merged = search_clips(cfg, spec) if spec is not None else reel_clips(cfg, cfg.people[key]["name"])
+        except Exception as e:   # one odd reel mustn't stop match
+            log_error(cfg, f"reels_stale {key}")
+            continue
+        sigf = rdir / f"{key}.sig"
+        if sigf.exists() and sigf.read_text().strip() == clips_sig(merged):
+            continue
+        if not (rdir / f"{key}.mp4").exists() and not merged:
+            continue   # a search reel with nothing confirmed yet: still waiting
+        was = 0
+        if (rdir / f"{key}.csv").exists():
+            with open(rdir / f"{key}.csv", encoding="utf-8") as fh:
+                was = sum(1 for _ in csv.DictReader(fh))
+        out[key] = {"now": len(merged), "was": was}
+    tmp = rdir / "stale.json.part"
+    tmp.write_text(json.dumps(out), encoding="utf-8")
+    os.replace(tmp, rdir / "stale.json")
+    if out:
+        print(f"{len(out)} highlight reel{'s are' if len(out) > 1 else ' is'} out of date (re-make on the Reels tab when you're ready).")
+    return out
+
+
+def read_reels_stale(cfg):
+    """stale.json, minus reels re-made since it was written."""
+    f = cfg.out / "reels" / "stale.json"
+    try:
+        st, t = json.loads(f.read_text(encoding="utf-8")), f.stat().st_mtime
+    except (OSError, ValueError):
+        return {}
+    mp = cfg.out / "reels"
+    return {k: v for k, v in st.items() if not (mp / f"{k}.mp4").exists() or (mp / f"{k}.mp4").stat().st_mtime <= t}
+
+
 def cmd_reels(cfg, a):
     """Rebuild highlight reels whose clips have changed (after your ✓/✗ answers). Runs after match.
     A reel with nothing confirmed left is taken down (it would only show guesses); a search reel comes back
@@ -4433,7 +4479,8 @@ def cmd_ui(cfg, a):
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
             reelv={f.name: int(f.stat().st_mtime) for f in (cfg.out / "reels").glob("*.mp4")},
-            reels_waiting=[(reel_spec(cfg, j.stem) or {}).get("title", j.stem) for j in (cfg.out / "reels").glob("search-*.json")
+            reelstale=read_reels_stale(cfg),
+            reels_waiting=[{"key": j.stem, "title": (reel_spec(cfg, j.stem) or {}).get("title", j.stem)} for j in (cfg.out / "reels").glob("search-*.json")
                            if not j.with_suffix(".mp4").exists()],
             reeltitle={f.stem: (reel_spec(cfg, f.stem) or {}).get("title", f.stem) if f.stem.startswith("search-")
                        else cfg.people.get(f.stem, {}).get("name", f.stem) for f in (cfg.out / "reels").glob("*.mp4")},
