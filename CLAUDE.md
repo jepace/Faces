@@ -118,6 +118,7 @@ as a way to find footage of Rory's late father.
 - Non-faces: `facelike()` = min_face px, detector score ≥ [match] min_score (0.8; others ≥0.85), box aspect 0.5–1.5.
 - Verdict `noface` (Review: X / 'Not faces'): `correction_faces.junk` holds those embeddings; match drops faces
   with sim ≥ 0.5 to any of them, and others skips them.
+- `expected.csv` (file, person; video page 'Someone who's in it somewhere…' → /api/expect, `set_expected`): match lowers that person's threshold by EXPECT_EASE (0.06) in that video only (`tv`), so weak faces become guesses to check; setting one un-excludes the video. Backed up, follows moves. TestWebPage.test_expect_someone_in_a_video.
 - `excluded.csv` ("nobody we know is in here"): match and others skip those videos. Library, Review, the video page and the
   player (`nobodyHere`) set it. The player shows guesses as one chip per person (×count; click = next appearance).
 - `[people.x] born = YYYY`: match won't assign that person in videos dated (not by file time) before it.

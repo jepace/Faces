@@ -1052,6 +1052,9 @@ async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`
  el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(r.name)}</b>`;
  const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}
 // video page: one person wrongly guessed here. ✗ on each appearance's face (boxed) + a few moments across it
+// video page: 'X is in here somewhere' → match accepts weaker matches for them in this video (then check them)
+async function vpExpectName(file){const n=$o('#vexpi').value.trim();if(!n)return;const rs=await resolveName(n);if(!rs||!rs.key)return alert('Add them as a person first (People → Add a person).');vpExpect(file,rs.key,true)}
+async function vpExpect(file,key,on){if(!(await post('/api/expect',{file,person:key,on})).ok)return;rematchSoon();loadVideoPage(file)}
 const VPNOT={};
 async function vpNot(btn,file,name){const p=S.people.find(x=>x.name===name);if(!p)return;const row=btn.parentElement,I=S.interval||2;
  const segs=(await segsOf({file})).filter(g=>g.file===file&&g.person===name),items=[];
@@ -1282,6 +1285,10 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
     <button class="small" style="margin-left:6px" title="every guess of ${esc(r.person)} in this video is wrong" onclick="vpNot(this,'${f}','${esc(q1(r.person))}')">✗ Not in this video</button>
     <div class="chips">${segs.filter(g=>g.person===r.person).map(g=>`<span onclick="vseek(${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div></div>`).join(''):
     `<p class="mut">${v.faces?'Nobody named yet. Faces from it are under People → Faces to name.':'Not processed yet.'}</p>`}
+   <div style="margin-top:10px" id="vexp">${(v.expected||[]).map(k=>{const p=S.people.find(x=>x.key===k);return p?`<div class="mut small">🔎 Looking harder for <b>${esc(p.name)}</b> here <a href="javascript:void 0" onclick="vpExpect('${f}','${k}',false)">stop</a></div>`:''}).join('')}
+    <div class="bar2"><input list="vexpn" id="vexpi" placeholder="Someone who's in it somewhere…" style="flex:1;min-width:160px" title="facefind will accept weaker matches for them in this video, so you get guesses to check" onkeydown="if(event.key==='Enter')vpExpectName('${f}')">
+    <button class="go" style="background:var(--mut)" onclick="vpExpectName('${f}')">Look for them</button></div>
+    <datalist id="vexpn">${S.people.map(p=>`<option value="${esc(p.name)}">`).join('')}</datalist></div>
    <div class="bar2" style="margin-top:10px"><button class="go" style="background:var(--mut)" onclick="run('process',{only:['${f}'],rescan:${v.faces?'true':'false'}})">${v.faces?'Re-scan':'Process it'}</button>
     <button class="go" style="background:var(--mut)" onclick="post('/api/exclude',{files:['${f}'],on:${v.excluded?'false':'true'}}).then(()=>{rematchSoon();loadVideoPage('${f}')})">${v.excluded?'Look for people again':'Nobody we know is in it'}</button></div></div>
  </div>

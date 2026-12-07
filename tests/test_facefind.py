@@ -569,6 +569,32 @@ class TestWebPage(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
+    def test_expect_someone_in_a_video(self):
+        """'X is in this video somewhere, just not where you looked': a hint that makes match look harder for
+        them in that video only (user idea)."""
+        ff.set_excluded(self.lib.cfg, ["x.mp4"], True)
+        self.assertTrue(self.post("/api/expect", {"file": "x.mp4", "person": "dad"})["ok"])
+        self.assertEqual(ff.expected(self.lib.cfg), {"x.mp4": {"dad"}})
+        self.assertNotIn("x.mp4", ff.excluded(self.lib.cfg))     # someone we know IS in it after all
+        def code(body):
+            req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/expect", data=json.dumps(body).encode(), method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        self.assertEqual(code({"file": "x.mp4", "person": "nobody"}), 400)
+        self.assertEqual(code({"file": "../etc/passwd", "person": "dad"}) // 100, 4)
+        self.assertTrue(self.post("/api/expect", {"file": "x.mp4", "person": "dad", "on": False})["ok"])
+        self.assertEqual(ff.expected(self.lib.cfg), {})
+        src = (ROOT / "facefind.py").read_text(encoding="utf-8")
+        m = src[src.index("def cmd_match("):]
+        self.assertIn("matched = bscore >= tv[best]", m)        # the eased threshold is what decides
+        self.assertIn("EXPECT_EASE if k in expect[r]", m)
+        self.assertIn("expected.csv", src[src.index("BACKUP_OUT ="):][:300])
+        page = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        self.assertIn("vpExpectName('${f}')", page)
+
     def test_segments_for_one_person_or_video(self):
         """Load review: pages downloaded all of segments.csv to show one person or one video."""
         (self.lib.cfg.out / "segments.csv").write_text(

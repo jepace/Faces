@@ -1472,7 +1472,7 @@ def follow_moves(cfg, moved):
         if hit:
             write_csv(path, head, [[row.get(k, "") for k in head] for row in rows])
     o = cfg.out
-    for name in ("corrections.csv", "excluded.csv", "dates.csv", "review_later.csv", "unused_refs.csv",
+    for name in ("corrections.csv", "excluded.csv", "expected.csv", "dates.csv", "review_later.csv", "unused_refs.csv",
                  "catalog.csv", "shares.csv", "scores.csv", "summary.csv", "segments.csv", "hits.csv", "index.csv"):
         fix_file_col(o / name)
     fix_file_col(o / "dup_choices.csv", cols=("a", "b"))
@@ -1661,6 +1661,27 @@ def excluded(cfg):
         return set()
     with open(f, encoding="utf-8") as fh:
         return {r["file"] for r in csv.DictReader(fh)}
+
+
+EXPECT_EASE = 0.06   # how much easier it is to be found in a video where you said they are
+
+
+def expected(cfg):
+    """'X is in this video somewhere' (video page): {file: {person key}}. match accepts weaker matches for
+    them in that video only, so a face in the dark or at the back still turns up as a guess to check."""
+    f = cfg.out / "expected.csv"
+    out = {}
+    if f.exists():
+        with open(f, encoding="utf-8") as fh:
+            for r in csv.DictReader(fh):
+                out.setdefault(r["file"], set()).add(r["person"])
+    return out
+
+
+def set_expected(cfg, file, key, on):
+    cur = {(f, k) for f, ks in expected(cfg).items() for k in ks}
+    cur = (cur | {(file, key)}) if on else (cur - {(file, key)})
+    write_csv(cfg.out / "expected.csv", ["file", "person"], sorted(cur))
 
 
 def set_excluded(cfg, files, on):
@@ -2292,6 +2313,7 @@ def cmd_match(cfg, a):
     nobody = excluded(cfg)   # 'nobody we know' videos; `second` = duplicate copies
     skip = nobody | second
     born = np.array([cfg.people[k]["born"] or 0 for k in keys])
+    expect = expected(cfg)
     print(f"\nMatching {len(scanned)} scanned videos" + (f" ({len(nobody)} marked 'nobody we know')" if nobody else "")
           + (f" ({len(second)} duplicates skipped)" if second else "") + "...")
     SC, JK = score_cache(cfg, db, keys, refs, NEG, JUNK)
@@ -2323,13 +2345,16 @@ def cmd_match(cfg, a):
             bscore = per[np.arange(len(E)), best]
             if JUNK is not None:   # looks like something you marked "not a face"
                 bscore[JK[gi, 1].astype(np.float32) >= 0.5] = -1
-            matched = bscore >= thr[best]
+            tv = thr
+            if r in expect:   # you said they're in here: weaker matches count for them, in this video only
+                tv = thr - np.array([EXPECT_EASE if k in expect[r] else 0 for k in keys], np.float32)
+            matched = bscore >= tv[best]
             for j, key in enumerate(keys):   # best score per video, even below threshold (slider)
                 m = (best == j) & (bscore >= 0.15)
                 if m.any():
                     k = np.flatnonzero(m)[int(np.argmax(bscore[m]))]
                     near_rows.append([r, names[j], round(float(bscore[k]), 3), fmt_t(float(t[k])),
-                                      int((m & (bscore >= thr[j])).sum())])
+                                      int((m & (bscore >= tv[j])).sum())])
             for j, key in enumerate(keys):
                 m = matched & (best == j)
                 if not m.any():
@@ -4840,7 +4865,8 @@ def cmd_ui(cfg, a):
                     return self.send(dict(file=r, size=st.st_size, meta=meta,
                                           described=memo(cfg, "desc", ("descriptions.csv",), read_descriptions, cfg).get(r, ""), date=dates.get(r, {}), paths=paths,
                                           duration=v["duration"] if v else None, faces=v["n"] if v else 0,
-                                          dup=dupes(cfg).get(r, ""), excluded=r in excluded(cfg), transcript=lines))
+                                          dup=dupes(cfg).get(r, ""), excluded=r in excluded(cfg), transcript=lines,
+                                          expected=sorted(expected(cfg).get(r, ()))))
                 if path.startswith("/api/teach/"):   # what you've told facefind about one person
                     key = path[11:]
                     p = cfg.people.get(key)
@@ -5214,6 +5240,16 @@ def cmd_ui(cfg, a):
                 rows.append(dict(a=j["a"], b=j.get("b", ""), choice=j["choice"]))
                 write_csv(f, ["a", "b", "choice"], [[r["a"], r["b"], r["choice"]] for r in rows])
                 find_dupes(cfg, quiet=True)
+                return self.send({"ok": True})
+            if path == "/api/expect":   # "X is in this video somewhere" (a hint for match)
+                j = json.loads(self.body())
+                inside_video(cfg, j["file"])
+                if j["person"] not in cfg.people:
+                    return self.send({"ok": False, "error": "no such person"}, code=400)
+                on = bool(j.get("on", True))
+                set_expected(cfg, j["file"], j["person"], on)
+                if on and j["file"] in excluded(cfg):   # someone we know IS in it, after all
+                    set_excluded(cfg, [j["file"]], False)
                 return self.send({"ok": True})
             if path == "/api/exclude":   # "nobody we know is in here"
                 j = json.loads(self.body())
@@ -5739,7 +5775,7 @@ def memo(cfg, name, files, fn, *args):
     return v
 
 
-ANSWER_FILES = ("segments.csv", "corrections.csv", "excluded.csv", "duplicates.csv", "dates.csv", "family.csv",
+ANSWER_FILES = ("segments.csv", "corrections.csv", "excluded.csv", "expected.csv", "duplicates.csv", "dates.csv", "family.csv",
                 "catalog.csv", "review_later.csv")
 
 
@@ -6024,7 +6060,7 @@ def session_ok(auth, token):
 
 # ======================================================================= backups
 
-BACKUP_OUT = ["family.csv", "corrections.csv", "people.csv", "catalog.csv", "shares.csv", "dates.csv", "excluded.csv",
+BACKUP_OUT = ["family.csv", "corrections.csv", "people.csv", "catalog.csv", "shares.csv", "dates.csv", "excluded.csv", "expected.csv",
               "review_later.csv", "dup_choices.csv", "moved.csv", "helpers.csv", "others/later"]
 SYSTEM_DIRS = ["/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/lib", "/boot",
                "/dev", "/proc", "/sys", "/root", "/var/db", "/var/run", "/usr/local/etc", "/usr/local/bin",
