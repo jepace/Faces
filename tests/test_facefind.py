@@ -569,6 +569,19 @@ class TestWebPage(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
+    def test_status_unchanged_is_tiny(self):
+        """Load review: the page asked for the whole status (every person's pictures) every 5 s. It sends the
+        tag it has; an unchanged status answers just {"same": true}."""
+        code, body = self.get("/api/status")
+        tag = json.loads(body)["tag"]
+        time.sleep(2.5)
+        self.get(f"/api/status?since={tag}")   # starts a fresh one behind
+        time.sleep(0.5)
+        code, body = self.get(f"/api/status?since={tag}")
+        self.assertEqual(json.loads(body), {"same": True, "tag": tag})
+        code, body = self.get("/api/status?since=old")
+        self.assertIn("people", json.loads(body))
+
     def post(self, path, body):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(body).encode(), method="POST")
         with urllib.request.urlopen(req, timeout=30) as r:
@@ -1515,3 +1528,16 @@ class TestCheckSomeoneElse(unittest.TestCase):
         self.assertIn("verdict:'no'", fn)
         self.assertIn("person:k2,verdict:'yes'", fn)
         self.assertIn("PC[idx].sent=items", fn)                 # so Undo takes back both
+
+
+class TestLessServerLoad(unittest.TestCase):
+    """Load review: hidden tabs don't poll, idle pages poll every 30 s, and a whole-library re-match waits for a
+    20 s pause in your answering instead of 4 s."""
+    def test_page(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "facefind_ui.html"), encoding="utf-8") as fh:
+            html = fh.read()
+        self.assertIn("if(document.hidden||refreshing", html)
+        self.assertIn("?5000:30000", html)
+        self.assertNotIn("},5000);\nwindow.onhashchange", html)
+        self.assertIn("setTimeout(refresh,800)},20000)", html)
+        self.assertIn("?since='+S.tag", html)

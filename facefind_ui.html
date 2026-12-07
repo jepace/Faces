@@ -145,8 +145,9 @@ function banner(html){let b=$('#banner');if(!b){b=document.createElement('div');
  b.hidden=!html;b.innerHTML=html||''}
 async function getStatus(){const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),60000);
  const slow=setTimeout(()=>{if(!S.people)banner('Connecting to Tigger… (the first look through all your video folders can take a minute)')},1500);
- try{const r=await fetch('/api/status',{signal:ctl.signal});if(!r.ok)throw new Error('Tigger answered '+r.status+': '+(await r.text()).slice(0,200));
-  const st=await r.json();st.people.sort(byPerson);banner('');return st}
+ try{const r=await fetch('/api/status'+(S&&S.tag?'?since='+S.tag:''),{signal:ctl.signal});if(!r.ok)throw new Error('Tigger answered '+r.status+': '+(await r.text()).slice(0,200));
+  const st=await r.json();banner('');if(st.same&&S.people)return S;   // unchanged: nothing more was sent
+  st.people.sort(byPerson);return st}
  catch(e){banner(`<b>Tigger isn't answering properly.</b> ${esc(e.name==='AbortError'?'It took over a minute to reply.':e.message)}
    <br><span class="mut">Is facefind still running on Tigger (python3.12 facefind.py ui)? Its window may show an error.</span>
    <button class="go" onclick="location.reload()">Retry</button>`);if(e.name!=='AbortError')clog({error:'status: '+e.message});throw e}
@@ -1024,7 +1025,7 @@ let rematchTimer=null,rematchWanted=false,needRedraw=false;
 function rematchSoon(){clearTimeout(rematchTimer);window.lastAnswer=Date.now();
  const ap=$('#apply');if(ap)ap.innerHTML='<span class="pill busy">⟳ applying in a moment…</span>';rematchTimer=setTimeout(async()=>{rematchWanted=true;
  const st=await (await fetch('/api/status')).json();if(st.jobs.match&&st.jobs.match.running)return;   // it reruns when that one ends
- rematchWanted=false;await post('/api/run/match',{others:true});setTimeout(refresh,800)},4000)}
+ rematchWanted=false;await post('/api/run/match',{others:true});setTimeout(refresh,800)},20000)}   // a whole-library re-match: wait for a pause in your answering
 async function facesHere(){const v=$('#pv');v.pause();const t=v.currentTime,box=$('#pfaces');
  box.innerHTML='<p class="mut2">Looking closely at this frame…</p>';
  const r=await post('/api/detect_at',{file:PL.file,t});if(!r.ok)return;
@@ -1368,7 +1369,13 @@ $o('#spp').onclick=e=>{if(e.target.dataset&&e.target.dataset.n){const c=e.target
 $o('#sm').onchange=()=>loadSearch(1);$o('#ss').value=pref('s.sort','name');$o('#ss').onchange=()=>{setPref('s.sort',$o('#ss').value);loadSearch(1)};
 $o('#sq').oninput=searchSoon;
 const ready=refresh();let refreshing=false;   // one status check at a time; never pile them up on a slow Tigger
-setInterval(()=>{if(refreshing||busyReading())return;refreshing=true;refresh().catch(()=>{}).finally(()=>{refreshing=false})},5000);
+// Ask Tigger every 5 s while something is happening (a job, or you answered in the last minute), every 30 s
+// otherwise, and not at all while this tab is hidden (it catches up the moment you come back).
+const pollGap=()=>Object.values(S.jobs||{}).some(j=>j.running)||Date.now()-(window.lastAnswer||0)<60000?5000:30000;
+function poll(){setTimeout(()=>{if(document.hidden||refreshing||busyReading())return poll();refreshing=true;
+ refresh().catch(()=>{}).finally(()=>{refreshing=false;poll()})},pollGap())}
+poll();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!refreshing){refreshing=true;refresh().catch(()=>{}).finally(()=>{refreshing=false})}});
 window.onhashchange=()=>show(location.hash.slice(1)||'home');
 ready.then(()=>show(location.hash.slice(1)||'home')).catch(()=>{});
 </script></body></html>

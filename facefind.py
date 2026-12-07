@@ -4252,16 +4252,40 @@ def cmd_ui(cfg, a):
         n = 0
         cf = cfg.out / "corrections.csv"
         if cf.exists() and cf.stat().st_mtime > last:
-            n += sum(1 for r in csv.DictReader(open(cf, encoding="utf-8"))
-                     if added_time(r.get("added")) + 60 > last)
+            st = cf.stat()
+            key = (st.st_mtime, st.st_size, last)
+            if PEND["key"] != key:   # read 25k answers only when they changed, not every 2 s
+                PEND.update(key=key, n=sum(1 for r in csv.DictReader(open(cf, encoding="utf-8"))
+                                           if added_time(r.get("added")) + 60 > last))
+            n += PEND["n"]
         for p in cfg.people.values():   # photos/faces added or removed since
             for d in (p["refs"], p["refs"] / "removed"):
                 if d.is_dir() and d.stat().st_mtime > last:
                     n += sum(1 for f in d.iterdir() if f.suffix.lower() in IMAGE_EXTS and f.stat().st_mtime > last)
         return n
 
+    # The slow half of status (walking every result file, every person's pictures) changes only when a job
+    # finishes or you do something: worked out at most every 30 s, or at once after a POST / a job's end.
+    HEAVY = {"at": 0.0, "val": None, "jobs": None, "cfg": None}
+
+    def status_heavy(running):
+        if HEAVY["val"] is not None and time.time() - HEAVY["at"] < 30 and HEAVY["jobs"] == running \
+                and HEAVY["cfg"] is cfg:
+            return HEAVY["val"]
+        v = status_slow()
+        HEAVY.update(at=time.time(), val=v, jobs=running, cfg=cfg)
+        return v
+
+    PEND = {"key": None, "n": 0}
+
     def status():
         reload()
+        jobs = {n: job_info(n) for n in job_names()}
+        v = dict(status_heavy(frozenset(n for n, j in jobs.items() if j.get("running"))))
+        v.update(jobs=jobs, pending=pending_answers(), tz=time.strftime("%Z (UTC%z), now %H:%M"))
+        return v
+
+    def status_slow():
         rs = video_names()
         vids = rs
         fr = results(cfg.faces_dir, ".npz", ".npz.err")
@@ -4288,7 +4312,6 @@ def cmd_ui(cfg, a):
             transcribed=sum(".srt" in tr.get(r, {}) for r in rs),
             tr_err=sum(".err" in tr.get(r, {}) and ".srt" not in tr.get(r, {}) for r in rs),
             interval=cfg.interval, people=people, others=(cfg.out / "others.csv").exists(),
-            pending=pending_answers(),
             setup=setup_problems(cfg), config=str(cfg.path),
             roots=[{"label": l, "name": l or cfg.videos.name or "videos"} for l, _ in cfg.roots], plex=bool(cfg.plex.get("token")),
             reels=sorted(f.name for f in (cfg.out / "reels").glob("*.mp4") if not f.name.endswith(".part.mp4")),
@@ -4297,8 +4320,7 @@ def cmd_ui(cfg, a):
                            if not j.with_suffix(".mp4").exists()],
             reeltitle={f.stem: (reel_spec(cfg, f.stem) or {}).get("title", f.stem) if f.stem.startswith("search-")
                        else cfg.people.get(f.stem, {}).get("name", f.stem) for f in (cfg.out / "reels").glob("*.mp4")},
-            jobs={n: job_info(n) for n in job_names()}, login=bool(read_auth(cfg)), public_url=cfg.public_url,
-            tz=time.strftime("%Z (UTC%z), now %H:%M"))
+            login=bool(read_auth(cfg)), public_url=cfg.public_url)
 
     # A busy Tigger (load 30) made each status check take 1-2 minutes, and every open page asked again.
     # One worker computes it; everyone gets the latest answer at once, and a fresh one is made behind them.
@@ -4308,7 +4330,9 @@ def cmd_ui(cfg, a):
 
     def status_refresh():
         try:
+            import hashlib
             v = status()
+            v["tag"] = hashlib.sha1(json.dumps(v, sort_keys=True, default=str).encode()).hexdigest()[:16]
             ST.update(val=v, at=time.time())
         except Exception:
             log_error(cfg, "status")
@@ -4591,6 +4615,8 @@ def cmd_ui(cfg, a):
                         busy = [n for n, j in st.get("jobs", {}).items() if j.get("running")]
                         console(f"the page's status check took {dt:.0f}s (Tigger load {load:.1f}; running: "
                                 f"{', '.join(busy) or 'nothing'})", info=True)
+                    if qs.get("since") and qs.get("since") == st.get("tag"):   # nothing changed: say just that
+                        return self.send({"same": True, "tag": st["tag"]})
                     return self.send(st)
                 if path == "/api/library":
                     return self.send(library())
@@ -4844,6 +4870,7 @@ def cmd_ui(cfg, a):
 
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
+            HEAVY["at"] = 0.0   # you changed something: the next status works it all out again
             if not self.gate(path, post=True):
                 return
             try:
