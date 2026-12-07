@@ -1051,6 +1051,18 @@ async function nameFace(i){const f=PL.faces[i],el=$(`#pfaces .fh[data-i="${i}"]`
  S=await getStatus();refreshNames();const dl=$('#plnames');if(dl)dl.innerHTML=S.people.map(x=>`<option value="${esc(x.name)}">`).join('');
  el.innerHTML=`${el.querySelector('img').outerHTML}<b>✓ ${esc(r.name)}</b>`;
  const next=$('#pfaces .fh input');if(next)next.focus();rematchSoon()}
+// video page: one person wrongly guessed here. ✗ on each appearance's face (boxed) + a few moments across it
+const VPNOT={};
+async function vpNot(btn,file,name){const p=S.people.find(x=>x.name===name);if(!p)return;const row=btn.parentElement,I=S.interval||2;
+ const segs=(await segsOf({file})).filter(g=>g.file===file&&g.person===name),items=[];
+ for(const g of segs){const a=secs(g.start),e=secs(g.end),n=Math.min(5,1+Math.floor((e-a)/I));
+  if(g.box)items.push({file,t:+g.peak_at,person:p.key,verdict:'no',box:g.box});
+  for(let i=0;i<n;i++)items.push({file,t:+(a+(e-a)*(n>1?i/(n-1):0)).toFixed(1),person:p.key,verdict:'no',box:''})}
+ if(!items.length||!(await post('/api/correct_many',{items})).ok)return;
+ VPNOT[name]={items,html:row.innerHTML};cache.corrections=undefined;rematchSoon();
+ row.innerHTML=`<b style="text-decoration:line-through;opacity:.6">${esc(name)}</b> <span class="mut">✗ not in this video · applying in a moment</span> <button class="small" onclick="vpNotUndo(this,'${esc(q1(name))}')">Undo</button>`}
+async function vpNotUndo(btn,name){const u=VPNOT[name];if(!u||!(await undoAnswers(u.items)).ok)return;
+ btn.parentElement.innerHTML=u.html;delete VPNOT[name];cache.corrections=undefined;rematchSoon()}
 async function fix(key,verdict,whole){const v=$('#pv'),t=v.currentTime;v.pause();
  if(v.readyState<2&&!whole){$o('#pmsg').textContent='One moment: the video is still loading.';return}const p=S.people.find(x=>x.key===key);
  // ✗ covers the appearance, not one frame: a few moments spread across it (or across all of them)
@@ -1267,6 +1279,7 @@ async function loadVideoPage(file){const box=$('#videos');box.innerHTML='<div cl
     <label>Notes</label><textarea id="vnotes" rows="5" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink)" placeholder="Anything worth remembering: who's behind the camera, that it's really Christmas 2004, that it belongs in another folder…">${esc(m.notes||'')}</textarea>
    </div><p class="mut small">Kept by facefind (catalog.csv), not in the video file, so it works on a read-only drive. It follows the video if the file is moved or renamed.</p></div>
   <div class="card"><b>Who's in it</b>${people.length?people.map(r=>`<div style="margin:8px 0"><b>${PLK(r.person)}</b> <span class="mut">${fmt(+r.seconds_on_screen)} on screen</span>
+    <button class="small" style="margin-left:6px" title="every guess of ${esc(r.person)} in this video is wrong" onclick="vpNot(this,'${f}','${esc(q1(r.person))}')">✗ Not in this video</button>
     <div class="chips">${segs.filter(g=>g.person===r.person).map(g=>`<span onclick="vseek(${Math.max(0,secs(g.start)-1)},'${esc(q1(r.person))} @ ${g.start}')">▶ ${g.start}</span>`).join('')}</div></div>`).join(''):
     `<p class="mut">${v.faces?'Nobody named yet. Faces from it are under People → Faces to name.':'Not processed yet.'}</p>`}
    <div class="bar2" style="margin-top:10px"><button class="go" style="background:var(--mut)" onclick="run('process',{only:['${f}'],rescan:${v.faces?'true':'false'}})">${v.faces?'Re-scan':'Process it'}</button>

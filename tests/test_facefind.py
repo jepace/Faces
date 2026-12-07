@@ -1627,3 +1627,17 @@ class TestScoreCache(unittest.TestCase):
             self.assertTrue(np.allclose(SC["p2"][:, 0], ff.person_score(E @ refs["p2"].T), atol=2e-3))
         finally:
             lib.close()
+
+
+class TestVideoPageNotHere(unittest.TestCase):
+    """Video page listed two people who weren't in it, with no way to say so short of 'Nobody we know' (user screenshot)."""
+    def test_button(self):
+        d = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        html = open(os.path.join(d, "facefind_ui.html")).read()
+        page = html[html.index("<b>Who's in it</b>"):][:1500]
+        self.assertIn("vpNot(this,'${f}','${esc(q1(r.person))}')", page)
+        fn = html[html.index("async function vpNot("):html.index("async function vpNotUndo(")]
+        self.assertIn("verdict:'no'", fn)
+        self.assertIn("/api/correct_many", fn)
+        self.assertIn("box:g.box", fn)        # the exact face it guessed, not just a moment
+        self.assertIn("undoAnswers(u.items)", html)

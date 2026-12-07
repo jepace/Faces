@@ -246,6 +246,7 @@ as a way to find footage of Rory's late father.
 - Videos tab '📁 By folder' (#vv, pref v.view/v.dir): breadcrumb #vcrumb, sub-folder cards #vdirs (count + first thumbnail, filters apply), then that folder's own videos. TestVideosByFolder.
 - The pop-up player edits title/date/place/notes inline (#pmeta, `playerMeta`: /api/video + /api/date), so who's in it and what you know sit together; 'full page ›' goes to the video page. TestPlayerEditsVideo.
 - Names are links: `VL(file,text)` → #videos/<file>, `PLK(name)` → #people/<key> (stopPropagation so rows don't also fire). Use them for any new place a video or person is named. TestNamesAreLinks.
+- Video page 'Who's in it': each person has '✗ Not in this video' (`vpNot`: ✗ on every appearance's boxed face + up to 5 moments across it, /api/correct_many; Undo via `vpNotUndo`). TestVideoPageNotHere.
 - The video page has its own player (#vpv, `vpLoad`: /api/playable, converts once like the pop-up); its people chips and
   transcript lines `vseek` it. 'Tag faces…' opens the pop-up player (✓/✗, naming) at the current time. TestVideoPagePlayer.
 - catalog.csv (file, fp, title, place, tags, notes, favorite, updated): what the user knows about a video; the drive
