@@ -143,7 +143,7 @@ as a way to find footage of Rory's late father.
   '↻ Updated: show the latest' (#upd). Answered person cards keep their height (.pcb min-height, short text);
   ✕'d faces stay in place dimmed (`gone()`, .tf.gone), never removed. The header is one line (ellipsis), so its
   changing text can't grow the sticky header and push the page. TestPageDoesntMove.
-- Review grouped view has a sort menu (#rgs, `rgSort`, RGSORT: biggest groups, least sure, person A–Z, recently processed, video name; ⇅ pref r.gsort.rev); one-by-one adds Person A–Z. TestSortReverse.
+- Review grouped view has a sort menu (#rgs, `rgSort`, RGSORT: size, certainty, person, when processed, video (neutral labels: ⇅ flips each); ⇅ pref r.gsort.rev); one-by-one adds Person A–Z. TestSortReverse.
 - Review 'Show them' (one by one) has 'Yes to all / No to all / Not faces' for the faces still open there (`rvAll`,
   faces answered one by one keep their answer; Undo via `rvAllUndo`).
 - Answers can be taken back where they were given: person 'Is this X?' cards show '✓ Confirmed · Undo · Change to ✗'

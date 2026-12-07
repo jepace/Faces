@@ -695,7 +695,7 @@ async function rvExclude(f){if(!confirm(`Stop looking for people in ${f}? Its gu
  if((await post('/api/exclude',{files:[f],on:true})).ok){setPref('r.video','*');rematchSoon();
   $o('#review').innerHTML='<div class="card">Done. Updating the matches… this page refreshes by itself.</div>';
   const wait=async()=>{const st=await getStatus();if(st.jobs.match&&st.jobs.match.running||rematchWanted)return setTimeout(wait,2000);cache={};loadReview()};setTimeout(wait,6000)}}
-const RGSORT=[['big','Biggest groups first'],['unsure','Least sure first'],['person','Person A–Z'],['recent','Recently processed'],['file','Video name A–Z']];
+const RGSORT=[['big','Sort: size'],['unsure','Sort: certainty'],['person','Sort: person'],['recent','Sort: when processed'],['file','Sort: video']];
 function rgSort(gs){const how=pref('r.gsort','big'),top=g=>g.items.reduce((m,x)=>Math.max(m,procT(x.file)||0),0),f=g=>(g.items[0]||{}).file||'';
  const k={big:(a,b)=>b.items.length-a.items.length,unsure:(a,b)=>(+a.score||0)-(+b.score||0),person:(a,b)=>a.person.localeCompare(b.person)||b.items.length-a.items.length,
   recent:(a,b)=>top(b)-top(a),file:(a,b)=>f(a).localeCompare(f(b),undefined,{numeric:true})}[how]||((a,b)=>0);
