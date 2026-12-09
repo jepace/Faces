@@ -1773,3 +1773,14 @@ class TestReelsMarkedStale(unittest.TestCase):
         self.assertNotIn("rebuilt after the next update", html)
         self.assertIn("out of date · ${S.reelstale[k].was} → ${S.reelstale[k].now} clips", html)
         self.assertIn("run('reels')", html)
+
+
+class TestLibraryCountsAddUp(unittest.TestCase):
+    """Folder lines said '4181 of 4670 scanned · 81 failed' and the other 408 were unexplained (user). Every video
+    now lands in one bucket: scanned, failed, duplicate (other copy used), being scanned, not scanned yet."""
+    def test_page(self):
+        html = (ROOT / "facefind_ui.html").read_text(encoding="utf-8")
+        self.assertIn("const bucket=x=>x.s===1?1:x.s===-1?2:x.d?3:x.s===2?4:5;", html)
+        self.assertIn("duplicate${dd>1?'s':''} (other copy used)", html)
+        self.assertIn("not scanned yet", html)
+        self.assertIn("being scanned now", html)

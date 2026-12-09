@@ -877,11 +877,14 @@ const PILL={1:['✓','ok'],0:['–','no'],'-1':['✗','bad'],2:['…','busy']};
 function drawLib(){const files=Object.keys(LIB.st).filter(r=>libOk(r,LIB.st[r])).sort();
  // build a folder tree
  const tree={d:{},f:[]};for(const r of files){const parts=r.split('/');let n=tree;for(const d of parts.slice(0,-1))n=(n.d[d]??={d:{},f:[]});n.f.push(r)}
- const count=n=>{let a=n.f.length,b=n.f.filter(r=>LIB.st[r].s===1).length,c=n.f.filter(r=>LIB.st[r].s===-1).length;for(const k in n.d){const [x,y,z]=count(n.d[k]);a+=x;b+=y;c+=z}return [a,b,c]};
+ // every video lands in exactly one bucket, so the numbers add up to the total
+ const bucket=x=>x.s===1?1:x.s===-1?2:x.d?3:x.s===2?4:5;
+ const count=n=>{const o=[n.f.length,0,0,0,0,0];for(const r of n.f)o[bucket(LIB.st[r])]++;for(const k in n.d){const z=count(n.d[k]);for(let i=0;i<6;i++)o[i]+=z[i]}return o};
+ const scanning=!!(S.jobs&&Object.keys(S.jobs).some(k=>S.jobs[k].running&&/^(scan|process|run)/.test(k)));
  const rows=[];
- const walk=(n,path,depth)=>{for(const k of Object.keys(n.d).sort()){const p=path?path+'/'+k:k,[a,b,c]=count(n.d[k]),open=LIB.open.has(p)||LIB.q;
+ const walk=(n,path,depth)=>{for(const k of Object.keys(n.d).sort()){const p=path?path+'/'+k:k,[a,b,c,dd,busy,todo]=count(n.d[k]),open=LIB.open.has(p)||LIB.q;
    rows.push(`<div class="lrow" style="padding-left:${depth*18}px"><input type="checkbox" data-p="${esc(p)}/" ${LIB.sel.has(p+'/')?'checked':''}>
-    <span class="click" onclick="tog('${esc(q1(p))}')">${open?'▾':'▸'} 📁 <b>${esc(k)}</b></span><span class="mut">${b} of ${a} scanned${c?` · <span class="warn">${c} failed</span>`:''}</span></div>`);
+    <span class="click" onclick="tog('${esc(q1(p))}')">${open?'▾':'▸'} 📁 <b>${esc(k)}</b></span><span class="mut">${b} of ${a} scanned${c?` · <span class="warn">${c} failed</span>`:''}${dd?` · <span title="identical or same footage as another video: that copy is scanned and used instead">${dd} duplicate${dd>1?'s':''} (other copy used)</span>`:''}${busy?` · ${busy} being scanned now`:''}${todo?` · <span class="${scanning?'':'warn'}" title="${scanning?'a scan is running; it will get to these':'not scanned, and no scan is running: tick them and Process'}">${todo} not scanned yet</span>`:''}</span></div>`);
    if(open)walk(n.d[k],p,depth+1)}
   const shown=n.f.slice(0,LIB.more?.[path]||200);
   for(const r of shown)rows.push(libRow(r,depth,false));
