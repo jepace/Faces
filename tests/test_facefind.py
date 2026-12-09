@@ -1707,6 +1707,16 @@ class TestSomeoneElseInline(unittest.TestCase):
         self.assertIn("pvOtherCancel", fn)
 
 
+class TestPersonVideosFolded(unittest.TestCase):
+    """The 'Videos with X' list sat above the photos and said '?' for guesses."""
+    def test_folded_below_faces_and_says_guess(self):
+        h = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'facefind_ui.html')).read()
+        self.assertLess(h.index('id="refc"'), h.index('id="pvids"'))
+        self.assertIn('<details id="pvd"', h)
+        self.assertNotIn('title="a guess">?<', h)
+        self.assertIn('>guess</span>', h)
+
+
 class TestCheckCountsAddUp(unittest.TestCase):
     """'148 videos guessed' on the tab, 3 cards shown (user). The tab counted every guess ever made, the list hid
     answered ones, and a search typed earlier was remembered (for every person) and silently hid the rest."""

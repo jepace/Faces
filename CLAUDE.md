@@ -170,8 +170,8 @@ as a way to find footage of Rory's late father.
   them later deletes the matching removed fingerprint (`forget_not`: newer answer wins).
   a ✓ face becomes a ✗ (/api/uncorrect_many reject=true). With no refs left, match clears its outputs and still
   runs --then-others instead of exiting. `[people.x] picture` (★ on any face on the person page, /api/picture) is their
-  picture; else first ref face; else best match thumbnail. The person page has two views: #people/<key> (About, 'Videos with X' list via `pVideos`: newest first, 40 then
-  Show all, ✓ = confirmed there, links to the video page, ▶ plays their best moment; + their faces) and #people/<key>/check ('Is this X?': by-year,
+  picture; else first ref face; else best match thumbnail. The person page has two views: #people/<key> (About, faces, then 'Videos with X' via `pVideos`, folded <details> (pref p.vids): newest first, 20 then
+  Show all, 'confirmed'/'guess' words (not ✓/?; TestPersonVideosFolded), ✓ = confirmed there, links to the video page, ▶ plays their best moment; + their faces) and #people/<key>/check ('Is this X?': by-year,
   How strict, guessed videos with ✓/✗; videos with any ✓/✗ for them are hidden unless 'show ones you've answered', TestCheckHidesAnswered). Tab says 'N videos to check' (unanswered); the count line says 'X of Y shown' and what hides the rest (answered, search, year) with 'show all'; the search box isn't remembered (TestCheckCountsAddUp). Cards have a 3rd answer 'Someone else…' (`pvOther` asks inline with name completion, never a pop-up; `pvOtherSave`: resolveName, ✗ guessed person on all the card's appearances + ✓ the named one on the pictured face; Undo takes back both; TestCheckSomeoneElse). Faces facefind isn't using (set-aside photos, unused_refs ✓) go first in a red 'Not used' box (.nubox, 'not used' badge;
   the old faint outline was invisible in dark mode). It shows photos + named + ✓ faces as one unlabeled grid ('N faces of X'); the user sees no difference between them.
 - Typed names never quietly make a new person: the page's `resolveName` takes an exact name or 'also called' name,

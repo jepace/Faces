@@ -343,7 +343,6 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
   <label class="mut">Notes<textarea data-a="notes" rows="3" style="width:100%" placeholder="Anything worth remembering">${esc(p.about.notes||'')}</textarea></label></div>
  <div class="card" id="ppage"></div>
  <div class="card" id="phelp"></div>
- <div class="card" id="pvids"></div>
  <div class="card" id="refc"><div class="bar2" style="justify-content:space-between"><b style="font-size:17px">How facefind recognizes ${esc(p.name)}</b>
    <label class="go" style="cursor:pointer;display:inline-block">+ Add photos<input type="file" multiple accept="image/*" hidden id="upf"></label></div>
   <p class="mut" id="refsum" style="margin:4px 0 8px"></p>
@@ -352,6 +351,7 @@ async function loadPerson(key,sub){const p=S.people.find(x=>x.key===key);if(!p)r
   <p class="mut" style="margin-top:10px">Everything here teaches facefind what ${esc(p.name)} looks like, and grows as you name and confirm faces.
    If one isn't ${esc(p.name)}, click its ✕: it stops counting, and faces from your videos go back to be named.</p></div>
  </div>
+ <div class="card" id="pvids"></div>
  <div id="pv-check" ${sub==='check'?'':'hidden'}>
  <p class="mut" style="margin:0 0 10px">Guesses only. Nothing here counts as ${esc(p.name)} until you say ✓; what you've confirmed is on the <a href="#people/${p.key}">${esc(p.name)}</a> page.</p>
  ${ys.length>1?`<div class="card"><b>By year</b> <span class="mut">(screen time; click a year to see just those videos)</span><div class="tl">${Array.from({length:y1-y0+1},(_,i)=>y0+i).map(y=>
@@ -439,17 +439,17 @@ async function makePersonPage(key){const j=await post('/api/person_page',{key,gu
  await drawPersonPage(S.people.find(x=>x.key===key));if(j.ok)$o('#ppm').textContent=`${j.videos} video${j.videos==1?'':'s'} on it`}
 function pVideos(p,mine,myc,all){const yes=new Set(myc.filter(c=>c.verdict==='yes').map(c=>c.file)),
   rows=mine.slice().sort((a,b)=>(realDate(b)||'0').localeCompare(realDate(a)||'0')||a.file.localeCompare(b.file)),
-  shown=all?rows:rows.slice(0,40);
- $o('#pvids').innerHTML=`<div class="bar2" style="justify-content:space-between"><b style="font-size:17px">Videos with ${esc(p.name)} <span class="mut">(${rows.length})</span></b>
-   <span class="mut">✓ = you've confirmed ${esc(p.name)} in it; the rest are facefind's guesses (check them under “Is this ${esc(p.name)}?”)</span></div>
+  shown=all?rows:rows.slice(0,20);
+ const open=pref('p.vids','')?' open':'';$o('#pvids').innerHTML=`<details id="pvd"${open} ontoggle="setPref('p.vids',this.open?1:'')"><summary><b style="font-size:17px">Videos with ${esc(p.name)} <span class="mut">(${rows.length}, ${yes.size} confirmed)</span></b></summary>
+   <p class="mut">“confirmed” = you said ${esc(p.name)} is in it; “guess” = facefind thinks so but you haven't checked (do that under “Is this ${esc(p.name)}?”).</p>
   ${rows.length?`<table style="width:100%;margin-top:6px" class="jtab">${shown.map(r=>{const d=realDate(r);return `<tr>
    <td class="mut" style="white-space:nowrap">${esc(d||'no date')}</td>
    <td><a href="#videos/${encodeURIComponent(r.file)}">${esc(r.file)}</a></td>
    <td class="mut" style="white-space:nowrap">${fmt(+r.seconds_on_screen)}</td>
-   <td>${yes.has(r.file)?'<b title="confirmed">✓</b>':'<span class="mut" title="a guess">?</span>'}</td>
+   <td>${yes.has(r.file)?'<b>✓ confirmed</b>':'<span class="mut">guess</span>'}</td>
    <td style="text-align:right"><button class="go" style="padding:2px 10px" onclick="play('${esc(q1(r.file))}',${secs(r.best_at||'0:00:00')},'${esc(q1(r.file))}')">▶</button></td></tr>`}).join('')}</table>
    ${rows.length>shown.length?`<button class="go" style="background:var(--mut);margin-top:6px" onclick="pVideos(PV.p,PV.mine,PV.myc,true)">Show all ${rows.length}</button>`:''}`
-  :'<p class="mut">None yet. Add photos of them below, or name them in “Faces to name”.</p>'}`;PV={p,mine,myc}}
+  :'<p class="mut">None yet. Add photos of them above, or name them in “Faces to name”.</p>'}</details>`;PV={p,mine,myc}}
 let PV={},PANS=new Set();
 async function loadTeach(p){const box=$('#teach');box.dataset.done=1;
  const items=await (await fetch('/api/teach/'+p.key)).json();
